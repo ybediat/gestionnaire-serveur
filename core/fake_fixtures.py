@@ -732,6 +732,9 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r"\bdocker ps\b", "fichier:docker_ps.txt", 0),
     # Visionneuse de logs (brique 02). Avec ` -f`, FakeSshService garde le flux
     # ouvert après avoir égrené les lignes (voir _FakeStreamReader.follow).
+    # Avec `--timestamps` (option « Date et heure », cochée d'office), les mêmes
+    # lignes précédées de l'horodatage UTC en nanosecondes que Docker ajoute.
+    (r"\bdocker logs\b.*--timestamps", "fichier:docker_logs_horodates.txt", 0),
     (r"\bdocker logs\b", "fichier:docker_logs.txt", 0),
     (r"\bdocker compose\b.*\blogs\b", "fichier:docker_stack_logs.txt", 0),
     (r"\bjournalctl\b.*--unit=ssh\.service", "fichier:ssh_logs.txt", 0),

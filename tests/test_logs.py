@@ -8,6 +8,7 @@ Importer `modules.logs` charge PySide6 (comme `core.ssh` dans les autres tests)
 mais n'instancie aucun widget : aucune QApplication n'est requise.
 """
 import os
+import re
 
 import pytest
 
@@ -136,3 +137,56 @@ def test_strip_ansi_sur_la_ligne_reelle_de_la_fixture():
     assert "\x1b" not in nettoyee
     assert "PHP Warning:" in nettoyee
     assert "filesize()" in nettoyee
+
+
+# ------------------------------------------------------------ horodater_ligne
+# L'heure attendue est calculée avec la même conversion vers le fuseau de ce
+# PC : les tests ne dépendent pas du fuseau de la machine qui les lance.
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from modules.logs import horodater_ligne  # noqa: E402
+
+
+def _local(annee, mois, jour, h, mi, s, decalage_h=0):
+    instant = datetime(annee, mois, jour, h, mi, s,
+                       tzinfo=timezone(timedelta(hours=decalage_h)))
+    return instant.astimezone().strftime("%d/%m/%Y %H:%M:%S")
+
+
+def test_horodatage_docker_utc_nanosecondes():
+    ligne = "2026-12-06T00:11:59.123456789Z Serveur prêt"
+    attendu = f"{_local(2026, 12, 6, 0, 11, 59)} Serveur prêt"
+    assert horodater_ligne(ligne) == attendu
+
+
+def test_horodatage_journalctl_short_iso():
+    ligne = "2026-09-12T09:41:12+0200 serveur sshd[1842]: Accepted publickey"
+    attendu = f"{_local(2026, 9, 12, 9, 41, 12, 2)} serveur sshd[1842]: Accepted publickey"
+    assert horodater_ligne(ligne) == attendu
+
+
+def test_horodatage_apres_le_prefixe_compose():
+    ligne = "db-1   | 2026-09-12T10:14:02+02:00 LOG: connexion autorisée"
+    attendu = f"db-1   | {_local(2026, 9, 12, 10, 14, 2, 2)} LOG: connexion autorisée"
+    assert horodater_ligne(ligne) == attendu
+
+
+def test_ligne_sans_horodatage_inchangee():
+    ligne = '10.0.0.14 - - [18/Jul/2026:08:03:11 +0200] "GET / HTTP/1.1" 200'
+    assert horodater_ligne(ligne) == ligne
+
+
+def test_horodatage_sans_fuseau_garde_l_heure_telle_quelle():
+    assert horodater_ligne("2026-01-02T03:04:05 message") == "02/01/2026 03:04:05 message"
+
+
+def test_fixture_horodatee_toutes_les_lignes_converties():
+    # Chaque ligne de la réponse factice à `docker logs --timestamps` commence
+    # par une date JJ/MM/AAAA HH:MM:SS une fois réécrite.
+    with open(os.path.join(_FIXTURES, "docker_logs_horodates.txt"),
+              "r", encoding="utf-8") as fh:
+        lignes = [l for l in fh.read().splitlines() if l]
+    assert len(lignes) == 50
+    for ligne in lignes:
+        assert re.match(r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2} ",
+                        horodater_ligne(strip_ansi(ligne)))

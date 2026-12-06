@@ -6,6 +6,7 @@ d'être rendues afin qu'un conteneur très bavard ne monopolise pas l'interface.
 from __future__ import annotations
 
 from collections import deque
+from datetime import datetime, timedelta, timezone
 import posixpath
 import re
 import shlex
@@ -127,6 +128,51 @@ def strip_ansi(text: str) -> str:
     return _CONTROL_RE.sub("", _ANSI_RE.sub("", text))
 
 
+# Horodatage ISO 8601 placé en tête de ligne par le serveur :
+#   * `docker logs --timestamps` → « 2026-12-06T00:11:59.123456789Z message »
+#     (UTC, nanosecondes) ;
+#   * `docker compose logs --timestamps` → même chose, mais après le préfixe
+#     « service-1  | » ;
+#   * `journalctl --output=short-iso` → « 2026-12-06T01:11:59+0100 hôte … »
+#     (heure du serveur, décalage sans deux-points).
+# Le préfixe compose est facultatif ; le décalage aussi (sans lui, on ne sait
+# pas de quel fuseau il s'agit : on affiche l'heure telle quelle).
+_HORODATAGE_RE = re.compile(
+    r"^(?P<prefixe>[^|]{1,100}?\s+\|\s?)?"
+    r"(?P<date>\d{4}-\d{2}-\d{2})[T ](?P<heure>\d{2}:\d{2}:\d{2})"
+    r"(?:[.,]\d+)?(?P<fuseau>Z|[+-]\d{2}:?\d{2})?(?:\s|$)"
+)
+
+
+def horodater_ligne(ligne: str) -> str:
+    """Réécrit l'horodatage ISO de tête en « JJ/MM/AAAA HH:MM:SS », heure de ce PC.
+
+    Sans cette réécriture, la page affichait soit rien (Docker n'ajoute l'heure
+    qu'avec `--timestamps`), soit un horodatage UTC en nanosecondes peu lisible.
+    Une ligne sans horodatage reconnu est rendue telle quelle."""
+    m = _HORODATAGE_RE.match(ligne)
+    if not m:
+        return ligne
+    try:
+        instant = datetime.strptime(f"{m['date']} {m['heure']}", "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return ligne
+    fuseau = m["fuseau"]
+    if fuseau:
+        if fuseau == "Z":
+            decalage = timedelta(0)
+        else:
+            chiffres = fuseau[1:].replace(":", "")
+            decalage = timedelta(hours=int(chiffres[:2]), minutes=int(chiffres[2:]))
+            if fuseau[0] == "-":
+                decalage = -decalage
+        # Conversion vers le fuseau de ce PC (Europe/Paris), comme ailleurs
+        # dans l'appli : l'heure ne dépend plus du réglage du serveur.
+        instant = instant.replace(tzinfo=timezone(decalage)).astimezone()
+    texte = f"{instant:%d/%m/%Y %H:%M:%S} {ligne[m.end():]}".rstrip()
+    return f"{m['prefixe'] or ''}{texte}"
+
+
 class LogsPage(QWidget):
     """Journaux Docker/SSH, en historique ou en suivi direct."""
 
@@ -145,6 +191,9 @@ class LogsPage(QWidget):
         self._active_follow = False
         self._active_stack = False
         self._prefix_colors: dict[str, str] = {}
+        # Réécriture de l'horodatage de tête au format JJ/MM/AAAA HH:MM:SS,
+        # fixée au lancement de chaque lecture (voir horodater_ligne).
+        self._horodater = False
         self._paused = False
         self._pending_lines: deque[str] = deque(maxlen=_MAX_PENDING_LINES)
         self._dropped_lines = 0
@@ -199,7 +248,10 @@ class LogsPage(QWidget):
         self._period_combo = SafeComboBox()
         self._period_combo.addItems(list(_PERIODES))
         options.addWidget(self._period_combo)
-        self._ts_check = QCheckBox("Horodatage Docker")
+        # Coché d'office : sans `--timestamps`, Docker ne met aucune heure
+        # sur les lignes (seule l'application peut en écrire une, à sa façon).
+        self._ts_check = QCheckBox("Date et heure")
+        self._ts_check.setChecked(True)
         options.addWidget(self._ts_check)
         self._follow_check = QCheckBox("Suivre en direct")
         self._follow_check.setChecked(True)
@@ -390,6 +442,9 @@ class LogsPage(QWidget):
         self._active_follow = follow
         self._active_stack = stack_mode
         self._prefix_colors.clear()
+        # journalctl donne toujours l'heure (`short-iso`) : on la reformate
+        # dans tous les cas ; pour Docker, seulement si l'option est cochée.
+        self._horodater = self._ts_check.isChecked() or not (docker or stack_mode)
         if docker:
             cmd = build_logs_command(name, tail, self._ts_check.isChecked(), since, follow)
         elif stack_mode:
@@ -431,7 +486,10 @@ class LogsPage(QWidget):
     def _on_line(self, line: str):
         if len(self._pending_lines) == self._pending_lines.maxlen:
             self._dropped_lines += 1
-        self._pending_lines.append(strip_ansi(line))
+        line = strip_ansi(line)
+        if self._horodater:
+            line = horodater_ligne(line)
+        self._pending_lines.append(line)
         if self._paused:
             self._update_pending_label()
         elif not self._render_timer.isActive():

@@ -1,0 +1,50 @@
+2026-07-18T06:01:02.113457789Z nextcloud-app-1  | [Fri Jul 18 08:01:02.113456 2026] [mpm_prefork:notice] [pid 1] AH00163: Apache/2.4.62 (Debian) configured -- resuming normal operations
+2026-07-18T06:01:02.113458789Z nextcloud-app-1  | [Fri Jul 18 08:01:02.113780 2026] [core:notice] [pid 1] AH00094: Command line: 'apache2 -D FOREGROUND'
+2026-07-18T06:03:11.113459789Z 10.0.0.14 - - [18/Jul/2026:08:03:11 +0200] "GET /index.php/apps/dashboard/ HTTP/1.1" 200 6421 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Nextcloud-android/3.29.1"
+2026-07-18T06:03:11.113460789Z 10.0.0.14 - - [18/Jul/2026:08:03:11 +0200] "GET /index.php/core/preview?fileId=48213&x=32&y=32 HTTP/1.1" 200 1122 "-" "Mozilla/5.0"
+2026-07-18T06:03:12.113461789Z 10.0.0.21 - - [18/Jul/2026:08:03:12 +0200] "PROPFIND /remote.php/dav/files/yannis/ HTTP/1.1" 207 4890 "-" "Mozilla/5.0 (Android) Nextcloud-android/3.29.1"
+2026-07-18T06:03:13.113462789Z 10.0.0.14 - - [18/Jul/2026:08:03:13 +0200] "GET /index.php/apps/notifications/api/v2/notifications HTTP/1.1" 200 342 "-" "Mozilla/5.0"
+2026-07-18T06:03:13.113463789Z nextcloud-app-1  | {"reqId":"a1B2c3D4e5","level":1,"time":"2026-07-18T08:03:14+02:00","app":"no_app_in_context","method":"GET","url":"/index.php/apps/dashboard/","message":"Trusted domain: cloud.exemple.fr"}
+2026-07-18T06:03:15.113464789Z 10.0.0.14 - - [18/Jul/2026:08:03:15 +0200] "GET /index.php/avatar/yannis/64 HTTP/1.1" 200 3987 "-" "Mozilla/5.0"
+2026-07-18T06:03:19.113465789Z 10.0.0.30 - - [18/Jul/2026:08:03:19 +0200] "GET /status.php HTTP/1.1" 200 786 "-" "curl/8.6.0"
+2026-07-18T06:03:19.113466789Z nextcloud-app-1  | PHP Warning:  Undefined array key "oc_sessionPassphrase" in /var/www/html/lib/private/Session/CryptoWrapper.php on line 108
+2026-07-18T06:03:19.113467789Z nextcloud-app-1  | PHP Deprecated:  strlen(): Passing null to parameter #1 ($string) of type string is deprecated in /var/www/html/3rdparty/sabre/dav/lib/DAV/Server.php on line 459
+2026-07-18T06:03:24.113468789Z 10.0.0.14 - - [18/Jul/2026:08:03:24 +0200] "POST /index.php/apps/files/ajax/upload.php HTTP/1.1" 200 210 "-" "Mozilla/5.0"
+2026-07-18T06:03:24.113469789Z 10.0.0.14 - - [18/Jul/2026:08:03:24 +0200] "PUT /remote.php/dav/files/yannis/Documents/rapport.odt HTTP/1.1" 201 0 "-" "Mozilla/5.0"
+2026-07-18T06:03:25.113470789Z 10.0.0.14 - - [18/Jul/2026:08:03:25 +0200] "GET /index.php/apps/activity/api/v2/activity/filter HTTP/1.1" 200 1544 "-" "Mozilla/5.0"
+2026-07-18T06:03:25.113471789Z nextcloud-app-1  | {"reqId":"F6g7H8i9J0","level":2,"time":"2026-07-18T08:03:26+02:00","app":"files","method":"PUT","message":"Wrote 284517 bytes to Documents/rapport.odt for user yannis"}
+2026-07-18T06:03:31.113472789Z 10.0.0.9 - - [18/Jul/2026:08:03:31 +0200] "PROPFIND /remote.php/dav/files/admin/ HTTP/1.1" 207 3120 "-" "DAVx5/4.4.1"
+2026-07-18T06:03:33.113473789Z 10.0.0.14 - - [18/Jul/2026:08:03:33 +0200] "GET /index.php/apps/theming/img/background.png HTTP/1.1" 304 0 "-" "Mozilla/5.0"
+2026-07-18T06:03:33.113474789Z nextcloud-app-1  | [33mPHP Warning:[0m  [1mfilesize()[0m: stat failed for /tmp/oc_tmp_ab12 in /var/www/html/lib/private/Files/Storage/Local.php on line 320
+2026-07-18T06:03:40.113475789Z 10.0.0.14 - - [18/Jul/2026:08:03:40 +0200] "GET /index.php/apps/files/api/v1/sorting HTTP/1.1" 200 98 "-" "Mozilla/5.0"
+2026-07-18T06:03:41.113476789Z 10.0.0.14 - - [18/Jul/2026:08:03:41 +0200] "PROPFIND /remote.php/dav/files/yannis/Photos/ HTTP/1.1" 207 8814 "-" "Mozilla/5.0"
+2026-07-18T06:03:42.113477789Z 10.0.0.14 - - [18/Jul/2026:08:03:42 +0200] "GET /index.php/core/preview?fileId=48999&x=250&y=250&a=1 HTTP/1.1" 200 20481 "-" "Mozilla/5.0"
+2026-07-18T06:03:42.113478789Z 10.0.0.14 - - [18/Jul/2026:08:03:42 +0200] "GET /index.php/core/preview?fileId=49001&x=250&y=250&a=1 HTTP/1.1" 200 18332 "-" "Mozilla/5.0"
+2026-07-18T06:03:42.113479789Z nextcloud-app-1  | {"reqId":"K1l2M3n4O5","level":0,"time":"2026-07-18T08:03:45+02:00","app":"cron","method":"","message":"Backgroundjob OC\\Files\\BackgroundJob\\ScanFiles ran in 0.8 seconds"}
+2026-07-18T06:03:50.113480789Z 10.0.0.21 - - [18/Jul/2026:08:03:50 +0200] "GET /ocs/v2.php/apps/notifications/api/v2/notifications HTTP/1.1" 304 0 "-" "Nextcloud-android/3.29.1"
+2026-07-18T06:03:52.113481789Z 10.0.0.14 - - [18/Jul/2026:08:03:52 +0200] "DELETE /remote.php/dav/files/yannis/Documents/brouillon.txt HTTP/1.1" 204 0 "-" "Mozilla/5.0"
+2026-07-18T06:03:52.113482789Z nextcloud-app-1  | PHP Warning:  Undefined array key "HTTP_X_FORWARDED_FOR" in /var/www/html/lib/private/AppFramework/Http/Request.php on line 745
+2026-07-18T06:03:55.113483789Z 10.0.0.14 - - [18/Jul/2026:08:03:55 +0200] "GET /index.php/apps/files/ HTTP/1.1" 200 10233 "-" "Mozilla/5.0"
+2026-07-18T06:03:56.113484789Z 10.0.0.14 - - [18/Jul/2026:08:03:56 +0200] "GET /apps/files/js/merged-index.js HTTP/1.1" 304 0 "-" "Mozilla/5.0"
+2026-07-18T06:03:56.113485789Z 10.0.0.14 - - [18/Jul/2026:08:03:56 +0200] "GET /apps/theming/css/default.css HTTP/1.1" 200 4521 "-" "Mozilla/5.0"
+2026-07-18T06:04:01.113486789Z 10.0.0.30 - - [18/Jul/2026:08:04:01 +0200] "GET /status.php HTTP/1.1" 200 786 "-" "curl/8.6.0"
+2026-07-18T06:04:01.113487789Z nextcloud-app-1  | {"reqId":"P6q7R8s9T0","level":1,"time":"2026-07-18T08:04:03+02:00","app":"files_sharing","method":"GET","message":"Share accessed by link token, fileId 48213"}
+2026-07-18T06:04:05.113488789Z 10.0.0.55 - - [18/Jul/2026:08:04:05 +0200] "GET /index.php/s/Xk29Lp3Qmn HTTP/1.1" 200 5210 "-" "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5)"
+2026-07-18T06:04:06.113489789Z 10.0.0.55 - - [18/Jul/2026:08:04:06 +0200] "GET /index.php/apps/files_sharing/publicpreview/Xk29Lp3Qmn HTTP/1.1" 200 30218 "-" "Mozilla/5.0 (iPhone)"
+2026-07-18T06:04:11.113490789Z 10.0.0.14 - - [18/Jul/2026:08:04:11 +0200] "GET /ocs/v2.php/cloud/capabilities HTTP/1.1" 200 4102 "-" "Mozilla/5.0"
+2026-07-18T06:04:11.113491789Z nextcloud-app-1  | PHP Deprecated:  Return type of Sabre\\VObject\\Component::count() should be int in /var/www/html/3rdparty/sabre/vobject/lib/Component.php on line 402
+2026-07-18T06:04:14.113492789Z 10.0.0.14 - - [18/Jul/2026:08:04:14 +0200] "REPORT /remote.php/dav/calendars/yannis/personal/ HTTP/1.1" 207 12045 "-" "DAVx5/4.4.1"
+2026-07-18T06:04:18.113493789Z 10.0.0.9 - - [18/Jul/2026:08:04:18 +0200] "PROPFIND /remote.php/dav/principals/users/admin/ HTTP/1.1" 207 1980 "-" "DAVx5/4.4.1"
+2026-07-18T06:04:22.113494789Z 10.0.0.14 - - [18/Jul/2026:08:04:22 +0200] "GET /index.php/apps/dashboard/ HTTP/1.1" 200 6398 "-" "Mozilla/5.0"
+2026-07-18T06:04:22.113495789Z nextcloud-app-1  | {"reqId":"U1v2W3x4Y5","level":2,"time":"2026-07-18T08:04:25+02:00","app":"core","method":"POST","message":"Login successful for user yannis from 10.0.0.14"}
+2026-07-18T06:04:25.113496789Z 10.0.0.14 - - [18/Jul/2026:08:04:25 +0200] "POST /index.php/login HTTP/1.1" 303 0 "-" "Mozilla/5.0"
+2026-07-18T06:04:26.113497789Z 10.0.0.14 - - [18/Jul/2026:08:04:26 +0200] "GET /index.php/apps/files/ HTTP/1.1" 200 10240 "-" "Mozilla/5.0"
+2026-07-18T06:04:31.113498789Z 10.0.0.14 - - [18/Jul/2026:08:04:31 +0200] "GET /index.php/core/preview?fileId=49010&x=32&y=32 HTTP/1.1" 200 1502 "-" "Mozilla/5.0"
+2026-07-18T06:04:33.113499789Z 10.0.0.14 - - [18/Jul/2026:08:04:33 +0200] "GET /index.php/apps/activity/api/v2/activity/all HTTP/1.1" 200 2201 "-" "Mozilla/5.0"
+2026-07-18T06:04:33.113500789Z nextcloud-app-1  | PHP Warning:  fopen(/var/www/html/data/appdata_ocabc/preview/9/a): Permission denied in /var/www/html/lib/private/Files/Storage/Local.php on line 297
+2026-07-18T06:04:38.113501789Z 10.0.0.14 - - [18/Jul/2026:08:04:38 +0200] "GET /index.php/settings/user HTTP/1.1" 200 14320 "-" "Mozilla/5.0"
+2026-07-18T06:04:39.113502789Z 10.0.0.14 - - [18/Jul/2026:08:04:39 +0200] "GET /apps/settings/img/admin.svg HTTP/1.1" 200 512 "-" "Mozilla/5.0"
+2026-07-18T06:04:41.113503789Z 10.0.0.30 - - [18/Jul/2026:08:04:41 +0200] "GET /status.php HTTP/1.1" 200 786 "-" "curl/8.6.0"
+2026-07-18T06:04:41.113504789Z nextcloud-app-1  | {"reqId":"Z6a7B8c9D0","level":0,"time":"2026-07-18T08:04:45+02:00","app":"cron","method":"","message":"Backgroundjob OCA\\Mail\\BackgroundJob\\SyncJob ran in 2.1 seconds"}
+2026-07-18T06:04:48.113505789Z 10.0.0.14 - - [18/Jul/2026:08:04:48 +0200] "PROPFIND /remote.php/dav/files/yannis/ HTTP/1.1" 207 4890 "-" "Mozilla/5.0"
+2026-07-18T06:04:52.113506789Z 10.0.0.14 - - [18/Jul/2026:08:04:52 +0200] "GET /index.php/apps/notifications/api/v2/notifications HTTP/1.1" 200 342 "-" "Mozilla/5.0"

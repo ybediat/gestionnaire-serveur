@@ -718,6 +718,7 @@ _RECETTES_A_FROID = {
     ("sonarr", ".", "/config"),
     ("radarr", ".", "/config"),
     ("bazarr", ".", "/config"),
+    ("seerr", ".", "/app/config"),
     ("authelia", ".", "/config"),
     ("pgadmin", ".", "/var/lib/pgadmin"),
     ("vaultwarden", ".", "/data"),

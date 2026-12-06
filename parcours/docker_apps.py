@@ -913,28 +913,61 @@ def get_parcours() -> Parcours:
                     "de copie de ce fichier sur une clé USB ou un cloud non chiffrés. "
                     "Si le PC est perdu ou volé, retirez sa clé du serveur (page "
                     "**Sécurité**).\n\n"
-                    "### Pour que ça prenne effet : reconnectez-vous\n\n"
+                    "### Pour que ça prenne effet : une reconnexion\n\n"
                     "Les groupes d'une connexion sont fixés au moment où elle s'ouvre. "
-                    "Une fois la commande exécutée, allez dans **Accueil**, cliquez "
-                    "sur **Déconnecter** puis sur **Se connecter** : le Tableau de "
-                    "bord verra alors vos conteneurs."
+                    "L'étape suivante rouvre la connexion de l'application pour vous : "
+                    "le Tableau de bord verra alors vos conteneurs."
                 ),
                 aide_echec=(
                     "La commande ne modifie qu'un compte : le plus souvent, c'est le "
                     "mot de passe `sudo` qui a été refusé. Si l'étape réussit mais que "
-                    "le Tableau de bord reste vide, c'est la reconnexion qui manque."
+                    "le Tableau de bord reste vide, c'est la reconnexion (étape "
+                    "suivante) qui manque."
                 ),
                 bilan=(
-                    "Votre compte est dans le groupe `docker`. **Reconnectez "
-                    "l'application** (Accueil → Déconnecter, puis Se connecter) pour "
-                    "que le Tableau de bord en profite."
+                    "Votre compte est dans le groupe `docker`. L'étape suivante "
+                    "reconnecte l'application pour que le Tableau de bord en profite."
                 ),
-                check="id -nG | grep -qw docker",
+                # `id -nG "$USER"` lit les groupes du COMPTE, pas ceux de la
+                # session : vert dès l'ajout, sans attendre une reconnexion.
+                check='id -nG "$USER" | grep -qw docker',
                 commandes=(
                     Commande(
                         'sudo usermod -aG docker "$USER"',
                         legende="Ajoute votre compte au groupe docker (effet à la prochaine connexion).",
                     ),
+                ),
+            ),
+            # ══ 2a. Reconnecter l'application (spéciale) ═══════════════════
+            Etape(
+                etape_id="reconnecter_appli",
+                titre="Reconnecter l'application",
+                type="speciale",
+                action_id="reconnecter_appli",
+                requiert=("groupe_docker",),
+                essentiel=(
+                    "On rouvre la connexion de l'application, pour qu'elle profite "
+                    "du groupe `docker` : le Tableau de bord, les Logs et la "
+                    "Supervision pourront alors lire vos conteneurs."
+                ),
+                explication=(
+                    "### Pourquoi se reconnecter ?\n\n"
+                    "Un compte reçoit ses groupes au moment où sa connexion s'ouvre. "
+                    "La connexion de l'application date d'avant l'étape précédente : "
+                    "elle ne sait pas encore que votre compte est dans le groupe "
+                    "`docker`. La rouvrir suffit ; rien n'est modifié sur le serveur.\n\n"
+                    "La connexion de ce parcours n'en a pas besoin : ses commandes "
+                    "passent par `sudo`."
+                ),
+                aide_echec=(
+                    "L'application n'a pas encore de serveur dans ses Réglages : "
+                    "terminez « Base saine » par l'étape « Brancher l'application "
+                    "sur ce serveur », ou renseignez les Réglages, puis relancez "
+                    "cette étape."
+                ),
+                bilan=(
+                    "La connexion de l'application est rouverte : le Tableau de bord "
+                    "voit vos conteneurs."
                 ),
             ),
             # ══ 2bis. Rotation des logs Docker ═════════════════════════════
@@ -1992,13 +2025,9 @@ def get_parcours() -> Parcours:
                     "2. remplacez `votre_identifiant` et `votre_mot_de_passe` par ceux "
                     "du compte créé à l'étape « Créer le compte administrateur "
                     "d'Uptime Kuma », puis enregistrez ;\n"
-                    "3. dans la page **Console**, réservez la lecture du fichier à "
-                    "l'administrateur et relancez AutoKuma :\n\n"
-                    "```\n"
-                    "sudo chmod 600 __STACKS_DIR__/autokuma/.env\n"
-                    "sudo docker compose -f __STACKS_DIR__/autokuma/compose.yaml up -d\n"
-                    "```\n\n"
-                    "Cochez ensuite la case ci-dessous."
+                    "3. cochez la case ci-dessous.\n\n"
+                    "L'étape suivante protège le fichier et relance AutoKuma pour "
+                    "qu'il le lise."
                 ),
                 blocs=(
                     BlocAColler(
@@ -2026,8 +2055,52 @@ def get_parcours() -> Parcours:
                     "de passe du `.env` est faux."
                 ),
                 bilan=(
+                    "Le fichier est écrit. L'étape suivante le protège et relance "
+                    "AutoKuma."
+                ),
+            ),
+            # ══ 10bis'. Protéger le .env et relancer AutoKuma ═══════════════
+            Etape(
+                etape_id="autokuma_relancer",
+                titre="Protéger le fichier et relancer AutoKuma",
+                requiert=("autokuma_identifiants",),
+                essentiel=(
+                    "On réserve la lecture du fichier `.env` à l'administrateur, puis "
+                    "on relance AutoKuma pour qu'il lise l'identifiant et le mot de "
+                    "passe que vous venez d'y écrire."
+                ),
+                explication=(
+                    "### Pourquoi ?\n\n"
+                    "Le `.env` contient le mot de passe d'Uptime Kuma : seul "
+                    "l'administrateur doit pouvoir le lire (`chmod 600`). Ces deux "
+                    "commandes ne contiennent aucun secret, elles peuvent donc passer "
+                    "par l'application comme les autres.\n\n"
+                    "AutoKuma ne lit ce fichier qu'à son démarrage : `up -d` le "
+                    "recrée avec les nouvelles valeurs."
+                ),
+                aide_echec=(
+                    "AutoKuma redémarre en boucle ? Lisez ses journaux (page **Logs**, "
+                    "conteneur `autokuma`) : le plus souvent, l'identifiant ou le mot "
+                    "de passe du `.env` est faux. Corrigez-le à l'étape précédente, "
+                    "puis relancez celle-ci."
+                ),
+                bilan=(
                     "AutoKuma se connecte à Uptime Kuma. Il ne crée encore aucune "
                     "surveillance : c'est le rôle de l'étape suivante."
+                ),
+                check=(
+                    "sudo stat -c %a __STACKS_DIR__/autokuma/.env 2>/dev/null "
+                    "| grep -qx 600"
+                ),
+                commandes=(
+                    Commande(
+                        "sudo chmod 600 __STACKS_DIR__/autokuma/.env",
+                        legende="Réserve la lecture du fichier .env à l'administrateur.",
+                    ),
+                    Commande(
+                        "sudo docker compose -f __STACKS_DIR__/autokuma/compose.yaml up -d",
+                        legende="Relance AutoKuma avec l'identifiant et le mot de passe.",
+                    ),
                 ),
             ),
             # ══ 10ter. Générer les moniteurs de base (spéciale) ═════════════
@@ -2036,7 +2109,7 @@ def get_parcours() -> Parcours:
                 titre="Générer les moniteurs de base",
                 type="speciale",
                 action_id="generer_moniteurs_kuma",
-                requiert=("autokuma_identifiants",),
+                requiert=("autokuma_relancer",),
                 essentiel=(
                     "L'application fait l'inventaire des conteneurs qui tournent et "
                     "écrit une surveillance par application dans le dossier "
@@ -2179,6 +2252,7 @@ FAKE_ETAT = [
     # dans son action Python — voir `modules/installation.py`) n'ont besoin
     # d'aucune entrée ici.
     (r"autokuma/compose\.yaml up -d", "autokuma_ok"),
+    (r"chmod 600 \S+/autokuma/\.env", "autokuma_env_ok"),
 ]
 
 # Chaque regex ne vise QUE le check (jamais une commande d'action, qui serait
@@ -2201,4 +2275,5 @@ FAKE_CHECKS = [
     (r"test -f \S+/uptime-kuma/compose\.yaml", "kuma_ok"),
     (r"test -f \S+/sftpgo/compose\.yaml", "sftpgo_ok"),
     (r"test -f \S+/autokuma/compose\.yaml", "autokuma_ok"),
+    (r"stat -c %a \S+/autokuma/\.env", "autokuma_env_ok"),
 ]

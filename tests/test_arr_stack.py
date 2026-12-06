@@ -289,3 +289,46 @@ def test_perso_cree_avant_le_redemarrage_et_donne_a_sftpgo():
     i_up = next(i for i, c in enumerate(shells) if "up -d" in c)
     assert i_perso < i_up
     assert "chown 1000:1000" in shells[i_perso] and "chown -R" not in shells[i_perso]
+
+
+# ── Seerr : demandes des proches (06/12/2026) ───────────────────────────────
+def test_seerr_facultatif_image_officielle_en_latest():
+    """Jellyseerr et Overseerr ont fusionné dans Seerr (février 2026) : l'image
+    figée `fallenbagel/jellyseerr` ne doit pas revenir."""
+    etape = _ETAPES["seerr"]
+    assert etape.optionnelle
+    compose = _contenu_ecrit("seerr", "compose.yaml")
+    assert re.findall(r"image:\s*(\S+)", compose) == ["ghcr.io/seerr-team/seerr:latest"]
+    assert "jellyseerr" not in compose
+    assert "init: true" in compose
+
+
+def test_seerr_rejoint_medias_et_arr_et_reste_confine():
+    compose = _contenu_ecrit("seerr", "compose.yaml")
+    # Famille de Jellyfin (comptes, publication) + réseau des *arr (demandes).
+    assert "      - medias\n" in compose and "      - arr\n" in compose
+    assert "- 127.0.0.1:5055:5055\n" in compose
+    # Seerr ne touche jamais à la médiathèque.
+    assert "/data" not in compose and "__MEDIATHEQUE_DIR__" not in compose
+    check = _ETAPES["seerr"].check
+    assert "docker port seerr 5055/tcp" in check and "State.Running" in check
+
+
+def test_seerr_config_au_compte_du_conteneur_avant_le_demarrage():
+    i_chown = _index("seerr", r"chown -R 1000:1000 \S+/seerr/config$")
+    i_reseau = _index("seerr", r"docker network create medias")
+    i_up = _index("seerr", r"compose\.yaml up -d")
+    assert i_chown < i_up and i_reseau < i_up
+
+
+def test_seerr_dit_de_finir_l_assistant_avant_de_publier():
+    textes = _ETAPES["seerr"].explication + _ETAPES["seerr"].bilan
+    assert "avant" in textes.lower() and "seerr:5055" in _ETAPES["seerr"].bilan
+    assert "menuLinks" in _ETAPES["seerr"].aller_plus_loin
+
+
+def test_seerr_sauvegarde_a_froid_de_sa_config():
+    from parcours.arr_stack import SPEC_BACKUP_SEERR
+
+    arc = SPEC_BACKUP_SEERR.archive
+    assert (arc.conteneur, arc.base, arc.mode) == ("seerr", "/app/config", "arret")

@@ -230,6 +230,13 @@ _LIBELLE_ETAT = {
     Etat.ECHOUEE: "échec",
 }
 
+# Ligne ajoutée au ruban quand la lecture sans connexion s'arrête (voir
+# `InstallationPage._bloque_sans_connexion`) : jamais affichée une fois connecté.
+_CONSIGNE_SANS_CONNEXION = (
+    "Pour continuer : revenez sur « ◀ Préparer », renseignez l'adresse du "
+    "serveur et connectez-vous."
+)
+
 # Icône de l'état : la couleur ne porte pas seule le sens (daltonisme, écran terne).
 _ICONE_ETAT = {
     Etat.NON_VERIFIEE: "○",
@@ -296,6 +303,27 @@ def _indice_sections(markdown_texte: str) -> str:
     un texte d'une seule section n'a rien à gagner à dire « 1 section »)."""
     n = _compter_sections(markdown_texte)
     return f"{n} sections" if n >= 2 else ""
+
+
+# Jetons qui dépendent des champs optionnels de l'écran Préparer : le domaine
+# racine, et la racine des données volumineuses (voir `core/parcours.py`).
+_JETON_DOMAINE = "__DOMAINE__"
+_JETONS_DONNEES = re.compile(r"__(?:\w+_DATA_DIR|NAVIDROME_MUSIC_DIR|MEDIATHEQUE_DIR)__")
+
+
+def besoins_champs_optionnels(parcours) -> set[str]:
+    """Champs optionnels de Préparer utiles à `parcours` : {"domaine", "donnees"}.
+
+    Fonction PURE : on cherche les jetons dans tout le texte du parcours
+    (`repr` d'une dataclass reprend chaque champ, étapes comprises).
+    """
+    texte = repr(parcours)
+    besoins = set()
+    if _JETON_DOMAINE in texte:
+        besoins.add("domaine")
+    if _JETONS_DONNEES.search(texte):
+        besoins.add("donnees")
+    return besoins
 
 
 def doit_revenir_a_preparer(
@@ -976,6 +1004,12 @@ class InstallationPage(QWidget):
         self._ssh_second = None        # service dédié réplica (créé à la connexion)
         self._ssh_second_reel = None   # service réel réplica réutilisé entre parcours
         self._engine: DeroulementParcours | None = None
+        # Vrai quand l'utilisateur a ouvert Dérouler SANS connexion, pour lire
+        # le parcours (06/12/2026) : quelqu'un qui n'a pas encore de serveur doit
+        # pouvoir lire « Installer Ubuntu Server » et « Première connexion », qui
+        # se font justement avant toute connexion. Tant qu'il est vrai, le
+        # retour automatique sur Préparer (perte de connexion) ne s'applique pas.
+        self._lecture_sans_connexion = False
         # Mot de passe sudo par serveur cible (mémoire seulement). Le primaire et
         # le second serveur ont chacun leur compte Ubuntu, donc leur propre mot
         # de passe sudo : les confondre donnait « sudo: Authentication failed »
@@ -1250,7 +1284,8 @@ class InstallationPage(QWidget):
         ligne_cle.addWidget(btn_parcourir)
         grid.addLayout(ligne_cle, 3, 1, 1, 3)
 
-        grid.addWidget(QLabel("Nom de domaine"), 4, 0)
+        self._lbl_domaine = QLabel("Nom de domaine")
+        grid.addWidget(self._lbl_domaine, 4, 0)
         self._in_domaine = QLineEdit(self._config.get("install_domaine"))
         self._in_domaine.setPlaceholderText(
             "optionnel — domaine racine (ex. exemple.fr), repris par les recettes qui en ont besoin"
@@ -1269,7 +1304,8 @@ class InstallationPage(QWidget):
         )
         grid.addWidget(self._data_externe, 5, 0, 1, 4)
 
-        grid.addWidget(QLabel("Racine des données"), 6, 0)
+        self._lbl_apps_data_root = QLabel("Racine des données")
+        grid.addWidget(self._lbl_apps_data_root, 6, 0)
         self._in_apps_data_root = QLineEdit(
             self._config.get("install_apps_data_root") or ""
         )
@@ -1420,7 +1456,11 @@ class InstallationPage(QWidget):
         self._desc = _texte_pedagogique()
         # La description d'un parcours peut elle aussi lier le lexique.
         self._brancher_lexique(self._desc)
-        v.addWidget(self._desc, 1)
+        v.addWidget(self._desc)
+        # Le texte a une hauteur bornée à son contenu : sans ce ressort final,
+        # la place restante de la carte allait au titre (QLabel extensible), d'où
+        # un grand vide entre « Choisir un parcours » et le sélecteur.
+        v.addStretch(1)
         return cadre
 
     def _build_page_derouler(self) -> QWidget:
@@ -2226,6 +2266,7 @@ class InstallationPage(QWidget):
             return
         parcours, _etat, _checks = courant
         self._desc.setHtml(render_markdown(parcours.description))
+        self._maj_champs_optionnels(parcours)
         self._voie_detectee = ""
         self._maj_carte_voie(parcours)
 
@@ -2248,6 +2289,9 @@ class InstallationPage(QWidget):
                 self._construire_moteur()
         else:
             self._afficher_etapes_vierges(parcours)
+            # En lecture sans connexion, le détail suit le nouveau parcours.
+            if self._lecture_sans_connexion and self._row_to_etape:
+                self._liste.setCurrentRow(min(self._row_to_etape))
         self._maj_disponibilite()
 
     # ======================================================================
@@ -2602,6 +2646,21 @@ class InstallationPage(QWidget):
                 return cible
         return ""
 
+    def _maj_champs_optionnels(self, parcours) -> None:
+        """Montre le domaine et la racine des données seulement si le parcours
+        choisi s'en sert (06/12/2026).
+
+        Sur Base saine, avant même d'avoir installé Ubuntu, « Nom de domaine »
+        et « Racine des données » ne voulaient rien dire pour un débutant. Les
+        valeurs déjà saisies sont gardées, simplement masquées.
+        """
+        besoins = besoins_champs_optionnels(parcours)
+        for widget in (self._lbl_domaine, self._in_domaine):
+            widget.setVisible("domaine" in besoins)
+        for widget in (self._data_externe, self._lbl_apps_data_root,
+                       self._in_apps_data_root):
+            widget.setVisible("donnees" in besoins)
+
     def _est_multicible(self) -> bool:
         return bool(self._cible_secondaire())
 
@@ -2667,6 +2726,8 @@ class InstallationPage(QWidget):
                 "activer_backup_distant": self._action_activer_backup_distant,
                 # Supervision AutoKuma → Uptime Kuma (brique 65).
                 "generer_moniteurs_kuma": self._action_generer_moniteurs_kuma,
+                "brancher_appli": self._action_brancher_appli,
+                "reconnecter_appli": self._action_reconnecter_appli,
                 # SSO Authelia : formulaire, staging, validation et test fail-closed.
                 "installer_authelia": self._action_installer_authelia,
                 "verifier_protection_authelia": self._action_verifier_protection_authelia,
@@ -3478,9 +3539,14 @@ class InstallationPage(QWidget):
         self._btn_executer.setVisible(not manuelle)
         self._btn_passer.setVisible(not manuelle and etape.optionnelle)
         self._btn_precedent.setEnabled(self._ligne_relative(-1) >= 0)
-        self._btn_suivant.setEnabled(self._ligne_relative(1) >= 0)
+        self._btn_suivant.setEnabled(
+            self._ligne_relative(1) >= 0 and not self._bloque_sans_connexion())
 
         if manuelle:
+            # Sans moteur (lecture sans connexion), « C'est fait » reste cochable
+            # pour suivre la consigne du ruban, sans être retenu ; « Ça n'a pas
+            # marché » n'aurait aucun effet : grisé (l'aide reste lisible).
+            self._btn_echec_manuelle.setEnabled(self._engine is not None)
             self._chk_manuelle.blockSignals(True)
             self._chk_manuelle.setChecked(etat == Etat.COCHEE)
             self._chk_manuelle.blockSignals(False)
@@ -3567,18 +3633,22 @@ class InstallationPage(QWidget):
             suivante.titre if suivante is not None else None,
         )
         self._ruban_titre.setText(ruban.titre)
-        lignes = [html.escape(ligne) for ligne in ruban.lignes]
+        lignes_ruban = list(ruban.lignes)
+        if self._bloque_sans_connexion():
+            # Seulement hors connexion : la suite exige le serveur.
+            lignes_ruban.append(_CONSIGNE_SANS_CONNEXION)
+        lignes = [html.escape(ligne) for ligne in lignes_ruban]
         if len(lignes) > 1:
             lignes = [f"• {ligne}" for ligne in lignes]
         self._ruban_texte.setText("<br>".join(lignes))
         self._ruban_texte.setVisible(bool(lignes))
         # Largeur qu'aurait le ruban sur UNE ligne (marge de sécurité pour le gras
         # du titre) ; 0 s'il y a plusieurs lignes : il reste alors empilé.
-        if len(ruban.lignes) <= 1:
+        if len(lignes_ruban) <= 1:
             police = self._ruban_texte.fontMetrics()
             self._largeur_ruban = (
                 police.horizontalAdvance(ruban.titre) * 11 // 10
-                + police.horizontalAdvance(ruban.lignes[0] if ruban.lignes else "")
+                + police.horizontalAdvance(lignes_ruban[0] if lignes_ruban else "")
                 + 6 + 24 + 4 + 8
             )
         else:
@@ -3726,6 +3796,21 @@ class InstallationPage(QWidget):
         etape = self._etape_courante_obj()
         if etape and self._engine:
             self._engine.passer(etape.etape_id)
+
+    def _bloque_sans_connexion(self) -> bool:
+        """Vrai si la lecture sans connexion s'arrête à l'étape affichée.
+
+        Sans connexion, on peut lire les étapes manuelles du début (« Installer
+        Ubuntu Server », « Première connexion SSH ») ; au-delà, chaque étape agit
+        sur le serveur. « Suivant » est donc grisé dès que l'étape suivante n'est
+        plus manuelle, et le ruban dit comment continuer. Connecté, rien de tout
+        cela ne s'affiche : qui a déjà son serveur ne le voit jamais.
+        """
+        if self.is_connected() and self._engine is not None:
+            return False
+        ligne = self._ligne_relative(1)
+        suivante = self._etape_par_ligne(ligne) if ligne >= 0 else None
+        return suivante is not None and suivante.type != "manuelle"
 
     def _ligne_relative(self, delta: int) -> int:
         """Ligne de l'étape précédente/suivante (hors en-têtes de section), ou -1.
@@ -4117,6 +4202,91 @@ class InstallationPage(QWidget):
                 f"Source « {spec.libelle} » déjà déclarée — inchangée.",
             )
         engine.marquer_reussie(etape.etape_id)
+
+    # ------------------------------------- brancher l'appli (06/12/2026)
+    def _action_brancher_appli(self, engine, etape):
+        """Recopie la connexion de ce parcours dans les Réglages, puis connecte.
+
+        Base saine se termine sur un serveur prêt, que l'application connaît
+        déjà (hôte, port, utilisateur, clé de la carte « Serveur Primaire ») :
+        les faire retaper dans les Réglages était un piège pour un débutant.
+        Effet LOCAL seulement (config du profil actif), aucune commande serveur.
+        Si les Réglages visent déjà un AUTRE serveur, on demande avant de
+        remplacer. En `--fake`, rien n'est écrit : la config de développement
+        n'a pas à recevoir l'adresse du serveur simulé.
+        """
+        host = self._in_host.text().strip()
+        user = self._in_user.text().strip()
+        cle = (self._config.get("install_key_path") or "").strip()
+        try:
+            port = int(self._in_port.text().strip() or 22)
+        except ValueError:
+            port = 22
+        if not host or not user:
+            engine.marquer_echouee(
+                etape.etape_id,
+                "Hôte ou utilisateur vide sur l'écran Préparer : rien à recopier.")
+            return
+        if self._fake:
+            engine.emettre_sortie(
+                etape.etape_id,
+                "Simulation : les Réglages ne sont pas modifiés.")
+            engine.marquer_reussie(etape.etape_id)
+            return
+        actuel = (self._config.get("host") or "").strip()
+        if actuel and actuel != host:
+            reponse = QMessageBox.question(
+                self, "Brancher l'application",
+                f"Les Réglages pointent déjà vers « {actuel} ».\n\n"
+                f"Les remplacer par « {host} », le serveur de ce parcours ?",
+            )
+            if reponse != QMessageBox.Yes:
+                engine.emettre_sortie(etape.etape_id, "Réglages laissés tels quels.")
+                engine.marquer_reussie(etape.etape_id)
+                return
+        self._config.set("host", host)
+        self._config.set("port", port)
+        self._config.set("user", user)
+        if cle:
+            self._config.set("key_path", cle)
+        self._config.save()
+        engine.emettre_sortie(
+            etape.etape_id,
+            f"Réglages : {user}@{host}:{port}"
+            + (f", clé {cle}" if cle else ", sans clé (mot de passe demandé)") + ".")
+        reconnecter = getattr(self._services, "reconnecter", None)
+        if reconnecter is not None and reconnecter():
+            engine.emettre_sortie(
+                etape.etape_id, "Connexion principale en cours : le Tableau de "
+                "bord va afficher ce serveur.")
+        engine.marquer_reussie(etape.etape_id)
+
+    def _action_reconnecter_appli(self, engine, etape):
+        """Rouvre la connexion principale (groupes Unix relus à l'ouverture).
+
+        Après `usermod -aG docker`, seules les NOUVELLES sessions SSH voient le
+        groupe : sans reconnexion, le Tableau de bord reste vide. Ce geste se
+        faisait à la main ; l'application le fait ici. Aucun effet si les
+        Réglages n'ont pas encore de serveur (on le dit).
+        """
+        if self._fake:
+            engine.emettre_sortie(etape.etape_id, "Simulation : rien à rouvrir.")
+            engine.marquer_reussie(etape.etape_id)
+            return
+        reconnecter = getattr(self._services, "reconnecter", None)
+        if reconnecter is None or not (self._config.get("host") or "").strip():
+            engine.emettre_sortie(
+                etape.etape_id,
+                "Aucun serveur dans les Réglages : terminez « Base saine » par son "
+                "étape « Brancher l'application sur ce serveur », ou renseignez les "
+                "Réglages, puis revenez ici.")
+            engine.marquer_echouee(etape.etape_id, "")
+            return
+        if reconnecter():
+            engine.emettre_sortie(etape.etape_id, "Connexion principale rouverte.")
+            engine.marquer_reussie(etape.etape_id)
+        else:
+            engine.marquer_echouee(etape.etape_id, "Reconnexion annulée.")
 
     # ------------------------------------------------------- clé SSH (brique 13)
     def _action_installer_cle_ssh(self, engine, etape):
@@ -5751,13 +5921,44 @@ class InstallationPage(QWidget):
         self._maj_pastille_connexion()
 
     def _cliquer_derouler(self) -> None:
-        """Bouton « Dérouler le parcours ▶ » — désactivé tant que ce n'est pas
-        prêt (voir `_maj_disponibilite`), donc `_construire_moteur` ne peut
-        réussir qu'à s'assurer que le moteur existe déjà."""
-        if self._engine is None:
-            self._construire_moteur()
+        """Bouton « Dérouler le parcours ▶ » / « Lire le parcours ▶ ».
+
+        Prêt (connecté) : s'assure que le moteur existe, puis ouvre Dérouler.
+        Pas prêt : ouvre Dérouler en LECTURE — étapes visibles, explications
+        lisibles, aucun geste possible (Vérifier / Exécuter restent grisés,
+        voir `_maj_detail_boutons`). C'est ce qui permet à un débutant de lire
+        les étapes « Avant de commencer » sans avoir encore de serveur.
+        """
+        if self._pret():
+            self._lecture_sans_connexion = False
+            if self._engine is None:
+                self._construire_moteur()
+        else:
+            self._lecture_sans_connexion = True
         self._aller_derouler()
+        if self._liste.currentRow() < 0 and self._row_to_etape:
+            self._liste.setCurrentRow(min(self._row_to_etape))
         self._maj_disponibilite()
+
+    def lire_sans_connexion(self, parcours_id: str) -> None:
+        """Ouvre `parcours_id` directement sur Dérouler, en lecture si besoin.
+
+        Porte d'entrée du premier lancement « Je n'ai pas encore de serveur »
+        (`MainWindow.open_first_run_settings`) : la première étape du parcours
+        s'affiche d'emblée, sans passer par la carte de connexion.
+        """
+        self.set_params(parcours_id=parcours_id)
+        if self._stack_principal.currentWidget() is not self._page_derouler:
+            self._cliquer_derouler()
+
+    def _pret(self) -> bool:
+        """Vrai si les connexions demandées par le parcours choisi sont en place."""
+        return not doit_revenir_a_preparer(
+            primaire_connecte=self.is_connected(),
+            parcours_multicible=self._est_multicible(),
+            second_connecte=self._second_connecte(),
+            parcours_id=self._combo.currentData() if hasattr(self, "_combo") else "",
+        )
 
     def _maj_pastille_connexion(self) -> None:
         """Rappel, en tête de Dérouler, du serveur sur lequel les commandes
@@ -5785,17 +5986,18 @@ class InstallationPage(QWidget):
     #                            DISPONIBILITÉ UI
     # ======================================================================
     def _maj_disponibilite(self):
-        pret = not doit_revenir_a_preparer(
-            primaire_connecte=self.is_connected(),
-            parcours_multicible=self._est_multicible(),
-            second_connecte=self._second_connecte(),
-            parcours_id=self._combo.currentData() if hasattr(self, "_combo") else "",
-        )
+        pret = self._pret()
+        if pret:
+            # Connexion établie pendant la lecture : on repasse en mode normal.
+            self._lecture_sans_connexion = False
         connecte_avec_moteur = pret and self._engine is not None
         toutes_cibles = not self._est_multicible() or self._second_connecte()
         self._btn_tout.setEnabled(connecte_avec_moteur and toutes_cibles)
         self._btn_enchainer.setEnabled(connecte_avec_moteur and not self._enchainer_actif)
-        self._btn_derouler.setEnabled(pret)
+        # Toujours cliquable : sans connexion, il ouvre le parcours en lecture.
+        self._btn_derouler.setEnabled(True)
+        self._btn_derouler.setText(
+            "Dérouler le parcours ▶" if pret else "Lire le parcours sans connexion ▶")
         self._maj_pastille_connexion()
         self._appliquer_agencement_connexions()
         self._maj_detail_boutons()
@@ -5806,7 +6008,8 @@ class InstallationPage(QWidget):
         # point 5). Rien n'est perdu : sommaire et détail restent construits,
         # cachés dans `_stack_principal` — un « Dérouler le parcours » y
         # ramène tel quel, à la même étape.
-        if self._stack_principal.currentWidget() is self._page_derouler and not pret:
+        if (self._stack_principal.currentWidget() is self._page_derouler and not pret
+                and not self._lecture_sans_connexion):
             self._aller_preparer()
 
     def fermer_services(self) -> None:

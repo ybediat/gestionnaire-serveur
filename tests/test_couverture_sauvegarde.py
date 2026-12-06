@@ -35,8 +35,8 @@ def test_specs_connues_couvre_les_recettes_actuelles():
     du module."""
     specs = cs.specs_connues()
     # + serveur SFTP (brique 78, déclaré à l'installation) + Etherpad et Rallly
-    # (06/10/2026). + Bazarr (parcours *arr, 15/11/2026).
-    assert len(specs) == 33
+    # (06/10/2026). + Bazarr (parcours *arr, 15/11/2026). + Seerr (06/12/2026).
+    assert len(specs) == 34
     # ids uniques : une collision casserait silencieusement la déclaration.
     assert len({s.id for s in specs}) == len(specs)
 

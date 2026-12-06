@@ -48,12 +48,13 @@ _CHAPITRE_DROPBEAR = (
 )
 
 
-def test_les_vingt_etapes_attendues():
+def test_les_vingt_et_une_etapes_attendues():
+    # `brancher_appli` (06/12/2026) recopie la connexion dans les Réglages.
     attendues = [
         "installer_ubuntu", "premiere_connexion", "mises_a_jour", "desactiver_veille",
         "fuseau_horaire", "cle_ssh", "durcir_sshd", "pare_feu", "fail2ban",
         "maj_auto", "rotation_journal",
-    ] + list(_CHAPITRE_DROPBEAR) + ["bilan"]
+    ] + list(_CHAPITRE_DROPBEAR) + ["brancher_appli", "bilan"]
     assert [e.etape_id for e in PARCOURS.etapes] == attendues
 
 
@@ -497,6 +498,8 @@ def _derouler_base_saine():
                 ssh.poser_marqueur("cle_ok"), m.marquer_reussie(e.etape_id)),
             "poser_cle_dropbear": lambda m, e: (
                 ssh.poser_marqueur("dropbear_cle_ok"), m.marquer_reussie(e.etape_id)),
+            # Effet local seulement (Réglages du PC) : rien à simuler côté serveur.
+            "brancher_appli": lambda m, e: m.marquer_reussie(e.etape_id),
         },
         demander_sudo=lambda: "mot-de-passe",
     )

@@ -381,9 +381,18 @@ def get_parcours() -> Parcours:
                     "du serveur. Si elle ne s'affiche pas, connectez-vous devant la machine et "
                     "tapez `ip -4 a` : c'est la ligne `inet` qui ne commence pas par `127.`.\n\n"
 
-                    "Pensez aussi à **réserver cette adresse dans votre box** (rubrique "
-                    "« réservation DHCP » ou « bail statique ») : sinon la box peut en donner une "
-                    "autre au serveur un jour, et l'application ne le retrouvera plus."
+                    "### Réservez cette adresse dans la box\n\n"
+                    "La box prête une adresse à chaque appareil, pour un temps : après une "
+                    "coupure de courant ou un redémarrage, elle peut en donner une **autre** "
+                    "au serveur. L'application chercherait alors à l'ancienne adresse, sans "
+                    "le trouver.\n\n"
+                    "Pour l'éviter, ouvrez la page d'administration de votre box (souvent "
+                    "`192.168.1.1` ou `192.168.0.1` dans un navigateur), rubrique "
+                    "« réservation DHCP », « bail statique » ou « IP fixe » selon la marque, "
+                    "et associez le serveur (reconnaissable à son nom ou à son "
+                    "[adresse MAC](lexique:adresse-mac)) à l'adresse notée. Ce réglage se fait "
+                    "une fois pour toutes ; la fiche [Rendre son serveur accessible depuis "
+                    "Internet](fiche:usage_box) le détaille."
                 ),
                 aller_plus_loin=(
                     "### Vous avez déjà Ubuntu installé ?\n\n"
@@ -1952,17 +1961,50 @@ def get_parcours() -> Parcours:
                     "serveur au disque chiffré."
                 ),
             ),
-            # ══ 19. Bilan (manuelle) — en FIN de parcours, après le chapitre optionnel ═══════════════════════════════════════
+            # ══ 19. Brancher l'appli (spéciale) — avant le bilan ═══════════
+            # Recopie la connexion de ce parcours dans les Réglages : avant le
+            # 06/12/2026, le bilan demandait de la retaper à la main.
+            Etape(
+                etape_id="brancher_appli",
+                titre="Brancher l'application sur ce serveur",
+                section="Bilan",
+                type="speciale",
+                action_id="brancher_appli",
+                essentiel=(
+                    "On indique à l'application que c'est ce serveur qu'elle doit "
+                    "suivre au quotidien : le Tableau de bord, les Logs, les Mises à "
+                    "jour… L'adresse, le compte et la clé sont ceux de ce parcours ; "
+                    "rien n'est à retaper."
+                ),
+                explication=(
+                    "### Deux connexions, une seule saisie\n\n"
+                    "Ce parcours a sa propre connexion, celle de l'écran **Préparer** : "
+                    "on peut ainsi installer un nouveau serveur sans toucher à celui "
+                    "que l'application suit déjà. Les autres pages, elles, utilisent "
+                    "la connexion des **Réglages**.\n\n"
+                    "Cette étape recopie dans les Réglages l'adresse, le port, "
+                    "l'utilisateur et la clé `~/.ssh/id_gestionnaire` créée à l'étape "
+                    "« Installer une clé SSH », puis connecte l'application. Si les "
+                    "Réglages visent déjà un autre serveur, elle vous demande avant "
+                    "de les remplacer.\n\n"
+                    "Rien n'est envoyé au serveur : tout se passe sur ce PC."
+                ),
+                bilan=(
+                    "L'application suit ce serveur : ouvrez le **Tableau de bord** "
+                    "pour le voir."
+                ),
+            ),
+            # ══ 20. Bilan (manuelle) — en FIN de parcours, après le chapitre optionnel ═══════════════════════════════════════
             Etape(
                 etape_id="bilan",
-                titre="Bilan et branchement de l'appli",
+                titre="Bilan",
                 type="manuelle",
                 section="Bilan",
                 essentiel=(
                     "Votre serveur est à jour, accessible par clé (seulement par clé si "
                     "vous n'avez pas passé cette étape), protégé par un pare-feu et "
-                    "fail2ban, et il se corrige seul. Un dernier geste : brancher "
-                    "l'application sur ce serveur."
+                    "fail2ban, et il se corrige seul. L'application le suit désormais "
+                    "au quotidien."
                 ),
                 explication=(
                     "### Ce qui est en place\n\n"
@@ -1973,12 +2015,11 @@ def get_parcours() -> Parcours:
                     "- **fail2ban** contre ceux qui s'acharnent ;\n"
                     "- **journal système borné** à 500 Mo ;\n"
                     "- (si bureau) mise en veille neutralisée.\n\n"
-                    "### Dernier geste : brancher l'application\n\n"
-                    "Ouvrez les **Réglages** de l'application et renseignez la connexion "
-                    "principale de ce serveur : **hôte**, **utilisateur**, et la **clé** "
-                    "`~/.ssh/id_gestionnaire` créée à l'étape « Installer une clé SSH ». "
-                    "Le Tableau de bord, les Logs, les Mises à jour… piloteront alors ce "
-                    "serveur.\n\n"
+                    "### L'application suit ce serveur\n\n"
+                    "L'étape précédente a recopié sa connexion dans les **Réglages** : "
+                    "le Tableau de bord, les Logs, les Mises à jour… le pilotent "
+                    "désormais. Si vous l'avez passée, c'est dans les Réglages qu'on "
+                    "renseigne l'hôte, l'utilisateur et la clé `~/.ssh/id_gestionnaire`.\n\n"
                     "### Et ensuite ?\n\n"
                     "Le parcours **« 2 - Débuter un serveur avec Docker »** installe "
                     "Docker, Dockge, puis vos premières applications. Une chose à savoir "

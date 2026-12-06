@@ -83,7 +83,7 @@ def test_recette_opencloud_est_a_froid():
 # ou des xattrs dans ses chemins archivés passe à froid. Le reste reste à chaud.
 _A_FROID = {
     "opencloud", "dockge", "uptime-kuma", "sftpgo", "sftp", "npm", "prowlarr", "qbittorrent",
-    "sonarr", "radarr", "bazarr", "authelia", "pgadmin", "vaultwarden", "jellyfin", "navidrome",
+    "sonarr", "radarr", "bazarr", "seerr", "authelia", "pgadmin", "vaultwarden", "jellyfin", "navidrome",
     "trilium", "paperless", "pangolin", "mumble", "gotosocial", "minecraft",
 }
 _A_CHAUD = {"nextcloud", "listmonk", "homepage", "adguardhome", "radicale", "wordpress",

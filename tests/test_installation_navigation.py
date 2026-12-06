@@ -43,3 +43,22 @@ def test_primaire_deconnecte_prime_sur_le_second_deja_connecte():
     assert doit_revenir_a_preparer(
         primaire_connecte=False, parcours_multicible=True, second_connecte=True
     )
+
+
+# ----------------------------------------------------------------------------
+# Champs optionnels de Préparer (domaine, racine des données) : montrés
+# seulement si le parcours choisi s'en sert (06/12/2026).
+# ----------------------------------------------------------------------------
+def test_base_saine_n_affiche_ni_domaine_ni_racine_des_donnees():
+    from modules.installation import besoins_champs_optionnels
+    from parcours import base_saine
+
+    assert besoins_champs_optionnels(base_saine.get_parcours()) == set()
+
+
+def test_parcours_qui_utilisent_les_jetons_affichent_leurs_champs():
+    from modules.installation import besoins_champs_optionnels
+    from parcours import acces_services, docker_apps
+
+    assert "donnees" in besoins_champs_optionnels(docker_apps.get_parcours())
+    assert besoins_champs_optionnels(acces_services.get_parcours()) == {"domaine", "donnees"}

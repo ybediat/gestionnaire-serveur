@@ -35,6 +35,7 @@ _INTERFACES = [
     ("arr_stack", 8989),      # Sonarr
     ("arr_stack", 7878),      # Radarr
     ("arr_stack", 6767),      # Bazarr
+    ("arr_stack", 5055),      # Seerr (assistant de premier lancement ; les proches passent par le proxy)
 ]
 
 _CHAMPS_TEXTE = ("essentiel", "explication", "aller_plus_loin", "aide_echec", "bilan")

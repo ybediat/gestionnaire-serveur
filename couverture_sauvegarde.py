@@ -66,6 +66,7 @@ from parcours.arr_stack import (
     SPEC_BACKUP_PROWLARR,
     SPEC_BACKUP_QBITTORRENT,
     SPEC_BACKUP_RADARR,
+    SPEC_BACKUP_SEERR,
     SPEC_BACKUP_SONARR,
 )
 from parcours.bases_de_donnees import SPEC_BACKUP_MARIADB_BDD
@@ -128,6 +129,7 @@ _SPECS: tuple[SourceSauvegarde, ...] = (
     SPEC_BACKUP_SONARR,
     SPEC_BACKUP_RADARR,
     SPEC_BACKUP_BAZARR,
+    SPEC_BACKUP_SEERR,
     SPEC_BACKUP_HOMEPAGE,
     SPEC_BACKUP_AUTHELIA,
     SPEC_BACKUP_PGADMIN,

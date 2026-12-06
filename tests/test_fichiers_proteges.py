@@ -502,3 +502,33 @@ def test_jeton_trousseau_altere_est_mis_de_cote(tmp_path):
         json.dump({"_protege": "trousseau", "donnees": "jeton-faux"}, fh)
     assert lire_json(chemin) is None
     assert not os.path.exists(chemin)
+
+
+# ----------------------------------------------------------------------------
+# Relance de l'appli (redémarrage après changement de thème, découverte --fake)
+# ----------------------------------------------------------------------------
+def test_relance_compilee_ne_repasse_pas_le_chemin_de_l_executable():
+    from core.fichiers_proteges import commande_relance
+
+    programme, arguments = commande_relance(
+        gele=True, executable="C:/Appli/GestionnaireServeur.exe",
+        argv=["C:/Appli/GestionnaireServeur.exe", "--fake"])
+    assert programme == "C:/Appli/GestionnaireServeur.exe"
+    assert arguments == ["--fake"]
+
+
+def test_relance_en_developpement_passe_main_py_a_l_interpreteur():
+    from core.fichiers_proteges import commande_relance
+
+    programme, arguments = commande_relance(
+        gele=False, executable="python", argv=["main.py"])
+    assert programme == "python"
+    assert arguments == [os.path.abspath("main.py")]
+
+
+def test_relance_avec_options_remplace_celles_du_lancement():
+    from core.fichiers_proteges import commande_relance
+
+    _, arguments = commande_relance(
+        ["--fake"], gele=True, executable="appli", argv=["appli", "--smoke"])
+    assert arguments == ["--fake"]

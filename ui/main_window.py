@@ -174,6 +174,12 @@ class AppServices:
     # redemandait le mot de passe maître à chaque retour sur la Console, alors
     # que la session applicative n'avait pas changé.
     console_gate_franchi: bool = False
+    # (Re)connexion de la connexion PRINCIPALE avec les Réglages du profil
+    # actif : `reconnecter() -> bool` (False si aucun hôte n'est réglé ou si
+    # la saisie du mot de passe est annulée). Sert aux parcours : brancher
+    # l'appli sur le serveur qu'on vient d'installer, ou reprendre une session
+    # après l'ajout au groupe docker (les groupes sont fixés à l'ouverture).
+    reconnecter: Callable[[], bool] = None
 
 
 # Couleurs des états SSH pour la pastille de la barre de statut.
@@ -1660,6 +1666,7 @@ class MainWindow(QMainWindow):
             vault=vault,
             evenement=self.evenement,
             redemarrage=self._redemarrage_controleur,
+            reconnecter=self.reconnecter,
         )
 
         self.setMenuBar(_MenuBarDeplacable(self))
@@ -2693,6 +2700,16 @@ class MainWindow(QMainWindow):
     def request_disconnect(self):
         self._ssh.disconnect()
 
+    def reconnecter(self) -> bool:
+        """Ferme la connexion principale si elle est ouverte, puis la rouvre
+        avec les Réglages du profil actif (voir `AppServices.reconnecter`)."""
+        if not self._config.get("host"):
+            return False
+        if self._ssh.is_connected():
+            self._ssh.disconnect()
+        self._update_title()
+        return self.request_connect()
+
     def request_surveillance_retour(self) -> bool:
         """Reprend les sondes de retour sans envoyer une nouvelle commande reboot."""
         return self._redemarrage_controleur.reprendre_attente()
@@ -2938,26 +2955,30 @@ class MainWindow(QMainWindow):
         `closeEvent`), la nouvelle instance n'est lancée qu'ensuite : jamais
         deux fenêtres qui pilotent le même serveur en même temps.
         """
-        import sys
-
-        from PySide6.QtCore import QProcess
-
-        if getattr(sys, "frozen", False):
-            programme, arguments = sys.executable, sys.argv[1:]
-        else:
-            programme = sys.executable
-            arguments = [os.path.abspath(sys.argv[0])] + sys.argv[1:]
-        if not self.close():
-            return
-        resultat = QProcess.startDetached(programme, arguments, os.getcwd())
-        # PySide6 rend (succès, pid) ; d'anciennes versions un simple booléen.
-        lance = resultat[0] if isinstance(resultat, tuple) else bool(resultat)
-        if not lance:
+        if not self._relancer():
             QMessageBox.warning(
                 None, "Redémarrage",
                 "L'application n'a pas pu se relancer seule. Rouvre-la : "
                 "le nouveau thème sera appliqué.",
             )
+
+    def _relancer(self, options: list[str] | None = None) -> bool | None:
+        """Ferme la fenêtre puis relance l'appli ; None si la fermeture est refusée.
+
+        `options=None` garde les options actuelles ; une liste les remplace
+        (`["--fake"]` : découverte sans serveur). Détection de l'exécutable
+        compilé par `commande_relance` (Nuitka ne pose pas `sys.frozen`).
+        """
+        from PySide6.QtCore import QProcess
+
+        from core.fichiers_proteges import commande_relance
+
+        programme, arguments = commande_relance(options)
+        if not self.close():
+            return None
+        resultat = QProcess.startDetached(programme, arguments, os.getcwd())
+        # PySide6 rend (succès, pid) ; d'anciennes versions un simple booléen.
+        return resultat[0] if isinstance(resultat, tuple) else bool(resultat)
 
     def _open_settings(self):
         dialog = SettingsDialog(
@@ -3102,7 +3123,10 @@ class MainWindow(QMainWindow):
     def run_post_startup(self):
         """Exécute une seule séquence ordonnée après le premier affichage."""
         self.verifier_fichiers_locaux()
-        if not self._config.get("host"):
+        # En simulation, pas de visite automatique : la découverte sans
+        # serveur est justement lancée DEPUIS la fin de la visite, la
+        # rejouer serait un cercle (elle reste dans le menu Aide).
+        if not self._config.get("host") and not self._fake:
             self.open_first_run_tour()
 
     def open_first_run_tour(self):
@@ -3120,14 +3144,60 @@ class MainWindow(QMainWindow):
         TutorielDialog(self).exec()
 
     def open_first_run_settings(self):
-        """Premier lancement (host vide) : accueil + ouverture des Réglages."""
-        QMessageBox.information(
-            self,
-            "Bienvenue",
-            "Première utilisation : renseigne la connexion SSH et les chemins du "
-            "serveur dans les Réglages qui s'ouvrent.",
+        """Premier lancement (host vide) : demander d'où part l'utilisateur.
+
+        Demander d'emblée la connexion SSH supposait un serveur déjà en place.
+        Quelqu'un qui monte son tout premier serveur n'a rien à saisir : il
+        commence par le parcours « Base saine », dont la première phase se
+        fait sur la machine elle-même (installer Ubuntu, activer SSH). Trois
+        portes, donc :
+          * pas encore de serveur → Installation & guides, sur ce parcours ;
+          * déjà un serveur → les Réglages, comme avant ;
+          * découvrir sans serveur → relance en mode simulation (`--fake`).
+        Fermer la boîte (Échap, croix) ne fait rien : le menu Fichier et la
+        page Installation & guides restent accessibles.
+        """
+        boite = QMessageBox(self)
+        boite.setWindowTitle("Bienvenue")
+        boite.setIcon(QMessageBox.Question)
+        boite.setText("Par où veux-tu commencer ?")
+        boite.setInformativeText(
+            "• Pas encore de serveur : le parcours « Base saine » t'accompagne "
+            "depuis l'installation d'Ubuntu sur la machine jusqu'à un serveur "
+            "sécurisé.\n"
+            "• Déjà un serveur : renseigne sa connexion SSH dans les Réglages.\n"
+            "• Juste découvrir : l'appli redémarre avec un serveur simulé, "
+            "rien n'est envoyé nulle part. Ferme-la pour en sortir."
         )
-        self._open_settings()
+        pas_de_serveur = boite.addButton("Je n'ai pas encore de serveur",
+                                         QMessageBox.AcceptRole)
+        deja_serveur = boite.addButton("J'ai déjà un serveur", QMessageBox.AcceptRole)
+        decouvrir = boite.addButton("Découvrir sans serveur", QMessageBox.ActionRole)
+        boite.addButton(QMessageBox.Close)
+        boite.setDefaultButton(pas_de_serveur)
+        boite.exec()
+        choix = boite.clickedButton()
+        if choix is pas_de_serveur:
+            self._ouvrir_premier_parcours()
+        elif choix is deja_serveur:
+            self._open_settings()
+        elif choix is decouvrir:
+            if self._relancer(["--fake"]) is False:
+                QMessageBox.warning(
+                    None, "Découverte",
+                    "Le mode découverte n'a pas pu démarrer. Relance l'appli "
+                    "avec l'option --fake.",
+                )
+
+    def _ouvrir_premier_parcours(self):
+        """Ouvre Installation & guides sur le parcours « Base saine », étape 1."""
+        if not self._select_page("installation", proposer=False):
+            return
+        page = self._ensure_page_loaded("installation")
+        if page is not None and hasattr(page, "lire_sans_connexion"):
+            # Directement sur la première étape (« Installer Ubuntu Server »),
+            # lisible sans connexion : c'est par là qu'un débutant commence.
+            page.lire_sans_connexion("base_saine")
 
     def _open_about(self):
         QMessageBox.about(

@@ -98,6 +98,38 @@ AUTRES DÉCISIONS
 • **La remarque légale est en tête de la description du parcours, énoncée une
   fois, sans y revenir dans chaque étape** — même ton que `heberger_proches.py`
   (brique 29) : dit factuellement, à sa place, pas répété en boucle.
+
+────────────────────────────────────────────────────────────────────────────────
+SEERR : LES DEMANDES DES PROCHES (étape facultative, 06/12/2026)
+────────────────────────────────────────────────────────────────────────────────
+Besoin de Yannis : que les amis qui partagent son Jellyfin puissent demander un
+film simplement. Les plugins Jellyfin trouvés (jeunes, peu suivis) tournent DANS
+le processus de Jellyfin, avec accès à tous ses comptes : écartés. On prend
+l'outil standard, dans son propre conteneur.
+• **Seerr, pas Jellyseerr** : Overseerr et Jellyseerr ont fusionné en février
+  2026 sous le nom Seerr (dépôt `seerr-team/seerr`). L'image
+  `fallenbagel/jellyseerr` est figée ; l'officielle est
+  `ghcr.io/seerr-team/seerr`, en `latest` comme le reste du parcours (même
+  raison : un service joignable par d'autres doit suivre ses correctifs).
+  Vérifié le 06/12/2026 sur docs.seerr.dev (compose Docker recommandé).
+• **Ce n'est PAS une interface d'administration** : vos proches s'y connectent.
+  Elle se publie donc comme Jellyfin, par le reverse proxy (NPM ou Pangolin),
+  via la famille `medias`. Son port reste AUSSI publié sur `127.0.0.1` : on
+  termine l'assistant de premier lancement par le tunnel SSH AVANT de le
+  publier (le premier compte qui le termine devient administrateur), et Uptime
+  Kuma, membre de `medias`, la surveille par son nom sans rien de plus.
+• **Deux réseaux, en connaissance de cause** : `medias` pour parler à Jellyfin
+  (comptes, bibliothèque) et être publié ; `arr` pour transmettre les demandes
+  à Sonarr/Radarr. Seerr devient le seul pont entre les deux familles. Jellyfin
+  n'atteint toujours pas qBittorrent (aucun réseau commun) ; Seerr, lui, le
+  pourrait, mais il détient de toute façon les clés API de Sonarr et Radarr :
+  la frontière réelle est son propre mot de passe, celui des comptes Jellyfin.
+• **Conteneur non root (compte `node`, 1000)** : le dossier `config` lui est
+  donné (`chown -R 1000:1000`, comme le demande la documentation). Pas de
+  PUID/PGID : Seerr ne touche jamais à la médiathèque.
+• **Jellyfin n'est jamais modifié** : le lien « Demander un film » dans son
+  menu (fichier `config.json` de son interface web) reste un geste manuel,
+  expliqué dans « Pour aller plus loin ».
 """
 from __future__ import annotations
 
@@ -143,6 +175,21 @@ _ANNOTATIONS = (
      "reste le vôtre."),
     ("WebUI\\Address=*", "L'interface écoute dans le conteneur ; Docker la limite au serveur."),
     ("WebUI\\ServerDomains=*", "Accepte l'adresse du tunnel SSH ouvert par l'application."),
+    # Seerr (06/12/2026). Les réseaux (`medias`, `arr`) gardent les règles
+    # partagées de `parcours/decorticage.py`.
+    ("ghcr.io/seerr-team/seerr",
+     "L'image officielle de Seerr, le projet qui réunit depuis 2026 Jellyseerr et Overseerr."),
+    ("init: true",
+     "Un petit processus d'amorçage qui arrête Seerr proprement : son image n'en "
+     "fournit pas elle-même."),
+    ("- ./config:/app/config",
+     "Les réglages et la base de Seerr (demandes, comptes), dans le dossier de la stack."),
+    ("- no-new-privileges", "Aucun programme du conteneur ne peut s'octroyer plus de droits."),
+    ("cap_drop:", "Retire au conteneur des droits spéciaux du système…"),
+    ("- ALL", "… tous : Seerr n'en a besoin d'aucun."),
+    ("127.0.0.1:5055:5055",
+     "Seerr écoute aussi sur le serveur seul : c'est par là, avec le tunnel SSH, "
+     "que vous le configurez avant de le publier."),
 )
 
 
@@ -332,6 +379,40 @@ networks:
 """
 
 
+# Seerr (demandes des proches, étape facultative du 06/12/2026) : compose
+# recommandé par docs.seerr.dev, ramené à l'essentiel. Pas de PUID/PGID (le
+# conteneur tourne sous son compte `node`, 1000) ni de médiathèque. Port sur
+# 127.0.0.1 pour l'assistant de premier lancement ; vos proches passent par le
+# reverse proxy, via la famille `medias` (voir le docstring du module).
+_COMPOSE_SEERR = """\
+services:
+  seerr:
+    image: ghcr.io/seerr-team/seerr:latest
+    init: true
+    container_name: seerr
+    restart: unless-stopped
+    environment:
+      - TZ=Europe/Paris
+    volumes:
+      - ./config:/app/config
+    ports:
+      - 127.0.0.1:5055:5055
+    security_opt:
+      - no-new-privileges
+    cap_drop:
+      - ALL
+    networks:
+      - medias
+      - arr
+
+networks:
+  medias:
+    external: true
+  arr:
+    external: true
+"""
+
+
 # ── Sources de sauvegarde pour la brique 53 (couverture), PAS pour la 47 ────
 # Chaque appli n'est couverte que pour sa CONFIGURATION (`/config`) : le
 # dossier partagé `mediatheque` (téléchargements, séries, films) reste
@@ -369,6 +450,12 @@ SPEC_BACKUP_RADARR = SourceSauvegarde(
 SPEC_BACKUP_BAZARR = SourceSauvegarde(
     id="bazarr", libelle="Bazarr",
     archive=ArchiveSpec(conteneur="bazarr", chemins=".", base="/config", mode="arret"),
+)
+# Seerr garde demandes et comptes dans une base SQLite (`/app/config/db`) : à
+# froid. Ici, tout ce qui compte est dans `/app/config` (pas de médiathèque).
+SPEC_BACKUP_SEERR = SourceSauvegarde(
+    id="seerr", libelle="Seerr",
+    archive=ArchiveSpec(conteneur="seerr", chemins=".", base="/app/config", mode="arret"),
 )
 
 
@@ -464,7 +551,8 @@ def get_parcours() -> Parcours:
             "**Radarr** (films) surveillent vos demandes, interrogent Prowlarr, "
             "envoient le téléchargement à qBittorrent puis rangent le résultat — "
             "jusqu'à ce que **Jellyfin** (catalogue) puisse le lire. En option, "
-            "**Bazarr** y ajoute les sous-titres.\n\n"
+            "**Bazarr** y ajoute les sous-titres, et **Seerr** laisse vos proches "
+            "demander un film ou une série avec leur compte Jellyfin.\n\n"
             "**Toujours la dernière version** : ces applications parlent en "
             "permanence à des inconnus (indexeurs, autres pairs). Leurs images "
             "suivent donc la dernière version publiée, que la page **Mises à "
@@ -1152,6 +1240,159 @@ def get_parcours() -> Parcours:
                 ),
                 verification=_SFTPGO_VOIT_MEDIATHEQUE,
             ),
+            # ══ 9. Seerr : les demandes des proches (facultative) ════════════
+            Etape(
+                etape_id="seerr",
+                titre="Installer Seerr (demandes de films et séries)",
+                sous_titre="Vos proches demandent, vous validez",
+                optionnelle=True,
+                requiert=("dockge", "dossiers_partages"),
+                section="Laisser vos proches demander un film",
+                essentiel=(
+                    "Facultatif : on installe **Seerr**. Vos proches s'y connectent avec "
+                    "**leur compte Jellyfin**, cherchent un film ou une série et le "
+                    "demandent ; vous validez, et Seerr le transmet à Radarr ou Sonarr. "
+                    "Quand c'est prêt, ils le voient dans Jellyfin."
+                ),
+                explication=(
+                    "**Pourquoi une adresse à part, et pas un bouton dans Jellyfin ?** "
+                    "Jellyfin ne sait pas recevoir de demandes. Les extensions qui "
+                    "l'ajoutent tournent **à l'intérieur** de Jellyfin, avec accès à "
+                    "tous ses comptes : une extension jeune et peu suivie y est un "
+                    "risque. Seerr est l'outil de référence pour ça, très utilisé, "
+                    "dans son propre conteneur. Pour vos proches, ça reste simple :\n\n"
+                    "- **pas de nouveau compte** : ils se connectent avec le même "
+                    "identifiant et le même mot de passe que dans Jellyfin ;\n"
+                    "- **une seule adresse à retenir** en plus, que vous pouvez "
+                    "ajouter au menu de Jellyfin (voir « Pour aller plus loin ») ;\n"
+                    "- **un suivi** : ils voient si leur demande est acceptée, en "
+                    "cours ou disponible.\n\n"
+                    "**Seerr, l'ancien Jellyseerr.** Jellyseerr et Overseerr ont "
+                    "fusionné en 2026 sous le nom Seerr : c'est le même outil, "
+                    "toujours maintenu. Les guides qui parlent de Jellyseerr "
+                    "s'appliquent.\n\n"
+                    "**Deux réseaux.** Seerr rejoint la famille `medias`, celle de "
+                    "Jellyfin, pour y lire les comptes et la bibliothèque ; c'est "
+                    "aussi par elle que le reverse proxy le publiera. Il rejoint "
+                    "aussi le réseau `arr` pour transmettre les demandes à Radarr et "
+                    "Sonarr. Jellyfin, lui, n'atteint toujours pas qBittorrent.\n\n"
+                    "### 1. Le configurer, avant de le publier\n\n"
+                    "**Ouvrez Seerr par le tunnel SSH (lien ci-dessous) et terminez "
+                    "l'assistant tout de suite** : le premier compte qui le termine "
+                    "devient administrateur. Ne le publiez qu'ensuite.\n\n"
+                    "1. **Serveur multimédia** : choisissez Jellyfin. `Hostname` = "
+                    "`jellyfin`, `Port` = `8096`, sans SSL. Connectez-vous avec "
+                    "**votre** compte administrateur Jellyfin : ce compte devient "
+                    "aussi l'administrateur de Seerr.\n"
+                    "2. **Bibliothèques** : synchronisez-les, cochez Films et "
+                    "Séries.\n"
+                    "3. **Radarr** : `Hostname` = `radarr`, `Port` = `7878`, avec sa "
+                    "clé API (Radarr > Settings > General). « Test », puis "
+                    "choisissez le profil de qualité et le dossier `/data/films`. "
+                    "Cochez « Default Server ».\n"
+                    "4. **Sonarr** : `sonarr`, `8989`, sa clé API, le dossier "
+                    "`/data/series`, « Default Server ».\n\n"
+                    "### 2. Vos proches, et vous\n\n"
+                    "- **Qui peut entrer** : Settings > Users, gardez « Enable "
+                    "Jellyfin Sign-In » activé. Tout compte Jellyfin peut alors se "
+                    "connecter ; vous pouvez aussi importer vos comptes Jellyfin "
+                    "d'un coup (Users > Import Jellyfin Users).\n"
+                    "- **Vous validez** : par défaut, un compte peut demander, pas "
+                    "approuver (Settings > Users > Default Permissions : laissez "
+                    "« Auto-Approve » décoché). Les demandes attendent dans "
+                    "**Requests**.\n"
+                    "- **Être prévenu** : Settings > Notifications, choisissez un "
+                    "canal (e-mail, Telegram, Discord, notification du navigateur…) "
+                    "et cochez « Request Pending Approval ».\n\n"
+                    "### 3. Le publier pour vos proches\n\n"
+                    "Comme Jellyfin : un hôte proxy NPM (fiche [Publier un service "
+                    "avec NPM](fiche:usage_npm)) ou une ressource Pangolin (fiche "
+                    "[Publier un service avec Pangolin](fiche:usage_pangolin)), en "
+                    "visant `seerr` sur le port `5055`. L'un ou l'autre, pas besoin "
+                    "des deux. Sans publication, vos proches peuvent y accéder par "
+                    "le [VPN](lexique:vpn) du parcours [**Accéder à ses "
+                    "services**](fiche:acces_services). Indiquez ensuite cette adresse "
+                    "dans Seerr (Settings > General > Application URL) : les liens "
+                    "de ses notifications y mèneront.\n\n"
+                    + bloc_ouvrir_par_l_appli("seerr", 5055, "Seerr")
+                ),
+                aller_plus_loin=(
+                    "**Un lien « Demander un film » dans le menu de Jellyfin.** "
+                    "L'interface web de Jellyfin lit un fichier `config.json` où "
+                    "l'on peut ajouter des liens à son menu (`menuLinks`). Cela "
+                    "demande de modifier le compose de Jellyfin, ce que cette page "
+                    "ne fait jamais à votre place. À la main, dans Dockge :\n\n"
+                    "1. copiez le fichier d'origine hors du conteneur : "
+                    "`docker cp jellyfin:/jellyfin/jellyfin-web/config.json "
+                    "__STACKS_DIR__/jellyfin/web-config.json` (le fichier doit "
+                    "exister **avant** d'être monté, sinon Docker crée un dossier à "
+                    "sa place) ;\n"
+                    "2. dans ce fichier, ajoutez à `menuLinks` une entrée "
+                    "`{\"name\": \"Demander un film\", \"icon\": \"add_circle\", "
+                    "\"url\": \"https://…\"}` avec l'adresse publique de Seerr ;\n"
+                    "3. dans le compose de Jellyfin, sous `volumes`, ajoutez "
+                    "`- ./web-config.json:/jellyfin/jellyfin-web/config.json:ro`, "
+                    "puis redéployez-le.\n\n"
+                    "Le lien apparaît dans le menu du site web de Jellyfin (videz le "
+                    "cache du navigateur s'il tarde). Les applications Jellyfin "
+                    "pour téléphone ou télévision ne l'affichent pas toutes : "
+                    "donnez aussi l'adresse à vos proches.\n\n"
+                    "**Après une mise à jour de Jellyfin**, ce fichier copié reste "
+                    "l'ancien : si l'interface se comporte bizarrement, recopiez-le "
+                    "depuis la nouvelle version et remettez votre lien."
+                ),
+                aide_echec=(
+                    "Page blanche à l'ouverture ? Seerr met quelques secondes à "
+                    "démarrer : réessayez. Le conteneur redémarre en boucle avec "
+                    "une erreur d'écriture ? Son dossier `config` doit appartenir "
+                    "au compte 1000 : relancez l'étape. Seerr ne trouve pas "
+                    "`jellyfin`, `radarr` ou `sonarr` ? Vérifiez dans Dockge que ces "
+                    "conteneurs tournent et qu'ils s'appellent bien ainsi (Jellyfin "
+                    "s'installe depuis le catalogue). Étape rouge alors que tout tourne ? Son compose doit "
+                    "toujours publier le port en `127.0.0.1:5055:5055`."
+                ),
+                bilan=(
+                    "Seerr est en ligne. Ouvrez-le depuis l'application et "
+                    "terminez son assistant **avant** de le publier : relié à "
+                    "Jellyfin (`jellyfin:8096`), Radarr (`radarr:7878`, "
+                    "`/data/films`) et Sonarr (`sonarr:8989`, `/data/series`). "
+                    "Publiez-le ensuite en visant `seerr:5055`, puis donnez "
+                    "l'adresse à vos proches."
+                ),
+                check=stack_en_marche_confinee("seerr", "seerr", 5055),
+                commandes=(
+                    Commande(
+                        "sudo mkdir -p __STACKS_DIR__/seerr/config",
+                        legende="Crée le dossier dédié à la stack Seerr.",
+                    ),
+                    Commande(
+                        "sudo chown -R 1000:1000 __STACKS_DIR__/seerr/config",
+                        legende=(
+                            "Donne son dossier de réglages au compte 1000, celui sous "
+                            "lequel Seerr tourne (jamais en root)."
+                        ),
+                    ),
+                    Commande(
+                        "docker network inspect medias >/dev/null 2>&1 "
+                        "|| docker network create medias",
+                        legende="Crée la famille de réseau « medias » si elle n'existe pas déjà (idempotent).",
+                    ),
+                    _ecrire(
+                        "__STACKS_DIR__/seerr/compose.yaml", _COMPOSE_SEERR,
+                        legende=(
+                            "Écrit le compose.yaml de Seerr (port 5055 limité au "
+                            "serveur, familles medias et arr)."
+                        ),
+                        ecraser=False,
+                    ),
+                    Commande(
+                        "docker compose -f __STACKS_DIR__/seerr/compose.yaml up -d",
+                        timeout=600,
+                        legende="Télécharge l'image et démarre Seerr.",
+                    ),
+                ),
+                verification=_verif_http(5055),
+            ),
         ),
     )
 
@@ -1170,6 +1411,7 @@ FAKE_ETAT = [
     (r"radarr/compose\.yaml up -d", "radarr_ok"),
     (r"bazarr/compose\.yaml up -d", "bazarr_ok"),
     (r"sftpgo/compose\.yaml up -d", "sftpgo_mediatheque_ok"),
+    (r"seerr/compose\.yaml up -d", "seerr_ok"),
 ]
 
 FAKE_CHECKS = [
@@ -1181,4 +1423,5 @@ FAKE_CHECKS = [
     (r"test -f \S+/bazarr/compose\.yaml", "bazarr_ok"),
     (r"uptime-kuma 2>/dev/null \| grep -qx arr", "kuma_arr_ok"),
     (r"grep -cx -e /srv/mediatheque -e /srv/perso", "sftpgo_mediatheque_ok"),
+    (r"test -f \S+/seerr/compose\.yaml", "seerr_ok"),
 ]

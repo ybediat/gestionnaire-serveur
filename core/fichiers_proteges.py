@@ -144,6 +144,28 @@ def _est_gele() -> bool:
     return hasattr(sys.modules.get("__main__"), "__compiled__")
 
 
+def commande_relance(options: list[str] | None = None, *, gele: bool | None = None,
+                     executable: str | None = None,
+                     argv: list[str] | None = None) -> tuple[str, list[str]]:
+    """(programme, arguments) pour relancer l'appli, options remplacées si données.
+
+    `options=None` garde les options du lancement en cours (`sys.argv[1:]`) ;
+    une liste les remplace (ex. `["--fake"]` pour la découverte sans serveur).
+
+    Compilée par Nuitka, l'appli EST l'exécutable : on ne lui repasse pas son
+    propre chemin en premier argument (argparse le refuserait). En
+    développement, l'interpréteur Python reçoit d'abord le chemin de `main.py`.
+    Les trois derniers paramètres ne servent qu'aux tests.
+    """
+    gele = _est_gele() if gele is None else gele
+    executable = sys.executable if executable is None else executable
+    argv = list(sys.argv) if argv is None else list(argv)
+    suite = argv[1:] if options is None else list(options)
+    if gele:
+        return executable, suite
+    return executable, [os.path.abspath(argv[0])] + suite
+
+
 def _dossier_application() -> str:
     """Racine PORTABLE de l'appli : dossier de l'exécutable une fois compilé,
     racine du projet en développement. `dossier_donnees()` et

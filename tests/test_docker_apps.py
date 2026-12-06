@@ -70,13 +70,14 @@ _TOUS_HEREDOCS = [h for e in PARCOURS.etapes for h in _heredocs(e)]
 # ============================================================================
 def test_les_etapes_attendues():
     attendues = [
-        "installer_docker", "docker_maj_auto", "groupe_docker", "rotation_logs",
+        "installer_docker", "docker_maj_auto", "groupe_docker", "reconnecter_appli",
+        "rotation_logs",
         "dossier_stacks",
         "reseaux_familles", "dockge", "dockge_securiser", "dockge_backup",
         "dockge_confine", "glances",
         "glances_historique_serveur", "uptime_kuma",
         "kuma_securiser", "uptime_kuma_backup", "sftpgo", "sftpgo_backup",
-        "autokuma", "autokuma_identifiants",
+        "autokuma", "autokuma_identifiants", "autokuma_relancer",
         "generer_moniteurs_kuma", "bilan",
     ]
     assert [e.etape_id for e in PARCOURS.etapes] == attendues
@@ -610,7 +611,7 @@ def test_generer_moniteurs_kuma_est_speciale_sans_check():
     assert etape.action_id == "generer_moniteurs_kuma"
     assert etape.check is None
     assert etape.commandes == ()
-    assert etape.requiert == ("autokuma_identifiants",)
+    assert etape.requiert == ("autokuma_relancer",)
 
 
 # ============================================================================

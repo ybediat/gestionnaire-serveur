@@ -1,0 +1,339 @@
+"""core/deverrouillage.py — connexion transitoire vers le dropbear de l'initramfs (brique 44).
+
+Rôle unique : ouvrir une connexion **jetable** vers le dropbear-initramfs
+(brique 45, jumelle serveur), lancer `cryptroot-unlock`, lui livrer la
+passphrase LUKS, constater le résultat, refermer. `deverrouiller(passphrase)
+-> (ok, message, connexion_etablie)` est tout le contrat public — le 3e
+booléen distingue un échec AVANT même d'avoir pu parler à `cryptroot-unlock`
+(port fermé, hôte injoignable, clé refusée par dropbear — la passphrase n'y
+est pour rien) d'un échec APRÈS (passphrase refusée, délai dépassé — là,
+resaisir a un sens). Constaté par Yannis le 19/08/2026 : sans cette
+distinction, `ui.redemarrage_controleur` reproposait indéfiniment la saisie
+même quand la connexion elle-même échouait (« Authentication failed » en
+boucle) — une passphrase ne peut structurellement rien résoudre à un échec
+d'authentification SSH vers dropbear.
+
+DISTINCT de `SshService` (core/ssh.py), par contrat FERME de la brique — ses
+connexions persistantes, son pool de threads, son journal automatique par
+commande n'ont rien à voir avec un aller-retour unique et minimal :
+
+  * pas de connexion qui reste ouverte : `deverrouiller()` connecte, agit,
+    referme, TOUJOURS (même en cas d'échec) ;
+  * une clé d'hôte SÉPARÉE (`_MagasinClesDeverrouillage`, fichier dédié
+    `known_hosts_unlock.json`) : le dropbear de l'initramfs présente sa PROPRE
+    clé d'hôte, différente de celle du serveur une fois démarré. Réutiliser le
+    magasin TOFU normal (`core.ssh._KnownHostsStore`, indexé par nom d'hôte
+    seul) ferait échouer la connexion normale suivante (« la clé a changé »)
+    — contrat ferme de la brique : ne JAMAIS toucher à l'entrée normale ;
+  * authentification PAR CLÉ uniquement : dropbear-initramfs n'a ni PAM ni
+    `passwd`, un mot de passe n'y a aucun sens (brique 45, décision n°2).
+
+Discipline « passphrase sur stdin », reprise telle quelle de la brique 10
+(`cryptsetup --key-file=-`) : la connexion s'ouvre SANS pty, comme le mode
+`input_data` de `stream()` (brique 22) — avec un pty, le terminal réafficherait
+la passphrase avant que `cryptroot-unlock` n'ait pu couper l'écho lui-même.
+Ni la passphrase ni la sortie brute du serveur ne sont jamais journalisées ou
+renvoyées à l'appelant : seule la LONGUEUR de la passphrase l'est (même
+principe que `StreamHandle.send`), et le message retourné est toujours un
+diagnostic générique — jamais un extrait de ce que le serveur a répondu.
+"""
+from __future__ import annotations
+
+import os
+import re
+import socket
+import time
+from dataclasses import dataclass
+
+import paramiko
+
+from core.fichiers_proteges import dossier_donnees, ecrire_json, lire_json
+from core.journal import journal
+from core.redemarrage import build_cryptroot_unlock_cmd
+
+# Fichier DÉDIÉ, distinct de known_hosts.json (core.ssh._KnownHostsStore) —
+# voir la docstring du module : contrat ferme, jamais partagé ni écrasé.
+_MAGASIN_PATH = os.path.join(dossier_donnees(), "known_hosts_unlock.json")
+
+_TIMEOUT_CONNEXION = 15          # secondes — établissement de la connexion transitoire
+_TIMEOUT_DEVERROUILLAGE = 30     # secondes — attente de la réponse après envoi de la passphrase
+
+# Marqueurs (VO + qq indices FR) d'un refus de passphrase par
+# cryptsetup/askpass, cherchés dans la sortie SEULEMENT pour choisir entre
+# deux messages génériques — jamais reproduits dans le message retourné (voir
+# docstring du module).
+_ECHEC_RE = re.compile(
+    r"no key available|not a valid passphrase|invalid|incorrect|failed|"
+    r"refus[ée]e?|erreur",
+    re.IGNORECASE,
+)
+
+
+# ============================================================================
+#                      CIBLE DE CONNEXION (pur, testable)
+# ============================================================================
+@dataclass(frozen=True)
+class CibleDeverrouillage:
+    """Point d'entrée de la connexion transitoire — construit depuis la config."""
+
+    host: str
+    port: int
+    user: str
+    key_path: str
+
+
+def cible_depuis_config(config, host_normal: str | None = None) -> CibleDeverrouillage:
+    """Construit la cible de déverrouillage à partir du profil actif.
+
+    `dropbear_host` vide → même hôte que la connexion normale (`host`), le cas
+    courant d'un seul serveur physique. `dropbear_user` vide → repli sur
+    « root » par précaution (l'initramfs n'a de toute façon qu'un compte).
+    """
+    dropbear_host = (config.get("dropbear_host") or "").strip()
+    host = dropbear_host or host_normal or (config.get("host") or "")
+    port = int(config.get("dropbear_port") or 0)
+    user = (config.get("dropbear_user") or "").strip() or "root"
+    key_path = config.get("dropbear_key_path") or ""
+    return CibleDeverrouillage(host=host, port=port, user=user, key_path=key_path)
+
+
+def normaliser_dropbear_host(saisie: str, host_normal: str) -> str:
+    """Nettoie la saisie de l'écran Santé avant `config.set("dropbear_host", …)`.
+
+    Identique au host normal (à l'espace près) → chaîne vide, pour retomber
+    sur le repli de `cible_depuis_config` plutôt que de dupliquer la même
+    valeur à deux endroits du profil.
+    """
+    valeur = (saisie or "").strip()
+    if valeur == (host_normal or "").strip():
+        return ""
+    return valeur
+
+
+def deverrouillage_configure(config) -> bool:
+    """Le déverrouillage distant a-t-il de quoi être TENTÉ depuis ce PC ?
+
+    Ne dit rien de l'état RÉEL du serveur (`core.redemarrage.parse_dropbear_pret`
+    lit ça côté serveur) : seulement si le profil a un port et une clé — sans
+    quoi la connexion transitoire ne peut même pas être essayée. Sert à
+    l'orchestration (et à la carte Santé) pour savoir si la case « dropbear »
+    a un sens sur ce profil ; un profil non chiffré garde ces clés à 0/vide et
+    l'orchestration ne cherche alors jamais à déverrouiller.
+    """
+    cible = cible_depuis_config(config)
+    return cible.port > 0 and bool(cible.key_path)
+
+
+# ============================================================================
+#              MAGASIN DE CLÉ D'HÔTE — DÉDIÉ, INDEXÉ (hôte, port)
+# ============================================================================
+class _MagasinClesDeverrouillage:
+    """TOFU des clés d'hôte du dropbear-initramfs — indexé par « hôte:port ».
+
+    Même logique que `core.ssh._KnownHostsStore` (première rencontre → accepte
+    et mémorise ; clé différente ensuite → refuse), mais dans un fichier à
+    part et une clé d'index qui inclut le PORT : deux détails qui garantissent
+    de ne jamais toucher à l'entrée `known_hosts.json` du serveur normal, même
+    quand `dropbear_host` vaut le même hôte (cas courant, cf. le module).
+    """
+
+    def __init__(self, path: str = _MAGASIN_PATH):
+        self._path = path
+
+    def _load(self) -> dict:
+        data = lire_json(self._path)
+        return data if isinstance(data, dict) else {}
+
+    def _save(self, data: dict) -> None:
+        try:
+            ecrire_json(self._path, data)
+        except OSError:
+            pass  # défaut de persistance non bloquant, comme le magasin normal
+
+    def verify_or_add(self, host: str, port: int, key) -> None:
+        """Valide la clé (TOFU). Lève SSHException si elle a changé depuis la dernière fois."""
+        index = f"{host}:{int(port)}"
+        keytype = key.get_name()
+        fingerprint = key.get_base64()
+        data = self._load()
+        entry = data.get(index)
+        if entry is None:
+            data[index] = {"type": keytype, "key": fingerprint}
+            self._save(data)
+            return
+        if entry.get("type") == keytype and entry.get("key") == fingerprint:
+            return
+        raise paramiko.SSHException(
+            f"La clé d'hôte du déverrouillage distant ({index}) a CHANGÉ depuis "
+            "la dernière fois. Connexion refusée par précaution (risque "
+            "d'usurpation). Si ce changement est légitime (dropbear réinstallé "
+            "par le parcours « Base saine »), supprime l'entrée correspondante dans "
+            "known_hosts_unlock.json."
+        )
+
+
+class _PolitiqueDeverrouillage(paramiko.MissingHostKeyPolicy):
+    """Confie la décision au magasin dédié, pour CETTE cible (hôte, port)."""
+
+    def __init__(self, magasin: _MagasinClesDeverrouillage, port: int):
+        self._magasin = magasin
+        self._port = port
+
+    def missing_host_key(self, client, hostname, key):
+        self._magasin.verify_or_add(hostname, self._port, key)
+
+
+# ============================================================================
+#                          SERVICE RÉEL (paramiko)
+# ============================================================================
+class Deverrouillage:
+    """Connexion transitoire vers le dropbear de l'initramfs. Voir le module."""
+
+    def __init__(self, cible: CibleDeverrouillage,
+                magasin: _MagasinClesDeverrouillage | None = None):
+        self._cible = cible
+        self._magasin = magasin or _MagasinClesDeverrouillage()
+
+    def deverrouiller(self, passphrase: str) -> tuple[bool, str, bool]:
+        """Envoie la passphrase à `cryptroot-unlock`. Retourne (ok, message,
+        connexion_etablie) — voir la docstring du module pour ce 3e booléen.
+
+        SANS pty (voir docstring du module) : la passphrase part sur stdin
+        puis l'écriture est close, exactement comme `cryptsetup --key-file=-`
+        (brique 10) et le mode `input_data` de `stream()` (brique 22). Le
+        message retourné ne reprend JAMAIS le texte brut reçu du serveur —
+        seulement un diagnostic générique, choisi par un motif interne jamais
+        exposé — par précaution symétrique (rien ne prouve qu'un askpass mal
+        embarqué ne recopierait jamais son entrée dans un message d'erreur).
+        """
+        cible = self._cible
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(
+            _PolitiqueDeverrouillage(self._magasin, cible.port)
+        )
+        journal.info(f"Connexion de déverrouillage vers {cible.host}:{cible.port}…")
+        try:
+            client.connect(
+                hostname=cible.host,
+                port=cible.port,
+                username=cible.user,
+                key_filename=cible.key_path or None,
+                timeout=_TIMEOUT_CONNEXION,
+                banner_timeout=_TIMEOUT_CONNEXION,
+                auth_timeout=_TIMEOUT_CONNEXION,
+                allow_agent=False,
+                look_for_keys=False,
+            )
+        except Exception as exc:  # noqa: BLE001 — connexion transitoire, jamais bloquante
+            journal.err(f"↳ connexion de déverrouillage impossible : {exc}")
+            return False, f"Connexion au déverrouillage distant impossible : {exc}", False
+
+        try:
+            ok, message = self._echanger(client, passphrase)
+            return ok, message, True
+        finally:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _echanger(self, client: paramiko.SSHClient, passphrase: str) -> tuple[bool, str]:
+        cmd = build_cryptroot_unlock_cmd()
+        journal.cmd(f"$ {cmd}  (déverrouillage distant)")
+        try:
+            transport = client.get_transport()
+            channel = transport.open_session(timeout=_TIMEOUT_CONNEXION)
+            channel.exec_command(cmd)
+            # PAS de "\n" final : `cryptroot-unlock` transmet l'entrée standard
+            # telle quelle à `cryptsetup --key-file=-`, qui la prend en clé au
+            # sens strict — un octet de fin de ligne en trop devient alors
+            # PARTIE de la passphrase comparée (piège documenté : les guides de
+            # déverrouillage distant recommandent `echo -n`/`printf '%s'` pour
+            # cette raison). C'est `shutdown_write()` (EOF) qui termine la
+            # lecture, pas un `\n` — même convention que `preparer_sudo`
+            # (ui/helpers.py) pour `entree_programme`, qui n'en ajoute pas non
+            # plus après la passphrase LUKS de la brique 10. Constaté par
+            # Yannis le 20/08/2026 : passphrase refusée à chaque tentative via
+            # dropbear malgré une saisie manuelle réussie au même mot de passe.
+            payload = passphrase.encode("utf-8")
+            channel.sendall(payload)
+            channel.shutdown_write()
+        except Exception as exc:  # noqa: BLE001
+            journal.err(f"↳ envoi de la passphrase impossible : {exc}")
+            return False, f"Envoi de la passphrase impossible : {exc}"
+
+        journal.info(f"↳ passphrase envoyée ({len(passphrase)} caractères)")
+
+        channel.settimeout(0.5)
+        # Accumulé en mémoire locale SEULEMENT pour y chercher un motif
+        # d'échec connu (`_ECHEC_RE`) ci-dessous — jamais journalisé, jamais
+        # renvoyé à l'appelant (voir docstring du module et de la méthode).
+        texte_recu = ""
+        debut = time.monotonic()
+        try:
+            while time.monotonic() - debut < _TIMEOUT_DEVERROUILLAGE:
+                recu = False
+                try:
+                    if channel.recv_ready():
+                        texte_recu += channel.recv(4096).decode("utf-8", errors="replace")
+                        recu = True
+                except socket.timeout:
+                    pass
+                try:
+                    while channel.recv_stderr_ready():
+                        texte_recu += channel.recv_stderr(4096).decode("utf-8", errors="replace")
+                        recu = True
+                except socket.timeout:
+                    pass
+                if channel.exit_status_ready() and not channel.recv_ready() \
+                        and not channel.recv_stderr_ready():
+                    break
+                if not recu:
+                    time.sleep(0.1)
+        except Exception as exc:  # noqa: BLE001
+            journal.err(f"↳ déverrouillage interrompu : {exc}")
+            return False, f"Déverrouillage interrompu : {exc}"
+
+        if not channel.exit_status_ready():
+            journal.err("↳ déverrouillage distant : délai dépassé")
+            return False, "Délai dépassé sans réponse claire du serveur. Réessaie."
+
+        code = channel.recv_exit_status()
+        if code == 0:
+            journal.ok("↳ déverrouillage distant réussi")
+            return True, "Disque déverrouillé : le démarrage reprend."
+
+        journal.err(f"↳ déverrouillage distant refusé (code {code})")
+        # `texte_recu` sert SEULEMENT à choisir entre les deux messages
+        # génériques ci-dessous, jamais à composer le message retourné.
+        if _ECHEC_RE.search(texte_recu):
+            return False, "Passphrase refusée par le serveur. Réessaie."
+        return False, f"Le déverrouillage a échoué (code {code}). Réessaie."
+
+
+# ============================================================================
+#                          SERVICE FACTICE (mode --fake)
+# ============================================================================
+class FakeDeverrouillage:
+    """Succès immédiat, sans réseau (mode --fake).
+
+    Le mode simulation ne rejoue pas un vrai cycle initramfs : réseau réel,
+    seconde connexion paramiko et clé d'hôte ne sont pas simulables
+    utilement (même raisonnement que l'interactivité de la brique 23, qui
+    renonce elle aussi en partie au fake — voir §Fixtures de la brique 44).
+    La valeur du fake ici s'arrête à « l'orchestration sait appeler ce point
+    d'entrée et exploiter son résultat », pas à un aller-retour simulé.
+    """
+
+    def __init__(self, cible: CibleDeverrouillage | None = None, *_args, **_kwargs):
+        self._cible = cible
+
+    def deverrouiller(self, passphrase: str) -> tuple[bool, str, bool]:
+        journal.info(f"↳ passphrase envoyée ({len(passphrase)} caractères) [simulation]")
+        journal.ok("↳ déverrouillage distant réussi [simulation]")
+        return True, "Disque déverrouillé (simulation).", True
+
+
+def make_deverrouillage(fake: bool, cible: CibleDeverrouillage):
+    """Fabrique le service adéquat, symétrique de `core.ssh.make_ssh_service`."""
+    return FakeDeverrouillage(cible) if fake else Deverrouillage(cible)

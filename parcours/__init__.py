@@ -1,0 +1,25 @@
+"""parcours/ — registre des parcours de l'assistant d'installation (brique 12).
+
+Même philosophie que `MODULE_IDS` (pages) : `PARCOURS_IDS` liste les identifiants
+attendus. Chaque `parcours/<id>.py` est un fichier **autonome** exposant :
+
+    def get_parcours() -> core.parcours.Parcours
+    FAKE_ETAT:   list[tuple[str, str]]   # (regex commande d'action, marqueur posé si succès)
+    FAKE_CHECKS: list[tuple[str, str]]   # (regex check/condition, marqueur requis pour exit 0)
+
+Le chargement (`core.parcours.charger_parcours`) est tolérant : un fichier absent
+ou en erreur est ignoré silencieusement. On peut donc ajouter un parcours (briques
+13/14, contributions) sans toucher au moteur.
+"""
+from __future__ import annotations
+
+
+PARCOURS_IDS = [
+    # Catégorie « installation »
+    "base_saine", "docker_apps", "acces_services", "catalogue", "postgresql",
+     "tor_relais", "heberger_proches", "arr_stack", "bases_de_donnees",
+    "sauvegarde_distante", "demo",
+    # Catégorie « usage » — fiches d'usage (brique 25)
+    "usage_npm", "usage_pangolin", "usage_box", "usage_nextcloud", "usage_uptime_kuma",
+    "usage_dockge", "usage_compose_internet", "reprise_sinistre", "perte_du_pc",
+]

@@ -1,0 +1,51 @@
+/usr/sbin/smartctl
+@@VIRT
+none
+@@DISQUE nvme0n1 nvme
+{
+  "smartctl": {"version": [7, 5], "exit_status": 0},
+  "device": {"name": "/dev/nvme0n1", "type": "nvme", "protocol": "NVMe"},
+  "model_name": "FAKE NVMe SSD 1TB",
+  "serial_number": "FAKE-SERIAL-0010",
+  "smart_status": {"passed": true, "nvme": {"value": 0}},
+  "nvme_smart_health_information_log": {
+    "critical_warning": 0,
+    "temperature": 36,
+    "available_spare": 100,
+    "available_spare_threshold": 10,
+    "percentage_used": 84,
+    "data_units_written": 98000000,
+    "power_cycles": 340,
+    "power_on_hours": 12000,
+    "media_errors": 0,
+    "num_err_log_entries": 0
+  },
+  "nvme_self_test_log": {
+    "current_self_test_operation": {"value": 0, "string": "No self-test in progress"},
+    "table": [
+      {"self_test_code": {"value": 2, "string": "Extended self-test"}, "self_test_result": {"value": 2, "string": "Aborted: Controller Reset"}, "power_on_hours": 11950},
+      {"self_test_code": {"value": 1, "string": "Short self-test"}, "self_test_result": {"value": 0, "string": "Completed without error"}, "power_on_hours": 11000}
+    ]
+  },
+  "power_on_time": {"hours": 12000},
+  "power_cycle_count": 340,
+  "temperature": {"current": 36}
+}
+@@DISQUE nvme1n1 nvme
+{
+  "smartctl": {"version": [7, 5], "exit_status": 8},
+  "device": {"name": "/dev/nvme1n1", "type": "nvme", "protocol": "NVMe"},
+  "model_name": "FAKE NVMe SSD 512GB",
+  "serial_number": "FAKE-SERIAL-0011",
+  "smart_status": {"passed": false, "nvme": {"value": 4}},
+  "nvme_smart_health_information_log": {
+    "critical_warning": 4,
+    "temperature": 45,
+    "percentage_used": 12,
+    "power_on_hours": 900,
+    "media_errors": 3,
+    "num_err_log_entries": 7
+  },
+  "power_on_time": {"hours": 900},
+  "temperature": {"current": 45}
+}

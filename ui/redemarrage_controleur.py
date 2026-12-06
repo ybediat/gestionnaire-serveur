@@ -1,0 +1,405 @@
+"""ui/redemarrage_controleur.py — orchestration du redémarrage piloté (brique 44).
+
+La carte « Redémarrer le serveur » (`modules/sante.py`) fait `confirm_action`
+puis `preparer_sudo` sur le geste explicite du clic, exactement comme les
+autres actions sensibles de la page — puis passe la main ICI. Ce contrôleur
+prend en charge tout ce qui n'existe pas encore dans l'appli (cf. la brique,
+« Décision structurante n°1 ») : attendre que le serveur tombe puis revienne,
+déverrouiller le disque si besoin (dropbear-initramfs), se reconnecter. La
+carte n'affiche QUE la progression (`progression`, `termine`) — logé près du
+propriétaire de la connexion persistante, il est possédé et instancié par
+`ui/main_window.py`.
+
+Threads — à lire avant de toucher à ce fichier. `core.ssh.sonde_port` et
+`core.deverrouillage.Deverrouillage.deverrouiller` sont BLOQUANTS (réseau) :
+jamais appelés depuis le thread UI. Ils tournent dans un
+`threading.Thread(daemon=True)` **ordinaire**, PAS un QThread : CLAUDE.md est
+formel sur ce point (« un flux se joint dès qu'il n'y a plus de boucle
+d'événements ») — un QThread encore actif quand son objet est détruit fait
+planter Qt (0xC0000409). Un thread démon Python ordinaire n'a pas ce piège :
+livré à lui-même en fin de programme, Python le tue sans qu'aucun objet Qt ne
+soit détruit en cours d'exécution — aucun `attendre_fin` n'est donc nécessaire
+ici. Le résultat revient au thread UI par un signal Qt (`_sonde_faite`,
+`_unlock_faite`) : Qt met automatiquement la livraison en file d'attente vers
+le thread propriétaire du contrôleur, quel que soit le thread qui a émis —
+c'est le même mécanisme, déjà éprouvé, que `SshService.run_async`.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from typing import Callable
+
+from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtWidgets import QInputDialog, QLineEdit
+
+from core.deverrouillage import (
+    cible_depuis_config,
+    deverrouillage_configure,
+    make_deverrouillage,
+)
+from core.journal import journal
+from core.redemarrage import DESTINATION_REDEMARRAGE
+from core.ssh import sonde_port
+
+# Cadence de la sonde de port (secondes) : assez rapprochée pour une carte
+# réactive, assez espacée pour ne pas matraquer le réseau ni le journal.
+_INTERVALLE_SONDE = 2.0
+_TIMEOUT_SONDE = 2.0  # timeout d'une tentative de connexion TCP
+
+# Budgets globaux, en secondes — jamais une attente infinie :
+#   * chute : le temps que sshd s'arrête réellement (on continue quand même
+#     au-delà, voir _on_sonde_faite — mieux vaut risquer un « retour »
+#     détecté trop tôt que bloquer la carte indéfiniment) ;
+#   * retour : le temps d'un boot complet, fsck compris, MAIS remis à zéro à
+#     chaque étape franchie (chute confirmée, déverrouillage réussi) — le
+#     budget porte sur une seule étape d'attente, jamais sur la séquence
+#     entière.
+_MAX_ATTENTE_CHUTE = 60
+_MAX_ATTENTE_RETOUR = 300
+
+
+class RedemarrageControleur(QObject):
+    """Séquence « attente → déverrouillage → reconnexion » (brique 44).
+
+    Instancié UNE fois par `MainWindow` (la connexion, `self._ssh`, et la
+    config routée par profil ne changent pas d'identité d'un profil à
+    l'autre) : pas besoin de le recréer à chaque bascule de serveur, il relit
+    `config.get(...)` à chaque appel et suit donc toujours le profil actif.
+    """
+
+    # (niveau, texte) — niveau ∈ "info" / "reussite" / "probleme" (brique 24),
+    # pour que la carte réutilise directement `ui.helpers.NIVEAU_COLORS`.
+    progression = Signal(str, str)
+    # Séquence terminée (succès ou abandon) : la carte réactive son bouton.
+    termine = Signal()
+
+    # Signaux internes de re-routage vers le thread UI (voir docstring du module).
+    _sonde_faite = Signal(str, bool, bool)   # (phase, ssh_ok, dropbear_ok)
+    _unlock_faite = Signal(bool, str, bool)  # (ok, message, connexion_etablie)
+
+    def __init__(self, ssh, config, evenement: Callable[..., None],
+                reconnecter: Callable[[], None], fake: bool,
+                parent_widget=None):
+        super().__init__(parent_widget)
+        self._ssh = ssh
+        self._config = config
+        self._evenement = evenement
+        self._reconnecter = reconnecter
+        self._fake = fake
+        self._parent_widget = parent_widget
+
+        self._en_cours = False
+        self._phase = ""                 # "chute" | "retour" | ""
+        self._tenter_deverrouillage = False
+        self._debut_phase = 0.0
+        self._deverrouillage_en_cours = False
+        # Cibles gelées au lancement, avant la déconnexion SSH du reboot.
+        self._cibles_sequence: tuple[str, int, str, int] | None = None
+        # True quand la séquence courante a été (re)démarrée par
+        # `reprendre_attente` — aucun reboot n'a été envoyé, ce qui change les
+        # libellés d'issue (voir `_reussir` et le timeout de `_on_sonde_faite`).
+        self._reprise = False
+
+        self._sonde_faite.connect(self._on_sonde_faite)
+        self._unlock_faite.connect(self._on_unlock_faite)
+
+    def en_cours(self) -> bool:
+        return self._en_cours
+
+    def reprendre_attente(self) -> bool:
+        """Relance la surveillance SSH/Dropbear sans renvoyer de reboot.
+
+        Sert au bouton de l'Accueil après un délai dépassé, ou si
+        l'application a été rouverte pendant un démarrage lent. La présence
+        d'une cible Dropbear configurée suffit ici pour la sonder : cette
+        reprise doit justement rester utile quand la détection distante faite
+        avant le reboot n'a pas pu aboutir.
+
+        Rend False (et ne change rien) si une séquence tourne déjà, si la
+        connexion est active, ou si le profil n'a pas d'hôte : sans hôte,
+        `socket.create_connection(("", port))` viserait une cible locale et
+        pourrait « voir » un port du PC.
+        """
+        if self._en_cours or self._ssh.is_connected():
+            return False
+        if not (self._config.get("host") or "").strip():
+            return False
+        self._en_cours = True
+        self._reprise = True
+        self._phase = "retour"
+        self._debut_phase = time.monotonic()
+        self._deverrouillage_en_cours = False
+        self._cibles_sequence = self._resoudre_cibles()
+        self._tenter_deverrouillage = deverrouillage_configure(self._config)
+        cibles = "SSH et Dropbear" if self._tenter_deverrouillage else "SSH"
+        self._emettre(
+            "info",
+            f"Nouvelle surveillance du retour ({cibles}) — aucun redémarrage "
+            "n'est envoyé…",
+        )
+        self._planifier_sonde(0)
+        return True
+
+    # ---------------------------------------------------------------- lancer
+    def lancer(self, cmd_reboot: str, stdin_reboot: str | None,
+              tenter_deverrouillage: bool) -> None:
+        """Envoie la commande de reboot puis démarre la séquence d'attente.
+
+        `cmd_reboot`/`stdin_reboot` sont déjà préparés par la carte
+        (`confirm_action` + `preparer_sudo`) : ce contrôleur ne construit ni
+        ne confirme rien, il exécute. `tenter_deverrouillage` vient de la
+        dernière détection connue de la carte (LUKS + dropbear prêt CÔTÉ
+        SERVEUR + clé configurée CÔTÉ PC) : si False, le déverrouillage n'est
+        JAMAIS tenté — l'attente ne porte alors que sur le port SSH normal,
+        comme l'exige la brique sur un profil non chiffré.
+        """
+        if self._en_cours:
+            return
+        self._cibles_sequence = self._resoudre_cibles()
+        self._en_cours = True
+        self._reprise = False
+        self._tenter_deverrouillage = tenter_deverrouillage
+        self._emettre("info", "Envoi de la demande de redémarrage…")
+        self._evenement(DESTINATION_REDEMARRAGE, "Redémarrage demandé", "info")
+        self._ssh.run_async(cmd_reboot, self._sur_envoi_reboot, input_data=stdin_reboot)
+
+    def _sur_envoi_reboot(self, _result) -> None:
+        """Le résultat n'est JAMAIS inspecté : la connexion tombe normalement
+        (`sudo reboot` tue la session qui l'a lancée), et la brique est
+        explicite : ce n'est pas une erreur à afficher comme telle.
+        """
+        self._ssh.disconnect()
+        self._phase = "chute"
+        self._debut_phase = time.monotonic()
+        self._emettre("info", "Redémarrage en cours : le serveur va s'arrêter puis revenir…")
+        self._planifier_sonde(0)
+
+    # --------------------------------------------------------- sonde de port
+    def _cible_ssh_connectee(self) -> tuple[str, int] | None:
+        """Cible réellement ouverte, si le service SSH sait la fournir."""
+        obtenir = getattr(self._ssh, "cible_connectee", None)
+        if not callable(obtenir):
+            return None
+        try:
+            cible = obtenir()
+            if cible is None:
+                return None
+            host, port = cible
+            host = str(host or "").strip()
+            port = int(port)
+        except (TypeError, ValueError):
+            return None
+        return (host, port) if host and port > 0 else None
+
+    def _resoudre_cibles(self) -> tuple[str, int, str, int]:
+        """Résout SSH/Dropbear, en préférant la cible SSH réellement ouverte."""
+        host_ssh = self._config.get("host") or ""
+        port_ssh = int(self._config.get("port") or 0)
+        cible_active = self._cible_ssh_connectee()
+        if cible_active is not None:
+            host_ssh, port_ssh = cible_active
+        cible = cible_depuis_config(self._config, host_normal=host_ssh)
+        return host_ssh, port_ssh, cible.host, cible.port
+
+    def _cibles(self) -> tuple[str, int, str, int]:
+        """(hôte SSH, port SSH, hôte Dropbear, port Dropbear) de la séquence."""
+        return self._cibles_sequence or self._resoudre_cibles()
+
+    def _planifier_sonde(self, delai_ms: int) -> None:
+        QTimer.singleShot(delai_ms, self._lancer_sonde)
+
+    def _lancer_sonde(self) -> None:
+        if not self._en_cours or self._deverrouillage_en_cours:
+            return
+        host_ssh, port_ssh, host_drop, port_drop = self._cibles()
+        phase = self._phase
+        tenter_drop = self._tenter_deverrouillage
+
+        def probe():
+            if phase == "chute":
+                ok = sonde_port(host_ssh, port_ssh, timeout=_TIMEOUT_SONDE)
+                self._sonde_faite.emit(phase, ok, False)
+                return
+            ssh_ok = sonde_port(host_ssh, port_ssh, timeout=_TIMEOUT_SONDE)
+            dropbear_ok = False
+            if not ssh_ok and tenter_drop and port_drop:
+                dropbear_ok = sonde_port(host_drop, port_drop, timeout=_TIMEOUT_SONDE)
+            self._sonde_faite.emit(phase, ssh_ok, dropbear_ok)
+
+        threading.Thread(target=probe, daemon=True).start()
+
+    def _on_sonde_faite(self, phase: str, ssh_ok: bool, dropbear_ok: bool) -> None:
+        if not self._en_cours or phase != self._phase:
+            return  # séquence terminée/abandonnée entre-temps, ou sonde périmée
+        ecoule = time.monotonic() - self._debut_phase
+
+        if phase == "chute":
+            if not ssh_ok:
+                self._demarrer_phase_retour()
+                return
+            if ecoule > _MAX_ATTENTE_CHUTE:
+                # Le port répond encore après une minute : soit le reboot est
+                # lent à partir, soit sshd a redémarré très vite (service
+                # relancé plutôt qu'un vrai reboot). On avance quand même —
+                # mieux vaut risquer une détection prématurée que bloquer la
+                # carte indéfiniment (voir la docstring de la classe).
+                self._emettre("info", "Le serveur met du temps à s'arrêter — poursuite de l'attente…")
+                self._demarrer_phase_retour()
+                return
+            self._planifier_sonde(int(_INTERVALLE_SONDE * 1000))
+            return
+
+        # phase == "retour"
+        if ssh_ok:
+            self._sur_retour_ssh()
+            return
+        if dropbear_ok:
+            self._demander_passphrase()
+            return
+        if ecoule > _MAX_ATTENTE_RETOUR:
+            titre = ("Serveur toujours injoignable" if self._reprise
+                     else "Serveur injoignable après le redémarrage")
+            self._echouer(
+                titre,
+                "Le serveur ne répond toujours pas après plusieurs minutes. Tu "
+                "peux relancer les sondes sans renvoyer de redémarrage avec "
+                "« Surveiller le retour » (menu Fichier), ou le vérifier "
+                "manuellement.",
+            )
+            return
+        self._planifier_sonde(int(_INTERVALLE_SONDE * 1000))
+
+    def _demarrer_phase_retour(self) -> None:
+        self._phase = "retour"
+        self._debut_phase = time.monotonic()
+        self._emettre("info", "En attente du retour du serveur…")
+        self._planifier_sonde(int(_INTERVALLE_SONDE * 1000))
+
+    # ------------------------------------------------------- déverrouillage
+    def _demander_passphrase(self) -> None:
+        self._deverrouillage_en_cours = True
+        self._emettre(
+            "info",
+            "Le serveur répond sur le déverrouillage distant : saisis ta passphrase.",
+        )
+        passphrase, ok = QInputDialog.getText(
+            self._parent_widget,
+            "Déverrouiller le disque",
+            "Le serveur attend la passphrase du disque chiffré pour poursuivre "
+            "son démarrage.\nElle n'est JAMAIS enregistrée : gardée en mémoire "
+            "le temps de l'envoyer, puis oubliée.",
+            QLineEdit.Password,
+        )
+        if not ok or not passphrase:
+            self._deverrouillage_en_cours = False
+            self._echouer(
+                "Échec du déverrouillage à distance",
+                "Saisie annulée : débloque le serveur manuellement (accès "
+                "physique) ou relance un redémarrage.",
+            )
+            return
+        self._lancer_deverrouillage(passphrase)
+
+    def _lancer_deverrouillage(self, passphrase: str) -> None:
+        cible = cible_depuis_config(self._config, host_normal=self._cibles()[0])
+        service = make_deverrouillage(self._fake, cible)
+        self._emettre("info", "Déverrouillage en cours…")
+
+        def travail():
+            ok, message, connexion_etablie = service.deverrouiller(passphrase)
+            self._unlock_faite.emit(ok, message, connexion_etablie)
+
+        threading.Thread(target=travail, daemon=True).start()
+
+    def _on_unlock_faite(self, ok: bool, message: str, connexion_etablie: bool) -> None:
+        self._deverrouillage_en_cours = False
+        if not self._en_cours:
+            return
+        if ok:
+            self._emettre("reussite", message)
+            self._demarrer_phase_retour()
+            return
+        if not connexion_etablie:
+            # Échec AVANT même d'avoir pu parler à cryptroot-unlock (clé
+            # refusée par dropbear, port fermé entre-temps...) : la passphrase
+            # n'y est pour rien, la reproposer bouclerait indéfiniment sur un
+            # échec qu'aucune saisie ne peut résoudre (constaté 19/08/2026).
+            self._echouer(
+                "Échec du déverrouillage à distance",
+                message + " La clé configurée pour le déverrouillage distant ne "
+                "correspond peut-être plus à celle posée dans l'initramfs "
+                "(clé SSH changée, ou étape « Reconstruire l'initramfs » du "
+                "parcours « Base saine » pas relancée depuis) : vérifie ce "
+                "chapitre avant de redémarrer à nouveau, ou débloque le "
+                "serveur manuellement (accès physique).",
+            )
+            return
+        self._emettre("probleme", message)
+        self._demander_passphrase()  # reproposer la saisie — l'utilisateur peut annuler pour sortir
+
+    # ------------------------------------------------------------ retour SSH
+    def _sur_retour_ssh(self) -> None:
+        self._emettre("info", "Le serveur répond de nouveau : reconnexion…")
+        self._ssh.state_changed.connect(self._on_etat_reconnexion)
+        # `reconnecter` (MainWindow.request_connect) rend False sans même
+        # appeler `connect_to` si l'utilisateur annule la saisie du mot de
+        # passe : sans ce garde, plus AUCUN `state_changed` n'arriverait et la
+        # séquence resterait figée sur « reconnexion… » pour toujours.
+        lance = self._reconnecter()
+        if not lance:
+            self._ssh.state_changed.disconnect(self._on_etat_reconnexion)
+            self._echouer(
+                "Serveur injoignable après le redémarrage",
+                "Reconnexion annulée (mot de passe non saisi). Reconnecte-toi "
+                "(menu Fichier → Se connecter) quand tu es prêt.",
+            )
+
+    def _on_etat_reconnexion(self, state: str) -> None:
+        if state == "connecté":
+            self._ssh.state_changed.disconnect(self._on_etat_reconnexion)
+            self._reussir()
+        elif state.startswith("erreur"):
+            self._ssh.state_changed.disconnect(self._on_etat_reconnexion)
+            # Le port répondait, mais la connexion SSH elle-même a échoué
+            # (service pas totalement levé, ...) : on retente l'attente
+            # plutôt que d'abandonner sur un simple faux départ.
+            self._emettre("info", "Reconnexion impossible pour l'instant, nouvel essai…")
+            self._demarrer_phase_retour()
+
+    # --------------------------------------------------------------- issues
+    def _reussir(self) -> None:
+        # Le mot exact du tableau de la brique (« Serveur déverrouillé et
+        # reconnecté ») suppose qu'un déverrouillage a eu lieu : sur un profil
+        # non chiffré, rien n'a été déverrouillé, donc un libellé qui ne le
+        # prétend pas (déviation mineure, assumée et documentée). Et sur une
+        # reprise (`reprendre_attente`), aucun reboot n'est parti : ne pas
+        # écrire « redémarré » dans l'historique.
+        if self._reprise:
+            libelle = "Retour du serveur constaté"
+        elif self._tenter_deverrouillage:
+            libelle = "Serveur déverrouillé et reconnecté"
+        else:
+            libelle = "Serveur redémarré et reconnecté"
+        self._emettre(
+            "reussite",
+            "Serveur reconnecté. Va vérifier toi-même que tes services répondent normalement.",
+        )
+        self._evenement(DESTINATION_REDEMARRAGE, libelle, "reussite")
+        self._terminer()
+
+    def _echouer(self, titre_evenement: str, message: str) -> None:
+        self._emettre("probleme", message)
+        self._evenement(DESTINATION_REDEMARRAGE, titre_evenement, "probleme")
+        self._terminer()
+
+    def _terminer(self) -> None:
+        self._en_cours = False
+        self._phase = ""
+        self._reprise = False
+        self._cibles_sequence = None
+        self.termine.emit()
+
+    def _emettre(self, niveau: str, texte: str) -> None:
+        journal.info(f"↳ redémarrage : {texte}")
+        self.progression.emit(niveau, texte)

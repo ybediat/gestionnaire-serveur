@@ -1,0 +1,14 @@
+docker-buildx-plugin:
+  Installed: (none)
+  Candidate: 0.35.0-1~ubuntu.24.04~noble
+  Version table:
+     0.35.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable amd64 Packages
+     0.14.0-1~ubuntu.24.04~noble 500
+        500 https://download.docker.com/linux/ubuntu noble/stable amd64 Packages
+docker-buildx:
+  Installed: (none)
+  Candidate: 0.12.1+ds1-2ubuntu1
+  Version table:
+     0.12.1+ds1-2ubuntu1 500
+        500 http://fr.archive.ubuntu.com/ubuntu noble/universe amd64 Packages

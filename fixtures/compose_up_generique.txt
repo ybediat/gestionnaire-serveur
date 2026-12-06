@@ -1,0 +1,20 @@
+ db Pulling
+ 9c1b6dd6c1e6 Pulling fs layer
+ 9c1b6dd6c1e6 Download complete
+ db Pulled
+ app Pulling
+ 4f4fb700ef54 Pulling fs layer
+ 4f4fb700ef54 Download complete
+ app Pulled
+ Network stack_default  Creating
+ Network stack_default  Created
+ Volume "stack_data"  Creating
+ Volume "stack_data"  Created
+ Container stack-db-1  Creating
+ Container stack-db-1  Created
+ Container stack-app-1  Creating
+ Container stack-app-1  Created
+ Container stack-db-1  Starting
+ Container stack-db-1  Started
+ Container stack-app-1  Starting
+ Container stack-app-1  Started

@@ -1,0 +1,7 @@
+               Local time: Sat 2026-07-25 14:02:11 CEST
+           Universal time: Sat 2026-07-25 12:02:11 UTC
+                 RTC time: Sat 2026-07-25 12:02:10
+                Time zone: Europe/Paris (CEST, +0200)
+System clock synchronized: yes
+              NTP service: active
+          RTC in local TZ: no

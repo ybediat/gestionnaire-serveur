@@ -1,0 +1,20 @@
+{
+  "format": "gestionnaire-backup",
+  "version": 1,
+  "backup_id": "demo-20260101-000000",
+  "horodatage": "20260101-000000",
+  "serveur_origine": "zomb@192.168.1.20",
+  "source": {
+    "id": "demo",
+    "libelle": "Démo",
+    "auto": false,
+    "copie_distante": false,
+    "retention_archive": 4,
+    "retention_base": 4,
+    "maintenance": ""
+  },
+  "artefacts": [
+    {"fichier": "demo_20260101-000000.tar.gz"}
+  ],
+  "empreintes": "demo_20260101-000000.sha256"
+}

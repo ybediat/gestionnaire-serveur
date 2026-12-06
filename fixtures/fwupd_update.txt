@@ -1,0 +1,12 @@
+● KEK CA
+  Secure Boot KEK (2011 → 2023)
+  Downloading…            [ ************************************** ]
+  Writing…                [ ************************************** ]
+● UEFI CA
+  Secure Boot Signature Database (2011 → 2023)
+  Writing…                [ ************************************** ]
+● UEFI dbx
+  Secure Boot dbx (20230501 → 20260402)
+  Writing…                [ ************************************** ]
+Successfully installed firmware
+An update requires a reboot to complete. Restart the computer to apply the changes.

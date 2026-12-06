@@ -1,0 +1,5 @@
+Mounted on   Inodes IUsed IFree IUse%
+/              15M   15M   38K   100%
+/boot          32K   315   32K     1%
+/srv          59M   1.1M   57M     2%
+/sys/firmware/efi/efivars 0 0 0 -

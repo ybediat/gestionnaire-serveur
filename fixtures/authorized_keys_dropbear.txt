@@ -1,0 +1,8 @@
+# /etc/dropbear/initramfs/authorized_keys du serveur simulé (briques 46, 63).
+#
+# Une seule clé : c'est l'état nominal après le chapitre « Déverrouiller le
+# disque chiffré à distance » du parcours « Base saine ». Sa révocation est
+# autorisée (cible `permettre_vide`) et coûte, au pire, un déplacement jusqu'au
+# clavier du serveur au prochain démarrage chiffré — pas un verrouillage dehors.
+
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINT25SBpNiWtigzkuMLXzBactszXALwXDE6Iao4fIy8i yannis@pc-bureau

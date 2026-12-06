@@ -1,0 +1,8 @@
+dockge
+npm-app-1
+nextcloud-app-1
+nextcloud-cron-1
+postgres-db-1
+glance
+listmonk-app-1
+watchtower

@@ -1,0 +1,9 @@
+1784341080.0000000|5242880|/srv/backups/postgres/listmonk_20260718-021800.dump
+1784340900.0000000|89128960|/srv/backups/postgres/nextcloud_20260718-021500.dump
+1783649700.0000000|83886080|/srv/backups/postgres/nextcloud_20260710-021500.dump
+1784390000.0000000|2147483648|/srv/backups/nextcloud/nextcloud_20260719-030000.tar.gz
+1784300000.0000000|2100000000|/srv/backups/nextcloud/nextcloud_20260717-030000.tar.gz
+1783479600.0000000|2147483648|/srv/backups/nextcloud/nextcloud_20260708-030000.tar.gz
+1784395000.0000000|524288000|/srv/backups/nextcloud/securite_20260101-020202_nextcloud.tar.gz
+1784341200.0000000|3145728|/srv/backups/configuration/configuration_20260718-021900.tar.gz
+1783736700.0000000|3080192|/srv/backups/configuration/configuration_20260711-021900.tar.gz

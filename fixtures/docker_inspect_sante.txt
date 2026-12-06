@@ -1,0 +1,8 @@
+/dockge|0|a1b2c3d4e5f60000000000000000000000000000000000000000000000000000|unless-stopped|{"Status":"running","Running":true,"ExitCode":0,"OOMKilled":false}
+/npm-app-1|0|b2c3d4e5f6a10000000000000000000000000000000000000000000000000000|unless-stopped|{"Status":"running","Running":true,"ExitCode":0,"OOMKilled":false}
+/nextcloud-app-1|3|c3d4e5f6a1b20000000000000000000000000000000000000000000000000000|unless-stopped|{"Status":"running","Running":true,"ExitCode":0,"OOMKilled":false,"Health":{"Status":"unhealthy","FailingStreak":4}}
+/nextcloud-cron-1|5|d4e5f6a1b2c30000000000000000000000000000000000000000000000000000|on-failure|{"Status":"exited","Running":false,"ExitCode":137,"OOMKilled":true,"FinishedAt":"2026-11-23T03:12:44.518230411Z"}
+/postgres-db-1|0|e5f6a1b2c3d40000000000000000000000000000000000000000000000000000|unless-stopped|{"Status":"running","Running":true,"ExitCode":0,"OOMKilled":false,"Health":{"Status":"healthy","FailingStreak":0}}
+/glance|1|f6a1b2c3d4e50000000000000000000000000000000000000000000000000000|always|{"Status":"running","Running":true,"ExitCode":0,"OOMKilled":false,"Health":{"Status":"starting","FailingStreak":0}}
+/listmonk-app-1|0|a7b8c9d0e1f20000000000000000000000000000000000000000000000000000|unless-stopped|{"Status":"running","Running":true,"ExitCode":0,"OOMKilled":false}
+/watchtower|0|b8c9d0e1f2a70000000000000000000000000000000000000000000000000000|no|{"Status":"running","Running":true,"ExitCode":0,"OOMKilled":false}

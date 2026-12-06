@@ -1,0 +1,39 @@
+# Environnement Python
+.venv/
+__pycache__/
+*.pyc
+
+# Données locales / secrets — JAMAIS versionnés
+config.json
+config.json.bak-v1
+# Copies de sûreté d'un config.json illisible, recréées par l'appli (et par
+# des tests ratés) : données locales, jamais versionnées.
+config.json.illisible-*
+profils/
+services.json
+pg_accounts.json
+known_hosts.json
+vault.meta
+*.enc
+config - Copie Ne pas supprimer monsieur chatgpt.json
+# Packaging PyInstaller
+*.spec
+build/
+dist_nuitka/
+venv_build/
+cles/
+.pytest_cache/
+.agents
+__pycache__/
+.venv/
+PLAN.md
+# Pile des threads écrite par dev_hook en cas de gel ou de plantage.
+incidents-interface.log*
+
+# Ajouté avant le passage en public (05/12/2026) : données locales, jamais versionnées
+.claude/
+known_hosts*.json
+known_hosts_lien_web
+config - Copie*.json
+*.bak
+*.patch

@@ -1,0 +1,3 @@
+PRET
+PORT 2222
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINT25SBpNiWtigzkuMLXzBactszXALwXDE6Iao4fIy8i yannis@pc-bureau

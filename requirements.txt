@@ -1,0 +1,6 @@
+PySide6
+paramiko
+cryptography
+keyring
+pytest
+markdown>=3.6

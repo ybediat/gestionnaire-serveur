@@ -1,0 +1,3 @@
+256 SHA256:QPKhovYjVliKnlyE1oE9TW1rbfJaCON7bx5P4WQw9es yannis@pc-bureau (ED25519)
+4096 SHA256:4XHvqftXfTlFkFKTMDu4tLCJJ+LKRoPAi8SARKYK2nw yannis@portable (RSA)
+2048 SHA256:dsGBin0Lmx39Fryhi7iinl53smQ/307L3V4VLQkvhyU sauvegarde@nas (RSA)

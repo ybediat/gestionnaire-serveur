@@ -1,0 +1,2296 @@
+"""modules/disque.py — page « Disque de sauvegarde » (brique 10).
+
+Permet de dédier un disque du serveur — externe (USB) OU interne (SATA/NVMe
+secondaire, ajout du 20/08/2026) — à l'écriture des sauvegardes, chiffré (LUKS)
+ou en clair. Un disque « préparé » est un disque DÉDIÉ : le préparer l'efface
+entièrement.
+
+Révision du 27/09/2026 (avec Yannis, sur une VM Oracle) : la préparation ne
+chiffre plus d'office. Le choix est proposé, avec un conseil calculé
+(`core.montages.recommander_chiffrement`) :
+  * système du serveur CHIFFRÉ → disque chiffré, que l'appli sait faire ouvrir
+    TOUT SEUL après le déverrouillage du système (fichier-clé rangé sur le
+    système chiffré + /etc/crypttab + /etc/fstab) — une seule passphrase au
+    démarrage, l'originale restant valable en secours ;
+  * système EN CLAIR → disque interne/cloud en clair, remonté par fstab (un
+    chiffrement qui ne s'ouvre pas seul arrête les sauvegardes à chaque
+    redémarrage) ; un disque USB qu'on emporte reste conseillé chiffré.
+La carte « Au démarrage » dit si le disque reviendra seul et propose le geste
+qui y répond ; un disque configuré mais absent déclenche une alerte (chip
+d'accueil `destination`, bandeau Sauvegardes) avec un bouton pour le remonter. Seul le disque système
+(celui qui porte « / ») est exclu par construction ; tout autre disque, externe
+ou interne, est sélectionnable — la brique 10 d'origine ne proposait que les
+disques externes/amovibles (`TRAN=usb` ou `RM=1` ou `HOTPLUG=1`), ce qui
+laissait de côté un disque interne additionnel resté libre.
+
+Cycle de vie (toutes les commandes passent par SSH ; celles qui touchent aux
+périphériques bloc — `cryptsetup`, `mkfs`, `mount`, `umount`, `mkdir` du point
+de montage — exigent root et portent donc `sudo` en tête, préparé par
+`ui.helpers.preparer_sudo`. Restent sans `sudo` les lectures `lsblk`, `findmnt`
+et `mountpoint`, qui répondent en simple utilisateur) :
+  * scanner (`lsblk`) et reconnaître externe / chiffré / monté ;
+  * déverrouiller + monter un disque LUKS, ou monter un disque clair ;
+  * PRÉPARER un disque dédié, chiffré ou en clair — l'une des deux seules
+    commandes destructives de l'appli (l'autre : formater un disque depuis
+    l'onglet Disques de la page Stockage, `core/montages.build_formater_cmd`,
+    26/11/2026), lourdement gardée (cible
+    explicite, jamais le disque système, double confirmation + saisie
+    manuelle) ;
+  * faire revenir le disque seul au démarrage (fstab, ou crypttab + fichier-clé
+    sur un système chiffré) ;
+  * démonter / verrouiller.
+
+Une fois monté, le disque devient la destination des sauvegardes : la brique 04
+lit `destination_sauvegarde(config)` et bascule dessus sans autre changement.
+
+Sûreté (voir CLAUDE.md — exception gardée à l'interdiction des commandes
+destructives, partagée avec le formatage d'un disque vierge de la brique 77) :
+  * le disque système (celui qui porte « / ») est exclu des candidats ;
+  * la passphrase n'est jamais en argument ni au journal (passée par stdin via
+    `cryptsetup --key-file=-`), jamais en clair sur le disque ; sur un compte
+    non-root, elle partage l'entrée standard avec le mot de passe sudo, qui la
+    précède, suivi d'un repère (`preparer_sudo(..., entree_programme=passphrase)`) ;
+  * avant d'écrire sur « Disque externe », on vérifie que le montage est actif.
+
+Fonctions pures (sans Qt), testées par `tests/test_disque.py` : parsing
+`lsblk`/`findmnt`, identification du disque système, filtrage des candidats,
+état, construction des commandes, garde de préparation, `destination_sauvegarde`.
+
+Le module expose `get_page()` : la fenêtre principale le découvre par importlib.
+"""
+from __future__ import annotations
+
+import re
+import shlex
+from dataclasses import dataclass
+from datetime import datetime
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from common_styles import COLORS, apply_button_style_to_widget, get_table_style
+from core.backup_storage import (
+    AVERTISSEMENT_DISQUE_CLAIR as AVERT_CLAIR,
+    Destination,
+    build_mounted_source_check_cmd,
+    build_mountpoint_cmd,
+    destination_sauvegarde,
+    mapper_path,
+)
+from custom_widgets import SegmentedSwitch
+from core import backup_sources, montages, pg_accounts
+from core.edition_fichier import (
+    ErreurEdition,
+    analyser_lecture,
+    build_ecriture_cmd,
+    build_lecture_cmd,
+    empreinte,
+    resume_diff,
+    resume_ecriture,
+)
+from core.redemarrage import build_detect_luks_cmd, parse_luks_racine
+from core.backup_distant import (
+    build_list_cmd,
+    build_pull_cmd,
+    build_push_cmd,
+    cible_distante,
+    dossiers_a_repliquer,
+)
+from ui.helpers import (
+    FlowLayout,
+    StreamConsole,
+    ZoneDefilante,
+    adapter_dialogue_ecran,
+    amorcer_sudo,
+    bouton_copier,
+    carte,
+    confirm_action,
+    preparer_sudo,
+    show_error,
+    texte_carte,
+)
+
+# ============================================================================
+#                          FONCTIONS PURES (testables)
+# ============================================================================
+@dataclass
+class Device:
+    """Un périphérique bloc renvoyé par `lsblk -P` (disque, partition, mapper)."""
+
+    name: str          # ex. "sdb", "sdb1", "sauvegardes" (mapper)
+    pkname: str        # parent immédiat (ex. "sdb" pour "sdb1"), "" si aucun
+    dtype: str         # "disk" | "part" | "crypt" | …
+    size: int          # taille en octets (0 si inconnue)
+    rm: bool           # amovible
+    hotplug: bool      # branché à chaud
+    tran: str          # transport ("usb", "sata", "nvme"…)
+    fstype: str        # système de fichiers ("ext4", "crypto_LUKS", …)
+    mountpoint: str    # point de montage ("" si non monté)
+    model: str         # modèle (disques)
+    serial: str        # numéro de série (disques)
+    uuid: str          # UUID de la partition/FS
+    # Nom NOYAU (« dm-0 », « nvme0n1p3 »). 26/11/2026 : lsblk donne le PARENT
+    # (PKNAME) sous ce nom-là ; pour un volume LVM posé sur un volume chiffré,
+    # le parent s'appelle « dm-0 » alors que lsblk affiche son nom de mapper
+    # (« dm_crypt-0 »). Sans lui, la chaîne « / → disque » se cassait et le
+    # disque système chiffré restait inconnu (tous les gestes grisés).
+    kname: str = ""
+
+    @property
+    def path(self) -> str:
+        if self.dtype == "crypt":
+            return f"/dev/mapper/{self.name}"
+        return dev_path(self.name)
+
+    @property
+    def is_external(self) -> bool:
+        return self.tran == "usb" or self.rm or self.hotplug
+
+
+_PAIR_RE = re.compile(r'(\w+)="([^"]*)"')
+
+
+def dev_path(name: str) -> str:
+    """Nom court `lsblk` → chemin `/dev/…` (idempotent si déjà un chemin)."""
+    name = (name or "").strip()
+    if name.startswith("/"):
+        return name
+    return f"/dev/{name}"
+
+
+def _to_int(text: str) -> int:
+    try:
+        return int((text or "").strip())
+    except (ValueError, TypeError):
+        return 0
+
+
+def parse_lsblk(output: str) -> list[Device]:
+    """Parse une sortie `lsblk -b -P -o …` (une ligne = `CLÉ="valeur" …`)."""
+    devices: list[Device] = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        fields = {key: value for key, value in _PAIR_RE.findall(line)}
+        if "NAME" not in fields:
+            continue
+        devices.append(
+            Device(
+                name=fields.get("NAME", "").strip(),
+                pkname=fields.get("PKNAME", "").strip(),
+                dtype=fields.get("TYPE", "").strip(),
+                size=_to_int(fields.get("SIZE", "0")),
+                rm=fields.get("RM", "0").strip() == "1",
+                hotplug=fields.get("HOTPLUG", "0").strip() == "1",
+                tran=fields.get("TRAN", "").strip(),
+                fstype=fields.get("FSTYPE", "").strip(),
+                mountpoint=fields.get("MOUNTPOINT", "").strip(),
+                model=fields.get("MODEL", "").strip(),
+                serial=fields.get("SERIAL", "").strip(),
+                uuid=fields.get("UUID", "").strip(),
+                kname=fields.get("KNAME", "").strip(),
+            )
+        )
+    return devices
+
+
+def parse_findmnt_source(output: str) -> str:
+    """Sortie de `findmnt -n -o SOURCE /` → device racine (ex. "/dev/sda2")."""
+    for line in output.splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ""
+
+
+def _short_name(source: str) -> str:
+    """"/dev/sda2" → "sda2" ; "/dev/mapper/x" → "x" ; tolérant."""
+    src = (source or "").strip()
+    if not src:
+        return ""
+    return src.rsplit("/", 1)[-1]
+
+
+def _by_name(devices: list[Device]) -> dict[str, Device]:
+    """Index par nom affiché ET par nom noyau (voir `Device.kname`)."""
+    index = {d.kname: d for d in devices if d.kname}
+    index.update({d.name: d for d in devices})
+    return index
+
+
+def disk_of(devices: list[Device], name: str) -> str | None:
+    """Remonte de `name` (partition/mapper) jusqu'au disque parent (TYPE=disk)."""
+    index = _by_name(devices)
+    seen: set[str] = set()
+    current = _short_name(name)
+    while current and current not in seen:
+        seen.add(current)
+        dev = index.get(current)
+        if dev is None:
+            return None
+        if dev.dtype == "disk":
+            return dev.name
+        current = dev.pkname
+    return None
+
+
+def system_disk_name(devices: list[Device], root_source: str) -> str | None:
+    """Nom du disque portant « / » (à exclure des candidats).
+
+    26/11/2026 : la SOURCE donnée par findmnt ne porte pas toujours le nom que
+    lsblk affiche : « /dev/root » (racine désignée par PARTUUID= au noyau),
+    « /dev/sda2[/@] » (sous-volume btrfs), un lien /dev/disk/by-… Le disque
+    système restait alors inconnu, et tous les gestes de la page Stockage
+    étaient grisés. Repli : le volume que lsblk montre monté sur « / ».
+    """
+    source = (root_source or "").strip().split("[", 1)[0]
+    disque = disk_of(devices, _short_name(source))
+    if disque is not None:
+        return disque
+    racines = {disk_of(devices, d.name) for d in devices if d.mountpoint == "/"}
+    racines.discard(None)
+    # Une seule réponse possible, sinon rien : mieux vaut griser que deviner.
+    return racines.pop() if len(racines) == 1 else None
+
+
+def descendants(devices: list[Device], disk_name: str) -> list[Device]:
+    """Toutes les partitions/mappers dont la chaîne de parenté atteint `disk_name`."""
+    return [d for d in devices if d.name != disk_name and disk_of(devices, d.name) == disk_name]
+
+
+def disk_candidates(devices: list[Device], system_disk: str | None) -> list[Device]:
+    """Disques sélectionnables pour la sauvegarde — externes ET internes,
+    jamais le disque système (seule exclusion : le préparer l'efface)."""
+    return [
+        d for d in devices
+        if d.dtype == "disk" and d.name != system_disk
+    ]
+
+
+def external_disk_candidates(
+    devices: list[Device], system_disk: str | None,
+) -> list[Device]:
+    """Supports externes proposés par l'assistant « Emporter ».
+
+    La page Disque accepte aussi un disque interne secondaire, car il peut être
+    dédié aux sauvegardes permanentes. Pour transporter ponctuellement une
+    application, on ne montre que les supports USB/amovibles : moins de choix,
+    et surtout aucune chance de désigner un disque interne par mégarde.
+    """
+    return [d for d in disk_candidates(devices, system_disk) if d.is_external]
+
+
+def is_disk_encrypted(devices: list[Device], disk_name: str) -> bool:
+    """Vrai si le disque lui-même OU une de ses partitions est un conteneur LUKS.
+
+    L'appli chiffre le disque ENTIER (`luksFormat` sur `dev.path`, sans table
+    de partitions — voir `build_luksformat_cmd`) : après une préparation,
+    c'est le DISQUE qui porte `FSTYPE=crypto_LUKS`, pas une partition. Ne
+    regarder que les descendants ratait ce cas (constaté le 25/08/2026) : le
+    disque restait affiché « clair », ce qui activait à tort « Monter (non
+    chiffré) » (échec `unknown filesystem type 'crypto_LUKS'`) et, surtout,
+    désactivait le `luksClose` de `_unmount` (`if encrypted:`) — le mapper
+    restait ouvert et le `luksFormat` suivant échouait avec
+    « Cannot exclusively open /dev/sda, device in use »."""
+    index = _by_name(devices)
+    disk = index.get(disk_name)
+    if disk is not None and disk.fstype == "crypto_LUKS":
+        return True
+    return any(d.fstype == "crypto_LUKS" for d in descendants(devices, disk_name))
+
+
+def is_disk_mounted(devices: list[Device], disk_name: str) -> bool:
+    """Vrai si le disque ou l'un de ses descendants (partition/mapper) est monté."""
+    index = _by_name(devices)
+    disk = index.get(disk_name)
+    if disk is not None and disk.mountpoint:
+        return True
+    return any(d.mountpoint for d in descendants(devices, disk_name))
+
+
+def disk_state_label(devices: list[Device], disk_name: str) -> str:
+    """Libellé d'état lisible pour la liste (« chiffré, monté », « clair »…)."""
+    bits = ["chiffré (LUKS)" if is_disk_encrypted(devices, disk_name) else "clair"]
+    if is_disk_mounted(devices, disk_name):
+        bits.append("monté")
+    return ", ".join(bits)
+
+
+def first_partition(devices: list[Device], disk_name: str) -> Device | None:
+    """Première partition d'un disque (là où vit le FS/LUKS)."""
+    parts = [d for d in devices if d.dtype == "part" and d.pkname == disk_name]
+    parts.sort(key=lambda d: d.name)
+    if parts:
+        return parts[0]
+    return None
+
+
+def disk_mountpoint(devices: list[Device], disk_name: str) -> str:
+    """Point de montage déjà actif d'un disque, ou chaîne vide.
+
+    Un système de fichiers vit le plus souvent sur une partition ou un mapper
+    LUKS, mais certains supports sont formatés directement sur le disque.
+    """
+    index = _by_name(devices)
+    disk = index.get(disk_name)
+    if disk is not None and disk.mountpoint:
+        return disk.mountpoint
+    mounted = sorted(
+        (d for d in descendants(devices, disk_name) if d.mountpoint),
+        key=lambda d: (d.dtype != "crypt", d.name),
+    )
+    return mounted[0].mountpoint if mounted else ""
+
+
+def disk_mounted_source(devices: list[Device], disk_name: str) -> Device | None:
+    """Volume effectivement monté d'un disque, seulement s'il est non ambigu.
+
+    Un disque peut contenir plusieurs partitions montées. En choisir une « au
+    hasard » est acceptable pour un affichage, jamais pour écrire ou démonter.
+    Les parcours sensibles refusent donc ce cas et demandent à l'utilisateur de
+    ne laisser montée que la partition qu'il veut utiliser.
+    """
+    index = _by_name(devices)
+    disk = index.get(disk_name)
+    mounted = []
+    if disk is not None and disk.mountpoint:
+        mounted.append(disk)
+    mounted.extend(d for d in descendants(devices, disk_name) if d.mountpoint)
+    return mounted[0] if len(mounted) == 1 else None
+
+
+def disk_mounted_sources(devices: list[Device], disk_name: str) -> list[Device]:
+    """Tous les volumes montés du disque, dans un ordre stable."""
+    index = _by_name(devices)
+    disk = index.get(disk_name)
+    volumes = []
+    if disk is not None and disk.mountpoint:
+        volumes.append(disk)
+    volumes.extend(d for d in descendants(devices, disk_name) if d.mountpoint)
+    return sorted(volumes, key=lambda d: d.name)
+
+
+def disk_mount_sources(devices: list[Device], disk_name: str) -> list[Device]:
+    """Volumes clairs formatés que l'utilisateur peut choisir de monter."""
+    index = _by_name(devices)
+    disk = index.get(disk_name)
+    volumes = [
+        d for d in devices
+        if d.dtype == "part" and d.pkname == disk_name
+        and bool(d.fstype) and d.fstype != "crypto_LUKS"
+    ]
+    if (disk is not None and disk.fstype != "crypto_LUKS"
+            and (disk.fstype or not volumes)):
+        volumes.append(disk)
+    return sorted(volumes, key=lambda d: d.name)
+
+
+def disk_mount_source(devices: list[Device], disk_name: str) -> Device | None:
+    """Volume à monter pour un support clair, seulement s'il est non ambigu."""
+    volumes = disk_mount_sources(devices, disk_name)
+    return volumes[0] if len(volumes) == 1 else None
+
+
+def opened_mapper_for_disk(
+    devices: list[Device], disk_name: str, mapper: str,
+) -> Device | None:
+    """Mapper LUKS déjà ouvert sous `mapper`, seulement s'il vient de ce disque.
+
+    Après un démontage sans fermeture du mapper (ou une fermeture interrompue),
+    relancer `luksOpen` rend le code 5 « existe déjà ». Reconnaître cet état rend
+    le bouton de montage idempotent, sans risquer de réutiliser un mapper de
+    même nom appartenant à un autre disque.
+    """
+    candidate = _by_name(devices).get(_short_name(mapper))
+    if candidate is None or candidate.dtype != "crypt":
+        return None
+    return candidate if disk_of(devices, candidate.name) == disk_name else None
+
+
+def luks_source(devices: list[Device], disk_name: str) -> Device | None:
+    """Retourne le périphérique contenant le conteneur LUKS.
+
+    LUKS peut être directement posé sur le disque entier (/dev/sdb)
+    ou sur une partition (/dev/sdb1).
+    """
+    index = _by_name(devices)
+    disk = index.get(disk_name)
+
+    if disk is None:
+        return None
+
+    # LUKS directement sur le disque entier.
+    if disk.fstype == "crypto_LUKS":
+        return disk
+
+    # LUKS sur une partition.
+    parts = [
+        d for d in devices
+        if d.dtype == "part"
+        and d.pkname == disk_name
+        and d.fstype == "crypto_LUKS"
+    ]
+    parts.sort(key=lambda d: d.name)
+
+    # Plusieurs conteneurs sur le même disque exigeraient un choix explicite ;
+    # n'en déverrouillons jamais arbitrairement un ici.
+    return parts[0] if len(parts) == 1 else None
+
+def prepare_guard(devices: list[Device], disk_name: str, system_disk: str | None) -> str | None:
+    """Refuse une préparation dangereuse. Retourne le motif de refus, ou None si OK."""
+    index = _by_name(devices)
+    dev = index.get(disk_name)
+    if dev is None or dev.dtype != "disk":
+        return "Sélection invalide : ce n'est pas un disque."
+    if system_disk is not None and disk_name == system_disk:
+        return "Refus : c'est le disque système (celui qui porte « / »)."
+    if is_disk_mounted(devices, disk_name):
+        return "Refus : le disque (ou une de ses partitions) est monté. Démonte-le d'abord."
+    return None
+
+
+def build_garde_identite_disque_cmd(dev: Device) -> str:
+    """Garde SERVEUR rejouée juste avant d'effacer un disque (« Préparer… »).
+
+    La liste affichée vient d'un scan qui peut dater : si la clé USB a été
+    remplacée depuis, un AUTRE disque porte souvent le même `/dev/sdX`, et la
+    confirmation montrerait encore le modèle et la série de l'ancien. On
+    revérifie donc, dans la même séquence que l'effacement : même taille au
+    octet près, même numéro de série (quand le disque en a un), et rien de
+    monté dessus (partition, volume LUKS ouvert, swap). Sans sudo : `lsblk`
+    répond en simple utilisateur. Un écart = refus, rien n'est effacé.
+    """
+    q = shlex.quote(dev.path)
+    morceaux = [
+        f'taille=$(lsblk -dnbo SIZE {q} 2>/dev/null | tr -d " ")',
+        f'if [ "$taille" != {shlex.quote(str(dev.size))} ]; then '
+        'echo "Ce n’est plus le disque affiché (taille différente) : rescanne." >&2; '
+        "exit 1; fi",
+    ]
+    serie = (dev.serial or "").replace(" ", "")
+    if serie:
+        morceaux += [
+            f'serie=$(lsblk -dno SERIAL {q} 2>/dev/null | tr -d " ")',
+            f'if [ "$serie" != {shlex.quote(serie)} ]; then '
+            'echo "Ce n’est plus le disque affiché (numéro de série différent) : '
+            'rescanne." >&2; exit 1; fi',
+        ]
+    morceaux.append(
+        f"if lsblk -nro MOUNTPOINT {q} 2>/dev/null | grep -q .; then "
+        'echo "Ce disque (ou une de ses partitions) est monté : démonte-le d’abord." >&2; '
+        "exit 1; fi"
+    )
+    return "sh -c " + shlex.quote("; ".join(morceaux))
+
+
+def human_size(n) -> str:
+    """Taille en octets → chaîne lisible (« 2.0 To », « 512 o »)."""
+    try:
+        size = float(max(0, int(n)))
+    except (ValueError, TypeError):
+        return "—"
+    for unit in ("o", "Ko", "Mo", "Go", "To"):
+        if size < 1024 or unit == "To":
+            return f"{int(size)} {unit}" if unit == "o" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} To"
+
+
+# --------------------------------------------------- constructeurs de commandes
+def build_lsblk_cmd() -> str:
+    return (
+        "lsblk -b -P -o "
+        "NAME,PKNAME,TYPE,SIZE,RM,HOTPLUG,TRAN,FSTYPE,MOUNTPOINT,MODEL,SERIAL,UUID,KNAME"
+    )
+
+
+def build_findmnt_root_cmd() -> str:
+    return "findmnt -n -o SOURCE /"
+
+
+def build_isluks_cmd(part_path: str) -> str:
+    return f"sudo cryptsetup isLuks {shlex.quote(part_path)}"
+
+
+def build_luksformat_cmd(disk_path: str) -> str:
+    # -q : pas de question interactive ; --key-file=- : passphrase lue sur stdin.
+    return f"sudo cryptsetup luksFormat -q --key-file=- {shlex.quote(disk_path)}"
+
+
+def build_luksopen_cmd(part_path: str, mapper: str) -> str:
+    return (f"sudo cryptsetup luksOpen --key-file=- "
+            f"{shlex.quote(part_path)} {shlex.quote(mapper)}")
+
+
+def build_luksclose_cmd(mapper: str) -> str:
+    return f"sudo cryptsetup luksClose {shlex.quote(mapper)}"
+
+
+def build_luksuuid_cmd(disk_path: str) -> str:
+    return f"sudo cryptsetup luksUUID {shlex.quote(disk_path)}"
+
+
+def build_mkfs_cmd(mapper: str) -> str:
+    return f"sudo mkfs.ext4 -q {shlex.quote(mapper_path(mapper))}"
+
+
+def build_mkdir_cmd(mount: str) -> str:
+    return f"sudo mkdir -p {shlex.quote(mount)}"
+
+
+def build_mount_cmd(source: str, mount: str) -> str:
+    return f"sudo mount {shlex.quote(source)} {shlex.quote(mount)}"
+
+
+# Systèmes de fichiers SANS propriétaire Unix : leur accessibilité pour le
+# compte SSH se règle AU MONTAGE (options `uid=`/`gid=`, ci-dessous). Les
+# systèmes Unix (ext4, xfs, btrfs…) gardent leur propriété SUR DISQUE — `mkfs`
+# les laisse en `root:root` — un `chown` explicite après montage est donc
+# nécessaire (`build_chown_mount_cmd`) ; jusqu'au 12/09/2026 rien ne le faisait,
+# ce qui rendait tout disque ext4 fraîchement préparé illisible en écriture
+# pour un compte SSH non-root (constaté en production sur `/mnt/sauvegardes`).
+FSTYPES_SANS_PROPRIETAIRE_UNIX = {"vfat", "exfat", "ntfs", "ntfs3", "fuseblk"}
+
+
+def build_mount_for_user_cmd(source: str, mount: str, fstype: str) -> str:
+    """Montage d'un support de transport accessible au compte SSH.
+
+    FAT/exFAT/NTFS ne stockent pas un propriétaire Unix : sans ces options, un
+    montage manuel appartient à root et la sauvegarde échoue ensuite. Les
+    systèmes Unix (ext4, xfs, btrfs…) gardent leur propriété sur disque et se
+    montent donc normalement — leur appartenance se corrige APRÈS coup, par un
+    `chown` (voir `necessite_chown_apres_montage`/`build_chown_mount_cmd`).
+    """
+    if (fstype or "").lower() in FSTYPES_SANS_PROPRIETAIRE_UNIX:
+        return (
+            "sudo mount -o uid=$(id -u),gid=$(id -g),umask=0077 "
+            f"{shlex.quote(source)} {shlex.quote(mount)}"
+        )
+    return build_mount_cmd(source, mount)
+
+
+def necessite_chown_apres_montage(fstype: str) -> bool:
+    """Vrai si CE système de fichiers garde sa propriété SUR DISQUE (ext4, xfs,
+    btrfs…) et a donc besoin d'un `chown` après montage — faux pour
+    FAT/exFAT/NTFS, déjà réglés par les options `uid=`/`gid=` du montage lui-même.
+    """
+    return (fstype or "").lower() not in FSTYPES_SANS_PROPRIETAIRE_UNIX
+
+
+def build_chown_mount_cmd(mount: str, user: str) -> str:
+    """Donne au compte SSH la propriété d'un point de montage QUE L'APPLI VIENT
+    DE MONTER OU FORMATER (disque neuf préparé par `_prepare`, ou disque
+    désigné comme destination par `_mount_plain`) — jamais rejoué après coup
+    sur un dossier existant qu'elle n'a pas créé elle-même : ce cas reste
+    couvert par `core.backup_config.message_droits`, qui explique et laisse
+    l'utilisateur corriger en connaissance de cause plutôt que de le faire
+    silencieusement à sa place.
+    """
+    return f"sudo chown {shlex.quote(user)} {shlex.quote(mount)}"
+
+
+def build_remount_for_user_cmd(source: str, mount: str, fstype: str) -> str | None:
+    """Corrige les droits d'un FAT/exFAT/NTFS déjà monté par root.
+
+    Ces formats n'ont pas de propriétaires Unix : ``chown`` ne peut donc rien
+    réparer après coup. Un remount avec l'UID/GID du compte SSH est la manière
+    fiable de rendre le support inscriptible sans changer son contenu.
+    """
+    if (fstype or "").lower() not in FSTYPES_SANS_PROPRIETAIRE_UNIX:
+        return None
+    return (
+        "sudo mount -o remount,uid=$(id -u),gid=$(id -g),umask=0077 "
+        f"{shlex.quote(source)} {shlex.quote(mount)}"
+    )
+
+
+def build_mount_target_free_cmd(mount: str) -> str:
+    """Refuse d'empiler un nouveau montage sur un point déjà occupé."""
+    q_mount = shlex.quote(mount)
+    return (
+        f"if mountpoint -q {q_mount}; then "
+        "echo 'Le point de montage est déjà occupé.' >&2; exit 1; fi"
+    )
+
+
+def build_umount_cmd(mount: str) -> str:
+    return f"sudo umount {shlex.quote(mount)}"
+
+
+def build_safe_umount_cmd(source: str, mount: str) -> str:
+    """Démonte `mount` seulement s'il contient encore NOTRE périphérique.
+
+    Entre le scan, le montage et la fin d'une grosse copie, l'état peut changer.
+    Cette garde évite qu'un nettoyage tardif démonte un autre support qui aurait
+    entre-temps pris le même point de montage. Une vraie erreur de démontage est
+    conservée : l'interface ne dira donc jamais à tort que l'on peut débrancher.
+    """
+    q_source = shlex.quote(source)
+    q_mount = shlex.quote(mount)
+    script = (
+        f"actual=$(findmnt -n -o SOURCE --target {q_mount} 2>/dev/null); "
+        f"if [ \"$(readlink -f \"$actual\")\" = \"$(readlink -f {q_source})\" ]; "
+        f"then umount {q_mount}; "
+        "elif [ -z \"$actual\" ]; then exit 0; "
+        "else echo 'Le point de montage appartient à un autre support.' >&2; exit 1; fi"
+    )
+    return f"sudo sh -c {shlex.quote(script)}"
+
+
+def destination_externe_visible(config, devices: list[Device]) -> bool:
+    """État instantané du montage configuré d'après le dernier scan ``lsblk``."""
+    mount = str(config.get("crypt_mount") or "")
+    if not mount:
+        return False
+    try:
+        source = str(config.get("backup_target_source") or "")
+    except (KeyError, AttributeError):
+        source = ""
+    candidats = [d for d in devices if d.mountpoint == mount]
+    if not source:
+        return len(candidats) == 1
+    uuid_prefix = "/dev/disk/by-uuid/"
+    if source.startswith(uuid_prefix):
+        return (len(candidats) == 1
+                and candidats[0].uuid == source[len(uuid_prefix):])
+    return len(candidats) == 1 and candidats[0].path == source
+
+
+def _date_du_jour() -> str:
+    return datetime.now().strftime("%d/%m/%Y")
+
+
+# ============================================================================
+#                          ÉTAPE D'UNE SÉQUENCE (runtime)
+# ============================================================================
+@dataclass
+class _Step:
+    """Une commande d'une séquence (montage, préparation…)."""
+
+    label: str
+    cmd: str
+    input_data: str | None = None
+    # Ligne de journal qui remplace la commande (brique 70) : une écriture de
+    # fichier embarque tout le fichier, illisible dans le dock Journal.
+    resume: str | None = None
+
+
+class _ContenuDistantDialog(QDialog):
+    """Sortie de `rsync --list-only` sur le second serveur (brique 62).
+
+    Non-modal — c'est une consultation, pas un geste : l'utilisateur peut
+    laisser cette fenêtre ouverte et continuer à travailler sur la page. Texte
+    sélectionnable, monospace, bouton « Copier », comme les autres sorties
+    serveur du projet (`_DetailDialog` de `ui/helpers.py`), sans le rouge
+    d'erreur puisqu'ici tout va bien.
+    """
+
+    def __init__(self, parent, cible, listing: str):
+        super().__init__(parent)
+        self.setWindowTitle("Contenu du second serveur")
+        self.setModal(False)
+        self.setSizeGripEnabled(True)
+        adapter_dialogue_ecran(self, 760, 460, largeur_min=360, hauteur_min=240)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        entete = QLabel(
+            f"Fichiers présents sur {cible.user}@{cible.host}:{cible.dir} "
+            "(lecture seule — rien n'a été déplacé)."
+        )
+        entete.setWordWrap(True)
+        entete.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        layout.addWidget(entete)
+
+        self._view = QPlainTextEdit()
+        self._view.setReadOnly(True)
+        self._view.setPlainText(listing.strip() or "(aucun fichier reçu pour l'instant)")
+        self._view.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self._view.setFont(QFont("Consolas", 10))
+        self._view.setStyleSheet(
+            f"QPlainTextEdit {{ background:{COLORS['bg_alt']}; "
+            f"color:{COLORS['text_primary']}; border:1px solid {COLORS['border']}; "
+            f"border-radius:6px; padding:8px; }}"
+        )
+        layout.addWidget(self._view, 1)
+
+        ligne = QHBoxLayout()
+        ligne.addWidget(bouton_copier(self._view.toPlainText))
+        wrap = QCheckBox("Retour à la ligne")
+        wrap.toggled.connect(
+            lambda on: self._view.setLineWrapMode(
+                QPlainTextEdit.WidgetWidth if on else QPlainTextEdit.NoWrap
+            )
+        )
+        ligne.addWidget(wrap)
+        ligne.addStretch(1)
+        fermer = QPushButton("Fermer")
+        apply_button_style_to_widget(fermer, "secondary")
+        fermer.clicked.connect(self.accept)
+        fermer.setDefault(True)
+        ligne.addWidget(fermer)
+        layout.addLayout(ligne)
+
+
+# ============================================================================
+#                                  PAGE
+# ============================================================================
+# « Pousser » / « Récupérer » (rsync) : rsync n'écrit rien pendant qu'il
+# copie, et le délai de `run_async` compte le SILENCE. Les 10 min d'avant
+# coupaient toute première copie un peu volumineuse, annoncée alors en échec.
+_TIMEOUT_RSYNC = 6 * 3600
+
+_COL_MODEL, _COL_DEV, _COL_SIZE, _COL_STATE = range(4)
+_HEADERS = ["Disque", "Périphérique", "Taille", "État"]
+_ROLE_NAME = Qt.UserRole
+_ROLE_SELECTABLE = Qt.UserRole + 1
+
+
+class TransportPicker(QDialog):
+    """Sélecteur partagé d'une clé USB / d'un disque externe côté serveur."""
+
+    def __init__(self, parent, supports: list[Device], devices: list[Device], mode="ecrire"):
+        super().__init__(parent)
+        self.setWindowTitle("Choisir le support de transport")
+        adapter_dialogue_ecran(self, 620, 480, largeur_min=360, hauteur_min=280)
+        self._supports = supports
+
+        action = (
+            "celui qui contient le paquet à importer"
+            if mode == "lire" else "celui qui recevra le paquet"
+        )
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Voici les supports externes actuellement branchés au serveur. "
+            f"Choisis {action}.\n\n"
+            "« Monter » signifie simplement rendre le contenu d'une clé accessible "
+            "dans un dossier Linux. L'application s'en charge : tu n'as aucun chemin "
+            "ni aucune commande à connaître."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        self._list = QListWidget()
+        for dev in supports:
+            mount = disk_mountpoint(devices, dev.name)
+            chiffre = is_disk_encrypted(devices, dev.name)
+            if mount:
+                etat = f"déjà monté sur {mount}"
+            elif chiffre:
+                etat = "chiffré (LUKS) — une phrase secrète sera demandée"
+            else:
+                source = disk_mount_source(devices, dev.name)
+                fs = source.fstype if source is not None and source.fstype else "non formaté"
+                etat = f"prêt à être monté — {fs}"
+            self._list.addItem(
+                f"{dev.model or 'Support sans nom'}  —  {human_size(dev.size)}\n"
+                f"{dev.path} · {etat}"
+            )
+        if supports:
+            self._list.setCurrentRow(0)
+        self._list.itemDoubleClicked.connect(lambda _item: self.accept())
+        layout.addWidget(self._list, 1)
+
+        note = QLabel(
+            "Le disque système est volontairement absent de cette liste. Aucun support "
+            "ne sera formaté ni effacé par cet assistant."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        layout.addWidget(note)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Utiliser ce support")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    @staticmethod
+    def choisir(parent, supports: list[Device], devices: list[Device], mode="ecrire"):
+        dialog = TransportPicker(parent, supports, devices, mode)
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        row = dialog._list.currentRow()
+        return supports[row] if 0 <= row < len(supports) else None
+
+    @staticmethod
+    def choisir_volume(parent, devices: list[Device], disk_name: str, *, monte: bool):
+        """Choisit une partition quand un disque en expose plusieurs."""
+        volumes = (
+            disk_mounted_sources(devices, disk_name)
+            if monte else disk_mount_sources(devices, disk_name)
+        )
+        if not volumes:
+            return None
+        if len(volumes) == 1:
+            return volumes[0]
+        labels = [
+            f"{v.path} — {v.fstype or 'système inconnu'} — {human_size(v.size)}"
+            + (f" — monté sur {v.mountpoint}" if v.mountpoint else "")
+            for v in volumes
+        ]
+        choix, ok = QInputDialog.getItem(
+            parent, "Choisir la partition",
+            "Ce disque contient plusieurs partitions. Laquelle utiliser ?",
+            labels, 0, False,
+        )
+        if not ok:
+            return None
+        return volumes[labels.index(choix)]
+
+
+class DisquePage(QWidget):
+    """Page « Disque de sauvegarde » : scan, montage, préparation chiffrée."""
+
+    def __init__(self, services):
+        super().__init__()
+        self._services = services
+        self._ssh = services.ssh
+        self._config = services.config
+        self._vault = getattr(services, "vault", None)
+
+        self._devices: list[Device] = []
+        self._system_disk: str | None = None
+        self._busy = False
+        # Révision du 27/09/2026 : ce qu'il faut pour dire si le disque de
+        # sauvegarde reviendra seul au démarrage (lectures SANS sudo).
+        self._scan_fait = False
+        self._racine_chiffree: bool | None = None
+        self._fstab: list = []
+        self._crypttab: list | None = None
+        self._apres_scan = None       # suite d'un geste, à lancer après relecture
+
+        # Séquence en cours.
+        self._steps: list[_Step] = []
+        self._steps_i = 0
+        self._on_steps_ok = None
+        self._on_steps_echec = None
+
+        self._build()
+        self._ssh.state_changed.connect(self._on_ssh_state)
+        self._refresh_destination_banner()
+
+    # ------------------------------------------------------------------ UI
+    def _build(self):
+        # TOUTE la page défile (aide, bascule, bandeaux compris) : en dehors de la
+        # zone défilante, ces blocs de texte étaient comprimés — texte coupé — dès
+        # que la fenêtre était courte (écran de 11 pouces).
+        enveloppe = QVBoxLayout(self)
+        enveloppe.setContentsMargins(0, 0, 0, 0)
+        scroll = ZoneDefilante()
+        enveloppe.addWidget(scroll)
+        layout = scroll.nouveau_contenu(marges=(20, 8, 20, 16), espacement=10)
+
+        aide = QLabel(
+            "Dédie un disque du serveur — externe (USB) ou interne (SATA/NVMe "
+            "secondaire) — à l'écriture des sauvegardes. « Préparer » formate un "
+            "disque DÉDIÉ (il sera entièrement effacé), chiffré ou en clair selon "
+            "ce qui convient à ce serveur. Le disque système est protégé et ne "
+            "peut pas être sélectionné."
+        )
+        aide.setWordWrap(True)
+        aide.setStyleSheet(
+            f"background:{COLORS['bg_alt']}; color:{COLORS['text_secondary']}; "
+            f"border:1px solid {COLORS['border']}; border-radius:6px; padding:8px;"
+        )
+        layout.addWidget(aide)
+
+        # Destination active (bascule + bandeau).
+        dest_row = QHBoxLayout()
+        dest_row.addWidget(QLabel("Destination des sauvegardes :"))
+        self._dest_switch = SegmentedSwitch(["Interne", "Disque externe"])
+        self._dest_switch.changed.connect(self._on_dest_changed)
+        dest_row.addWidget(self._dest_switch)
+        dest_row.addStretch(1)
+        layout.addLayout(dest_row)
+
+        self._banner = QLabel()
+        self._banner.setWordWrap(True)
+        self._banner.setVisible(False)
+        layout.addWidget(self._banner)
+
+        # Disque configuré mais absent (après un redémarrage, typiquement) : un
+        # bouton qui le vise directement, sans chercher dans la liste.
+        self._remonter_btn = QPushButton("Déverrouiller && monter le disque de sauvegarde")
+        apply_button_style_to_widget(self._remonter_btn, "success")
+        self._remonter_btn.clicked.connect(self._remonter_destination)
+        self._remonter_btn.setVisible(False)
+        layout.addWidget(self._remonter_btn, 0, Qt.AlignLeft)
+
+        # « Au démarrage » : le disque reviendra-t-il seul après un redémarrage ?
+        self._demarrage_carte = carte("Au démarrage")
+        self._demarrage_label = texte_carte("")
+        self._demarrage_label.setTextFormat(Qt.RichText)
+        self._demarrage_carte.layout().addWidget(self._demarrage_label)
+        self._demarrage_btn = QPushButton()
+        apply_button_style_to_widget(self._demarrage_btn, "primary")
+        self._demarrage_btn.clicked.connect(self._geste_demarrage)
+        self._demarrage_btn.setVisible(False)
+        self._demarrage_carte.layout().addWidget(self._demarrage_btn, 0, Qt.AlignLeft)
+        self._demarrage_carte.setVisible(False)
+        self._demarrage_geste = montages.GESTE_AUCUN
+        self._demarrage_ligne = None
+        layout.addWidget(self._demarrage_carte)
+
+        # Sur un petit écran, la page (surtout une fois montée comme onglet de
+        # « Sauvegardes », brique 37) ne doit pas forcer la fenêtre à dépasser la
+        # hauteur de l'écran (constaté le 20/08/2026) : d'où la zone défilante
+        # posée en tête de `_build`.
+        corps = layout
+
+        # Copie hors-site (brique 59) : sous les contrôles Interne/Externe
+        # ci-dessus, dans la zone qui défile — voir la note sur la hauteur
+        # plafonnée un peu plus haut.
+        corps.addWidget(self._build_section_hors_site())
+
+        # Liste des disques.
+        scan_row = QHBoxLayout()
+        self._scan_btn = QPushButton("Scanner les disques")
+        apply_button_style_to_widget(self._scan_btn, "reload")
+        self._scan_btn.clicked.connect(self.scan)
+        scan_row.addWidget(self._scan_btn)
+        scan_row.addStretch(1)
+        corps.addLayout(scan_row)
+
+        self._tree = QTreeWidget()
+        self._tree.setColumnCount(len(_HEADERS))
+        self._tree.setHeaderLabels(_HEADERS)
+        self._tree.setStyleSheet(get_table_style())
+        self._tree.setRootIsDecorated(False)
+        self._tree.setSelectionMode(QAbstractItemView.SingleSelection)
+        self._tree.itemSelectionChanged.connect(self._update_actions)
+        self._tree.header().setSectionResizeMode(_COL_MODEL, QHeaderView.Stretch)
+        self._tree.setMinimumHeight(120)
+        corps.addWidget(self._tree, 1)
+
+        # Actions sur le disque sélectionné (la rangée passe à la ligne).
+        actions = FlowLayout(espacement=8)
+        self._unlock_btn = QPushButton("Déverrouiller && monter")
+        apply_button_style_to_widget(self._unlock_btn, "success")
+        self._unlock_btn.clicked.connect(self._unlock_and_mount)
+        actions.addWidget(self._unlock_btn)
+
+        self._mount_btn = QPushButton("Monter (non chiffré)")
+        apply_button_style_to_widget(self._mount_btn, "secondary")
+        self._mount_btn.clicked.connect(self._mount_plain)
+        actions.addWidget(self._mount_btn)
+
+        self._prepare_btn = QPushButton("Préparer…")
+        apply_button_style_to_widget(self._prepare_btn, "danger")
+        self._prepare_btn.clicked.connect(self._prepare)
+        actions.addWidget(self._prepare_btn)
+
+        self._unmount_btn = QPushButton("Démonter / verrouiller")
+        apply_button_style_to_widget(self._unmount_btn, "secondary")
+        self._unmount_btn.clicked.connect(self._unmount)
+        actions.addWidget(self._unmount_btn)
+        corps.addLayout(actions)
+
+        # Console des opérations.
+        self._console = StreamConsole()
+        self._console.setMinimumHeight(120)   # dans une zone défilante : sinon elle s'écrase
+        corps.addWidget(self._console, 1)
+
+        self._sync_dest_switch()
+        self._update_actions()
+
+    # ------------------------------------------------- cycle de vie de la page
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_dest_switch()
+        self._refresh_destination_banner()
+        # La carte « Copie hors-site » lit les sources cochées « Répliquer
+        # aussi vers le second serveur ». Elle n'était calculée qu'à la
+        # construction de la page (préchargée dès la connexion) : une case
+        # cochée ensuite dans l'onglet Sources n'y apparaissait jamais, et la
+        # carte affirmait qu'aucune source n'était cochée. On la relit donc à
+        # chaque affichage (lecture d'un fichier local, sans réseau).
+        self._refresh_section_hors_site()
+        if self._ssh.is_connected():
+            self.scan()
+
+    def _on_ssh_state(self, state: str):
+        if state == "connecté":
+            self.scan()
+        else:
+            self._scan_fait = False
+            self._racine_chiffree = None
+
+    def refresh(self):
+        """Pour le préchargement de la page Sauvegardes à la connexion : c'est
+        ce qui fait apparaître l'alerte « disque non monté » sur l'Accueil."""
+        self.scan()
+
+    # ------------------------------------------------------------ scan
+    def scan(self):
+        if self._busy or not self._ssh.is_connected():
+            return
+        self._ssh.run_async(build_findmnt_root_cmd(), self._on_findmnt)
+        # Lectures du « au démarrage », toutes SANS sudo (rafraîchissement
+        # automatique : jamais de dialogue).
+        self._ssh.run_async(build_detect_luks_cmd(), self._on_racine)
+        self._ssh.run_async(montages.build_fstab_lecture_cmd(), self._on_fstab)
+        self._ssh.run_async(montages.build_crypttab_lecture_cmd(), self._on_crypttab)
+
+    def _on_racine(self, result):
+        self._racine_chiffree = (
+            parse_luks_racine(result.stdout) if result.exit_code == 0 else None
+        )
+        self._rendre_demarrage()
+
+    def _on_fstab(self, result):
+        self._fstab = montages.parse_fstab(result.stdout) if result.exit_code == 0 else []
+        self._rendre_demarrage()
+
+    def _on_crypttab(self, result):
+        self._crypttab = (
+            montages.parse_crypttab(result.stdout) if result.exit_code == 0 else None
+        )
+        self._rendre_demarrage()
+
+    def _on_findmnt(self, result):
+        root_source = parse_findmnt_source(result.stdout) if result.exit_code == 0 else ""
+        self._pending_root = root_source
+        self._ssh.run_async(build_lsblk_cmd(), self._on_lsblk)
+
+    def _on_lsblk(self, result):
+        if result.exit_code != 0:
+            show_error(self, "Scan des disques",
+                       result.stderr.strip() or "Impossible de lister les disques.")
+            return
+        self._devices = parse_lsblk(result.stdout)
+        self._system_disk = system_disk_name(self._devices, getattr(self, "_pending_root", ""))
+        self._scan_fait = True
+        self._rebuild_tree()
+        self._refresh_destination_banner()
+        self._rendre_demarrage()
+        suite, self._apres_scan = self._apres_scan, None
+        if suite is not None:
+            suite()
+
+    def _rebuild_tree(self):
+        selected = self._selected_name()
+        self._tree.clear()
+        # Tous les disques (TYPE=disk) sont affichés ; tous les candidats
+        # non-système sont sélectionnables, externes (USB) comme internes
+        # (SATA/NVMe secondaire) — seul le disque système est protégé.
+        for dev in [d for d in self._devices if d.dtype == "disk"]:
+            is_system = dev.name == self._system_disk
+            selectable = not is_system
+            label = dev.model or "(disque)"
+            if is_system:
+                state = "système — protégé"
+            else:
+                portee = "externe" if dev.is_external else "interne"
+                state = f"{portee}, {disk_state_label(self._devices, dev.name)}"
+            item = QTreeWidgetItem(self._tree)
+            item.setText(_COL_MODEL, label)
+            item.setText(_COL_DEV, dev.path)
+            item.setText(_COL_SIZE, human_size(dev.size))
+            item.setText(_COL_STATE, state)
+            item.setData(_COL_MODEL, _ROLE_NAME, dev.name)
+            item.setData(_COL_MODEL, _ROLE_SELECTABLE, selectable)
+            if not selectable:
+                for col in range(len(_HEADERS)):
+                    item.setForeground(col, Qt.gray)
+                flags = item.flags() & ~Qt.ItemIsSelectable
+                item.setFlags(flags)
+        if selected is not None:
+            self._reselect(selected)
+        self._update_actions()
+
+    def _reselect(self, name: str):
+        for i in range(self._tree.topLevelItemCount()):
+            item = self._tree.topLevelItem(i)
+            if item.data(_COL_MODEL, _ROLE_NAME) == name:
+                self._tree.setCurrentItem(item)
+                return
+
+    # ------------------------------------------------- sélection
+    def _selected_name(self) -> str | None:
+        items = self._tree.selectedItems()
+        if not items:
+            return None
+        return items[0].data(_COL_MODEL, _ROLE_NAME)
+
+    def _selected_device(self) -> Device | None:
+        name = self._selected_name()
+        if name is None:
+            return None
+        for dev in self._devices:
+            if dev.name == name:
+                return dev
+        return None
+
+    def _update_actions(self):
+        dev = self._selected_device()
+        has = dev is not None and not self._busy
+        encrypted = has and is_disk_encrypted(self._devices, dev.name)
+        mounted = has and is_disk_mounted(self._devices, dev.name)
+        self._unlock_btn.setEnabled(bool(has and encrypted and not mounted))
+        self._mount_btn.setEnabled(bool(has and not encrypted and not mounted))
+        self._prepare_btn.setEnabled(bool(has and not mounted))
+        self._unmount_btn.setEnabled(bool(has and mounted))
+        self._scan_btn.setEnabled(not self._busy)
+        self._dest_switch.setEnabled(not self._busy)
+
+    # ------------------------------------------------- destination active
+    def _sync_dest_switch(self):
+        idx = 1 if str(self._config.get("backup_target")) == "disque_externe" else 0
+        self._dest_switch.set_index(idx)
+
+    def _on_dest_changed(self, index: int):
+        if index == 1:
+            # Bascule sur « Disque externe » : n'a de sens que si un montage existe.
+            if not destination_externe_visible(self._config, self._devices):
+                self._sync_dest_switch()
+                show_error(
+                    self, "Disque externe absent",
+                    "Le disque de sauvegarde configuré n'est pas actuellement monté. "
+                    "Sélectionne-le dans la liste puis utilise le bouton de montage ; "
+                    "la destination basculera automatiquement dessus.",
+                )
+                return
+            self._config.set("backup_target", "disque_externe")
+        else:
+            self._config.set("backup_target", "interne")
+        self._refresh_destination_banner()
+
+    def _refresh_destination_banner(self):
+        dest = destination_sauvegarde(self._config)
+        # Chip d'accueil + ligne « Où ? » du bandeau Sauvegardes : seulement
+        # après un vrai scan — avant, « non monté » serait une fausse alerte.
+        if self._scan_fait:
+            texte, niveau = montages.resume_destination(
+                self._config, self._devices, self._racine_chiffree
+            )
+            chip = getattr(self._services, "set_status_chip", None)
+            if callable(chip):
+                chip("destination", f"Sauvegardes : {texte}", niveau)
+        self._remonter_btn.setVisible(False)
+        if dest.kind.startswith("externe") and not destination_externe_visible(
+            self._config, self._devices,
+        ):
+            nom = (montages.disque_sauvegarde_configure(self._config, self._devices)
+                   if self._scan_fait else None)
+            suite = ""
+            if self._scan_fait and nom is None:
+                suite = (" Le disque configuré n'est pas visible sur le serveur : "
+                         "détaché ou débranché ?")
+            self._show_banner(
+                f"Destination externe configurée, mais aucun support correspondant "
+                f"n'est monté sur {dest.dir}. Les sauvegardes sont bloquées jusqu'au "
+                f"montage.{suite}",
+                COLORS["danger"],
+            )
+            if nom is not None:
+                chiffre = is_disk_encrypted(self._devices, nom)
+                self._remonter_btn.setText(
+                    "Déverrouiller && monter le disque de sauvegarde" if chiffre
+                    else "Monter le disque de sauvegarde"
+                )
+                self._remonter_btn.adjustSize()
+                self._remonter_btn.setVisible(True)
+            return
+        if dest.kind == "externe_clair":
+            texte, niveau = montages.resume_destination(
+                self._config, self._devices, self._racine_chiffree
+            )
+            if niveau == "ok":
+                self._show_banner(
+                    f"Destination : disque en clair, monté sur {dest.dir}. C'est le "
+                    "choix conseillé ici : le système du serveur n'étant pas chiffré, "
+                    "un disque chiffré ne pourrait pas s'ouvrir seul au démarrage.",
+                    COLORS["success"],
+                )
+            else:
+                self._show_banner(AVERT_CLAIR, COLORS["warning"])
+        elif dest.kind == "externe_chiffre":
+            self._show_banner(
+                f"Destination : disque externe chiffré, monté sur {dest.dir}.",
+                COLORS["success"],
+            )
+        else:
+            self._banner.setVisible(False)
+
+    def _show_banner(self, text: str, color: str):
+        self._banner.setText(text)
+        self._banner.setStyleSheet(
+            f"background:{COLORS['bg_alt']}; color:{color}; font-weight:600; "
+            f"border:1px solid {color}; border-radius:6px; padding:8px;"
+        )
+        self._banner.setVisible(True)
+
+    # ------------------------------ au démarrage (révision du 27/09/2026)
+    def _etat_demarrage(self):
+        if not self._scan_fait:
+            return None
+        return montages.etat_demarrage_sauvegarde(
+            self._config, self._devices, self._fstab, self._crypttab,
+            self._racine_chiffree,
+        )
+
+    def _rendre_demarrage(self):
+        etat = self._etat_demarrage()
+        if etat is None:
+            self._demarrage_carte.setVisible(False)
+            return
+        couleurs = {"ok": COLORS["success_log"], "warning": COLORS["warning"],
+                    "danger": COLORS["danger"], "info": COLORS["text_secondary"]}
+        couleur = couleurs.get(etat.niveau, COLORS["text_secondary"])
+        message = (etat.message or "").replace("&", "&amp;").replace("<", "&lt;")
+        self._demarrage_label.setText(
+            f"<span style='color:{couleur};'>&#9679;</span>&nbsp; {message}"
+        )
+        libelles = {
+            montages.GESTE_RENDRE_AUTOMATIQUE: "Remonter automatiquement au démarrage…",
+            montages.GESTE_OUVRIR_AUTO: "Ouvrir automatiquement au démarrage…",
+            montages.GESTE_CORRIGER_DEMARRAGE: "Corriger la ligne de démarrage…",
+        }
+        self._demarrage_geste = etat.geste
+        self._demarrage_ligne = etat.ligne
+        libelle = libelles.get(etat.geste)
+        self._demarrage_btn.setVisible(libelle is not None)
+        if libelle:
+            self._demarrage_btn.setText(libelle)
+            # Le libellé change après la construction : sans ceci, le bouton
+            # garde la largeur calculée pour un texte vide (constaté au rendu).
+            self._demarrage_btn.adjustSize()
+        self._demarrage_btn.setEnabled(not self._busy)
+        self._demarrage_carte.setVisible(True)
+
+    def _geste_demarrage(self):
+        if self._busy or not self._require_connected():
+            return
+        if self._demarrage_geste == montages.GESTE_RENDRE_AUTOMATIQUE:
+            self._rendre_automatique()
+        elif self._demarrage_geste == montages.GESTE_OUVRIR_AUTO:
+            self._ouvrir_automatiquement()
+        elif self._demarrage_geste == montages.GESTE_CORRIGER_DEMARRAGE:
+            self._corriger_demarrage(self._demarrage_ligne)
+
+    def _remonter_destination(self):
+        """Bouton du bandeau rouge : vise LE disque configuré, sans passer par
+        une sélection dans la liste."""
+        nom = montages.disque_sauvegarde_configure(self._config, self._devices)
+        if nom is None:
+            return
+        self._reselect(nom)
+        if is_disk_encrypted(self._devices, nom):
+            self._unlock_and_mount()
+        else:
+            self._mount_plain()
+
+    def _volume_destination(self) -> tuple[Device | None, Device | None]:
+        """(disque, volume monté sur le point de la destination)."""
+        mount = str(self._config.get("crypt_mount"))
+        nom = montages.disque_sauvegarde_configure(self._config, self._devices)
+        disque = next((d for d in self._devices if d.name == nom), None)
+        volume = next((d for d in self._devices if d.mountpoint == mount), None)
+        return disque, volume
+
+    def _rendre_automatique(self):
+        disque, volume = self._volume_destination()
+        mount = str(self._config.get("crypt_mount"))
+        if disque is None or volume is None or not volume.uuid:
+            show_error(self, "Au démarrage",
+                       "Montez d'abord le disque de sauvegarde : l'appli a besoin de "
+                       "lire son identifiant (UUID) pour le déclarer.")
+            return
+        options = montages.options_montage(disque.tran, volume.fstype)
+        date = _date_du_jour()
+        self._modifier_fichiers(
+            "Remonter automatiquement au démarrage",
+            f"Déclarer le disque de sauvegarde dans /etc/fstab pour qu'il soit remonté "
+            f"sur {mount} à chaque démarrage. La ligne ajoutée, champ par champ :\n\n"
+            + montages.explication_ligne(volume.uuid, mount, volume.fstype, options)
+            + "\n\nPuis le disque est démonté et remonté par cette ligne : c'est elle "
+            "qui est testée. (Si une sauvegarde est en cours, attendez qu'elle finisse.)",
+            [(montages.FSTAB, lambda texte: montages.ajouter_ligne(
+                texte, volume.uuid, mount, volume.fstype, options, date,
+                "Disque de sauvegarde"), "fstab", False)],
+            [],
+            [_Step("Prise en compte par systemd", montages.build_daemon_reload_cmd()),
+             _Step("Démontage puis remontage par /etc/fstab (preuve)",
+                   montages.build_remonter_par_fstab_cmd(mount))],
+            "Disque de sauvegarde : remonté automatiquement au démarrage",
+        )
+
+    def _corriger_demarrage(self, ligne):
+        disque, volume = self._volume_destination()
+        if ligne is None or disque is None or volume is None:
+            show_error(self, "Au démarrage", "Montez d'abord le disque de sauvegarde.")
+            return
+        date = _date_du_jour()
+        problemes = "\n".join(f"• {p}" for p in montages.problemes_ligne(ligne, disque.tran))
+        self._modifier_fichiers(
+            "Corriger la ligne de démarrage",
+            f"La ligne {ligne.index + 1} de /etc/fstab est fragile :\n{problemes}\n\n"
+            f"Correction : désigner le disque par son UUID ({volume.uuid}) et ajouter "
+            "« nofail ». Les autres options sont conservées ; l'ancienne version reste "
+            "juste au-dessus, en commentaire.",
+            [(montages.FSTAB, lambda texte: montages.corriger_ligne(
+                texte, ligne, volume.uuid, date, disque.tran), "fstab", False)],
+            [],
+            [_Step("Prise en compte par systemd", montages.build_daemon_reload_cmd()),
+             _Step("Démontage puis remontage par /etc/fstab (preuve)",
+                   montages.build_remonter_par_fstab_cmd(ligne.point))],
+            "Disque de sauvegarde : déclaration de démarrage corrigée",
+        )
+
+    def _ouvrir_automatiquement(self):
+        if self._racine_chiffree is not True:
+            # Le bouton n'existe pas dans ce cas : garde de principe. Une clé sur
+            # un système en clair serait un chiffrement de façade.
+            show_error(self, "Au démarrage",
+                       "Le système du serveur n'est pas chiffré : y poser la clé du "
+                       "disque de sauvegarde annulerait son chiffrement.")
+            return
+        disque, _volume = self._volume_destination()
+        mapper = str(self._config.get("crypt_mapper"))
+        mount = str(self._config.get("crypt_mount"))
+        luks = luks_source(self._devices, disque.name) if disque is not None else None
+        ouvert = next((d for d in self._devices
+                       if d.dtype == "crypt" and d.name == mapper), None)
+        if luks is None or ouvert is None or ouvert.mountpoint != mount or not ouvert.uuid:
+            show_error(self, "Au démarrage",
+                       "Déverrouillez et montez d'abord le disque de sauvegarde : l'appli "
+                       "a besoin de le voir ouvert pour préparer son ouverture automatique.")
+            return
+        try:
+            cle = montages.chemin_cle(mapper)
+        except montages.ErreurMontage as exc:
+            show_error(self, "Au démarrage", str(exc))
+            return
+        # La clé est-elle déjà autorisée (geste rejoué) ? Alors pas de luksAddKey,
+        # et pas besoin de la passphrase.
+        a_lancer, entree = preparer_sudo(
+            self, montages.build_tester_cle_cmd(luks.path, cle), self._ssh
+        )
+        if a_lancer is None:
+            return
+        self._ssh.run_async(
+            a_lancer,
+            lambda result: self._ouvrir_auto_suite(
+                result.exit_code == 0, luks, ouvert, mapper, mount, cle),
+            input_data=entree,
+        )
+
+    def _ouvrir_auto_suite(self, deja_autorisee, luks, ouvert, mapper, mount, cle):
+        passphrase = None
+        if not deja_autorisee:
+            passphrase = self._ask_passphrase(
+                "Passphrase actuelle du disque de sauvegarde", confirm=False
+            )
+            if passphrase is None:
+                return
+        date = _date_du_jour()
+        avant = [_Step("Création du fichier-clé", montages.build_fichier_cle_cmd(mapper))]
+        if not deja_autorisee:
+            avant.append(_Step("Autorisation du fichier-clé (luksAddKey)",
+                               montages.build_ajouter_cle_cmd(luks.path, cle), passphrase))
+        avant.append(_Step("Vérification du fichier-clé",
+                           montages.build_tester_cle_cmd(luks.path, cle)))
+        fichiers = [(montages.CRYPTTAB, lambda texte: montages.ajouter_ligne_crypttab(
+            texte, mapper, luks.uuid, cle, date), "", True)]
+        explication = montages.explication_crypttab(mapper, luks.uuid, cle)
+        if not any(l.point == mount for l in self._fstab):
+            options = montages.options_montage()
+            fichiers.append((montages.FSTAB, lambda texte: montages.ajouter_ligne(
+                texte, ouvert.uuid, mount, ouvert.fstype, options, date,
+                "Disque de sauvegarde"), "fstab", False))
+            explication += "\n\n" + montages.explication_ligne(
+                ouvert.uuid, mount, ouvert.fstype, options)
+        self._modifier_fichiers(
+            "Ouvrir automatiquement au démarrage",
+            "Le système du serveur est chiffré : on range un fichier-clé SUR lui "
+            f"({cle}, lisible par root seulement). Au démarrage, une fois le système "
+            "déverrouillé (dropbear ou clavier), le disque de sauvegarde s'ouvre avec "
+            "cette clé, puis se monte — une seule passphrase à taper.\n\n"
+            "Votre passphrase actuelle RESTE valable : c'est elle qui ouvrira le disque "
+            "sur une autre machine si le serveur disparaît. Gardez-la précieusement.\n\n"
+            + explication
+            + "\n\nPreuve, sans redémarrer : le disque est démonté, refermé, rouvert par "
+            "systemd avec la clé, puis remonté par /etc/fstab.",
+            fichiers,
+            avant,
+            [_Step("Prise en compte par systemd", montages.build_daemon_reload_cmd()),
+             _Step("Fermeture puis réouverture automatique (preuve)",
+                   montages.build_preuve_ouverture_auto_cmd(mapper, mount))],
+            "Disque de sauvegarde : ouverture automatique au démarrage activée",
+        )
+
+    def _modifier_fichiers(self, titre, description, fichiers, etapes_avant,
+                           etapes_apres, evenement_ok):
+        """Lit chaque fichier (avec son empreinte), transforme, montre les diffs,
+        puis enchaîne : étapes préalables → écritures (moteur de la brique 70 :
+        empreinte, copie .bak, validateur) → étapes finales. Si une étape échoue
+        APRÈS une écriture, propose de remettre les versions précédentes.
+
+        `fichiers` : [(chemin, transformer, validateur, lecture_sudo)].
+        """
+        lectures = []
+
+        def lire(i):
+            if i >= len(fichiers):
+                preparer()
+                return
+            chemin, _t, _v, lecture_sudo = fichiers[i]
+            try:
+                cmd = build_lecture_cmd(chemin, sudo=lecture_sudo)
+            except ErreurEdition as exc:
+                show_error(self, titre, str(exc))
+                return
+            a_lancer, entree = preparer_sudo(self, cmd, self._ssh)
+            if a_lancer is None:
+                return
+
+            def lu(result):
+                lecture = analyser_lecture(result.stdout) if result.exit_code == 0 else None
+                if lecture is None or lecture.etat not in ("ok", "absent"):
+                    show_error(self, titre, f"Lecture de {chemin} impossible.\n\n"
+                               + (result.stderr.strip() or f"Code {result.exit_code}."))
+                    return
+                lectures.append(lecture)
+                lire(i + 1)
+
+            self._ssh.run_async(a_lancer, lu, input_data=entree)
+
+        def preparer():
+            ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+            ecrits = []   # (chemin, avant, apres, existait, validateur)
+            ecritures = []
+            apercus = []
+            for (chemin, transformer, validateur, _s), lecture in zip(fichiers, lectures):
+                existait = lecture.etat == "ok"
+                avant = lecture.contenu if existait else ""
+                try:
+                    apres = transformer(avant)
+                    cmd = build_ecriture_cmd(
+                        chemin, apres, ts, sha_attendu=lecture.sha if existait else "",
+                        existait=existait, sudo=True, validateur=validateur,
+                    )
+                except (montages.ErreurMontage, ErreurEdition) as exc:
+                    show_error(self, titre, str(exc))
+                    return
+                ecrits.append((chemin, avant, apres, existait, validateur))
+                ecritures.append(_Step(f"Écriture de {chemin}", cmd,
+                                       resume=resume_ecriture(chemin, apres)))
+                apercus.append(f"Modification de {chemin} :\n{resume_diff(avant, apres)}")
+            commandes = "\n".join(e.cmd for e in etapes_avant + etapes_apres)
+            apercu = (
+                "\n\n".join(apercus)
+                + "\n\nChaque original est copié (<fichier>.bak-<date>) avant d'être "
+                "remplacé.\n\nCommandes :\n" + commandes
+            )
+            if not confirm_action(self, titre, description, apercu):
+                return
+            steps = list(etapes_avant) + ecritures + list(etapes_apres)
+            premier_ecrit = len(etapes_avant)
+
+            def echec(index, _result):
+                faits = [ecrits[k - premier_ecrit] for k in range(premier_ecrit, index)
+                         if premier_ecrit <= k < premier_ecrit + len(ecrits)]
+                self._evenement(f"{titre} : échec", "probleme")
+                if not faits:
+                    return
+                reponse = QMessageBox.question(
+                    self, titre,
+                    "Les fichiers ont été écrits, mais une étape suivante a échoué "
+                    "(voir la console). Les versions précédentes sont gardées en "
+                    "copie (.bak-…).\n\nRemettre les versions précédentes maintenant ?",
+                )
+                if reponse == QMessageBox.Yes:
+                    self._restaurer_fichiers(faits, titre)
+
+            self._run_steps(
+                steps, titre,
+                lambda: self._evenement(evenement_ok, "reussite") or self.scan(),
+                on_echec=echec,
+            )
+
+        lire(0)
+
+    def _restaurer_fichiers(self, faits, titre):
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        steps = []
+        for chemin, avant, apres, existait, validateur in faits:
+            try:
+                # Validation ignorée : c'est le fichier qui était là, on le remet.
+                cmd = build_ecriture_cmd(
+                    chemin, avant, ts, sha_attendu=empreinte(apres), existait=True,
+                    sudo=True, validateur=validateur, ignorer_validation=True,
+                )
+            except ErreurEdition as exc:
+                show_error(self, titre, str(exc))
+                return
+            steps.append(_Step(f"Remise de {chemin}", cmd, resume=resume_ecriture(chemin, avant)))
+        steps.append(_Step("Prise en compte par systemd", montages.build_daemon_reload_cmd()))
+        self._run_steps(steps, "Retour en arrière",
+                        lambda: self._evenement(f"{titre} : versions précédentes remises",
+                                                "info") or self.scan())
+
+    def _evenement(self, titre: str, niveau: str):
+        evenement = getattr(self._services, "evenement", None)
+        if callable(evenement):
+            evenement("sauvegardes", titre, niveau)
+
+    # ---------------------------------------- copie hors-site (briques 59/62)
+    def _build_section_hors_site(self) -> QWidget:
+        """Carte « Copie hors-site » : état de la réplication, push manuel (59),
+        et récupération depuis le second serveur (brique 62).
+
+        `destination_sauvegarde`/`cible_distante` restent INDÉPENDANTES : la
+        destination locale (Interne/Externe, ci-dessus) n'est jamais remplacée,
+        seulement répliquée EN PLUS quand la réplication est active. « Voir le
+        contenu » et « Récupérer » ne restaurent RIEN : ils rapatrient des
+        fichiers dans la destination locale, d'où la page Restauration les voit.
+        """
+        cadre = carte("Copie hors-site")
+        self._lbl_hors_site = texte_carte("", secondaire=True)
+        cadre.layout().addWidget(self._lbl_hors_site)
+
+        ligne = FlowLayout(espacement=8)
+        self._btn_pousser = QPushButton("Pousser maintenant")
+        apply_button_style_to_widget(self._btn_pousser, "secondary")
+        self._btn_pousser.clicked.connect(self._pousser_maintenant)
+        ligne.addWidget(self._btn_pousser)
+
+        self._btn_voir_distant = QPushButton("Voir le contenu du second serveur")
+        apply_button_style_to_widget(self._btn_voir_distant, "secondary")
+        self._btn_voir_distant.clicked.connect(self._voir_contenu_distant)
+        ligne.addWidget(self._btn_voir_distant)
+
+        self._btn_recuperer = QPushButton("Récupérer depuis le second serveur")
+        apply_button_style_to_widget(self._btn_recuperer, "secondary")
+        self._btn_recuperer.clicked.connect(self._recuperer_depuis_distant)
+        ligne.addWidget(self._btn_recuperer)
+        cadre.layout().addLayout(ligne)
+
+        self._dlg_distant = None  # référence gardée : dialogue non-modal
+        self._refresh_section_hors_site()
+        return cadre
+
+    def _dossiers_hors_site(self) -> list[str]:
+        """Sous-dossiers à répliquer (brique 60) : un par source cochée
+        (`copie_distante`) — lecture directe du registre, comme le fait déjà
+        `modules/planificateur.py` à chaque geste (pas de cache local ici).
+        """
+        comptes = pg_accounts.charger(pg_accounts.pg_accounts_json_path(self._config))
+        sources = backup_sources.charger_pour_config(self._config, comptes)
+        dest = destination_sauvegarde(self._config)
+        return dossiers_a_repliquer(dest.dir, sources)
+
+    def _refresh_section_hors_site(self):
+        cible = cible_distante(self._config)
+        # « Voir le contenu » et « Récupérer » ne dépendent PAS des sources
+        # cochées pour le push (brique 62) : l'historique sur B ne disparaît
+        # jamais, on doit pouvoir le consulter et le rapatrier même si plus
+        # aucune source n'est répliquée aujourd'hui. Seule condition : une
+        # cible distante configurée.
+        self._btn_voir_distant.setEnabled(cible is not None)
+        self._btn_recuperer.setEnabled(cible is not None)
+        if cible is None:
+            self._lbl_hors_site.setText(
+                "Non configurée. Pour l'activer : page « Installation & guides » "
+                "→ parcours « Sauvegarde vers un second serveur »."
+            )
+            self._btn_pousser.setEnabled(False)
+        elif not self._dossiers_hors_site():
+            self._lbl_hors_site.setText(
+                f"Configurée vers {cible.user}@{cible.host}:{cible.dir}, mais aucune "
+                "source n'est cochée « Répliquer aussi vers le second serveur » "
+                "(page Sauvegardes → Sources). La récupération, elle, reste possible."
+            )
+            self._btn_pousser.setEnabled(False)
+        else:
+            self._lbl_hors_site.setText(
+                f"Active — répliquée vers {cible.user}@{cible.host}:{cible.dir}."
+            )
+            self._btn_pousser.setEnabled(True)
+
+    def _pousser_maintenant(self):
+        if not self._require_connected():
+            return
+        cible = cible_distante(self._config)
+        if cible is None:
+            return
+        dossiers = self._dossiers_hors_site()
+        if not dossiers:
+            return
+        cmd = build_push_cmd(cible, dossiers)
+        if not confirm_action(
+            self,
+            "Pousser vers le second serveur",
+            f"Réplique {len(dossiers)} source(s) vers "
+            f"{cible.user}@{cible.host}:{cible.dir} (rsync, sans suppression).",
+            cmd,
+        ):
+            return
+        self._btn_pousser.setEnabled(False)
+
+        def apres(res):
+            self._btn_pousser.setEnabled(True)
+            echec = res.exit_code != 0
+            if echec:
+                detail = (res.stderr or "").strip() or f"code {res.exit_code}"
+                show_error(self, "Poussée échouée", detail)
+            self._tracer_hors_site(echec, res)
+
+        self._ssh.run_async(cmd, apres, timeout=_TIMEOUT_RSYNC)
+
+    def _tracer_hors_site(self, echec: bool, res):
+        """Historique (brique 24) : trace la poussée MANUELLE (bouton ci-dessus).
+
+        Libellé rédigé uniquement (ni commande, ni sortie serveur). Une
+        poussée déclenchée par le script cron se journalise déjà, elle, dans
+        le log du script sur le serveur (`log()` du bloc ajouté par
+        `modules/planificateur.py`) : sans callback vivant côté appli au
+        moment où cron s'exécute, il n'y a rien d'autre à tracer ici pour ce
+        cas — accès défensif comme partout depuis la brique 24.
+        """
+        evenement = getattr(self._services, "evenement", None)
+        if evenement is None:
+            return
+        detail = ((res.stderr or "").strip()[:200] or f"code {res.exit_code}") if echec else ""
+        evenement(
+            "sauvegarde_distante",
+            "Poussée manuelle vers le second serveur : "
+            + ("échec" if echec else "réussie"),
+            "probleme" if echec else "reussite",
+            detail,
+        )
+
+    # ------------------------------------------- récupération (brique 62)
+    def _voir_contenu_distant(self):
+        """Liste ce que B a reçu — LECTURE SEULE, aucune confirmation (comme le
+        Scanner de la page). La sortie s'ouvre dans une fenêtre dédiée non-modale.
+        """
+        if not self._require_connected():
+            return
+        cible = cible_distante(self._config)
+        if cible is None:
+            return
+        cmd = build_list_cmd(cible)
+        self._btn_voir_distant.setEnabled(False)
+
+        def apres(res):
+            self._btn_voir_distant.setEnabled(cible_distante(self._config) is not None)
+            if res.exit_code != 0:
+                show_error(
+                    self, "Lecture du second serveur",
+                    (res.stderr or "").strip() or f"code {res.exit_code}",
+                )
+                return
+            self._dlg_distant = _ContenuDistantDialog(self, cible, res.stdout or "")
+            self._dlg_distant.show()
+
+        self._ssh.run_async(cmd, apres, timeout=120)
+
+    def _recuperer_depuis_distant(self):
+        """Rapatrie ce que B a reçu vers la destination locale — additif
+        (`--ignore-existing`), jamais `--delete`. Ne restaure RIEN : dépose des
+        fichiers, la page Restauration fait le reste avec ses garde-fous.
+        """
+        if not self._require_connected():
+            return
+        cible = cible_distante(self._config)
+        if cible is None:
+            return
+        dest = destination_sauvegarde(self._config)
+        cmd = build_pull_cmd(cible, dest.dir)
+        if not confirm_action(
+            self,
+            "Récupérer depuis le second serveur",
+            f"Rapatrie dans {dest.dir} les fichiers présents sur "
+            f"{cible.user}@{cible.host}:{cible.dir} et absents localement "
+            "(rsync, sans suppression, sans écrasement d'un fichier déjà là). "
+            "Ne restaure rien : les fichiers récupérés deviennent visibles "
+            "dans la page Restauration.",
+            cmd,
+        ):
+            return
+        self._btn_recuperer.setEnabled(False)
+
+        def apres(res):
+            self._btn_recuperer.setEnabled(cible_distante(self._config) is not None)
+            echec = res.exit_code != 0
+            if echec:
+                detail = (res.stderr or "").strip() or f"code {res.exit_code}"
+                show_error(self, "Récupération échouée", detail)
+            self._tracer_recuperation(echec, res)
+
+        self._ssh.run_async(cmd, apres, timeout=_TIMEOUT_RSYNC)
+
+    def _tracer_recuperation(self, echec: bool, res):
+        """Historique (brique 24) : trace la récupération MANUELLE — même
+        contrat que `_tracer_hors_site`, libellé rédigé uniquement."""
+        evenement = getattr(self._services, "evenement", None)
+        if evenement is None:
+            return
+        detail = ((res.stderr or "").strip()[:200] or f"code {res.exit_code}") if echec else ""
+        evenement(
+            "sauvegarde_distante",
+            "Récupération depuis le second serveur : "
+            + ("échec" if echec else "réussie"),
+            "probleme" if echec else "reussite",
+            detail,
+        )
+
+    # ------------------------------------------------- actions disque
+    def _unlock_and_mount(self):
+        dev = self._selected_device()
+        if dev is None or not self._require_connected():
+            return
+        # État frais au moment du clic : le scan affiché peut précéder un
+        # démontage interrompu ou une commande passée dans une autre console.
+        # C'est précisément dans ce décalage que `luksOpen` répond « existe déjà ».
+        self._busy = True
+        self._update_actions()
+        self._ssh.run_async(
+            build_lsblk_cmd(),
+            lambda result, name=dev.name: self._unlock_after_scan(name, result),
+        )
+
+    def _unlock_after_scan(self, disk_name: str, result):
+        self._busy = False
+        self._update_actions()
+        if result.exit_code != 0:
+            show_error(
+                self, "Montage du disque",
+                result.stderr.strip() or "Impossible de relire l'état des disques.",
+            )
+            return
+        devices = parse_lsblk(result.stdout)
+        dev = next(
+            (d for d in devices if d.name == disk_name and d.dtype == "disk"), None
+        )
+        if dev is None:
+            show_error(
+                self, "Montage du disque",
+                "Le disque sélectionné n'est plus présent. Vérifie son branchement puis rescane.",
+            )
+            self.scan()
+            return
+        luks_dev = luks_source(devices, dev.name)
+        if luks_dev is None:
+            show_error(
+                self,
+                "Déverrouillage",
+                "Aucun conteneur LUKS trouvé sur ce disque.",
+            )
+            return
+        mapper = str(self._config.get("crypt_mapper"))
+        mount = str(self._config.get("crypt_mount"))
+        mapper_ouvert = opened_mapper_for_disk(devices, dev.name, mapper)
+        mapper_meme_nom = next(
+            (d for d in devices if d.name == _short_name(mapper) and d.dtype == "crypt"),
+            None,
+        )
+        if mapper_meme_nom is not None and mapper_ouvert is None:
+            show_error(
+                self, "Conflit de volume chiffré",
+                f"Le nom /dev/mapper/{mapper} est déjà utilisé par un autre disque. "
+                "Aucun montage n'a été tenté.",
+            )
+            return
+
+        if mapper_ouvert is not None:
+            montage_actuel = disk_mountpoint(devices, dev.name)
+            if montage_actuel and montage_actuel != mount:
+                show_error(
+                    self, "Volume déjà monté",
+                    f"Ce disque est déjà monté sur {montage_actuel}, et non sur "
+                    f"le point attendu {mount}. Aucun second montage n'a été tenté.",
+                )
+                return
+            if montage_actuel == mount:
+                self._run_steps(
+                    [_Step("Volume déjà monté — aucune action nécessaire",
+                           build_mounted_source_check_cmd(mapper_path(mapper), mount))],
+                    "Vérification du montage existant",
+                    lambda: self._activate_external(
+                        chiffre=True, source_path=mapper_path(mapper)),
+                )
+                return
+            steps = [
+                _Step("Volume LUKS déjà déverrouillé — réutilisation",
+                      f"test -b {shlex.quote(mapper_path(mapper))}"),
+                _Step("Création du point de montage", build_mkdir_cmd(mount)),
+                _Step("Vérification du point de montage", build_mount_target_free_cmd(mount)),
+                _Step("Montage", build_mount_cmd(mapper_path(mapper), mount)),
+                _Step("Vérification du support monté",
+                      build_mounted_source_check_cmd(mapper_path(mapper), mount)),
+            ]
+            self._run_steps(
+                steps, "Montage du volume déjà déverrouillé",
+                lambda: self._activate_external(
+                    chiffre=True, source_path=mapper_path(mapper)),
+            )
+            return
+
+        passphrase = self._ask_passphrase("Déverrouiller le disque", confirm=False)
+        if passphrase is None:
+            return
+        steps = [
+            _Step("Déverrouillage (LUKS)",
+                  build_luksopen_cmd(luks_dev.path, mapper), passphrase),
+            _Step("Création du point de montage", build_mkdir_cmd(mount)),
+            _Step("Vérification du point de montage", build_mount_target_free_cmd(mount)),
+            _Step("Montage", build_mount_cmd(mapper_path(mapper), mount)),
+            _Step("Vérification du support monté",
+                  build_mounted_source_check_cmd(mapper_path(mapper), mount)),
+        ]
+        self._run_steps(steps, "Déverrouillage & montage",
+                        lambda: self._activate_external(
+                            chiffre=True, source_path=mapper_path(mapper)))
+
+    def _mount_plain(self):
+        dev = self._selected_device()
+        if dev is None or not self._require_connected():
+            return
+        volume = TransportPicker.choisir_volume(
+            self, self._devices, dev.name, monte=False,
+        )
+        if volume is None or not volume.fstype:
+            show_error(
+                self, "Support ambigu",
+                "Ce disque contient plusieurs partitions utilisables. Par sécurité, "
+                "l'application ne va pas en choisir une au hasard. Démonte les autres "
+                "partitions ou utilise un support avec une seule partition, puis réessaie.",
+            )
+            return
+        # /dev/sdb1 peut devenir /dev/sdc1 après un rebranchement. L'UUID du
+        # système de fichiers fournit une identité stable pour les sauvegardes
+        # futures ; repli sur le chemin noyau pour les formats sans UUID.
+        source = (f"/dev/disk/by-uuid/{volume.uuid}" if volume.uuid else volume.path)
+        if not confirm_action(
+            self,
+            "Monter un disque non chiffré",
+            "Ce disque n'est PAS chiffré : les sauvegardes qui y seront écrites ne "
+            "seront pas protégées en cas de perte ou de vol. Continuer ?",
+            build_mount_cmd(source, str(self._config.get("crypt_mount"))),
+            danger=True,
+        ):
+            return
+        mount = str(self._config.get("crypt_mount"))
+        steps = [
+            _Step("Création du point de montage", build_mkdir_cmd(mount)),
+            _Step("Vérification du point de montage", build_mount_target_free_cmd(mount)),
+            _Step("Montage", build_mount_for_user_cmd(source, mount, volume.fstype)),
+            _Step("Vérification du support monté",
+                  build_mounted_source_check_cmd(source, mount)),
+        ]
+        if necessite_chown_apres_montage(volume.fstype):
+            steps.append(_Step(
+                "Attribution du dossier au compte SSH",
+                build_chown_mount_cmd(mount, str(self._config.get("user"))),
+            ))
+        self._run_steps(steps, "Montage (non chiffré)",
+                        lambda: self._activate_external(
+                            chiffre=False, source_path=source))
+
+    def _prepare(self):
+        dev = self._selected_device()
+        if dev is None or not self._require_connected():
+            return
+        motif = prepare_guard(self._devices, dev.name, self._system_disk)
+        if motif is not None:
+            show_error(self, "Préparation refusée", motif)
+            return
+
+        # Révision du 27/09/2026 : chiffré OU en clair, avec un conseil
+        # calculé selon le serveur (système chiffré ?) et le disque (amovible ?).
+        chiffrer = self._choisir_mode(dev)
+        if chiffrer is None:
+            return
+
+        mapper = str(self._config.get("crypt_mapper"))
+        mount = str(self._config.get("crypt_mount"))
+        garde = build_garde_identite_disque_cmd(dev)
+        if chiffrer:
+            apercu = "\n".join([
+                garde,
+                build_luksformat_cmd(dev.path),
+                build_luksopen_cmd(dev.path, mapper),
+                build_mkfs_cmd(mapper),
+                build_mount_cmd(mapper_path(mapper), mount),
+            ])
+        else:
+            apercu = "\n".join([
+                garde,
+                montages.build_preparer_clair_cmd(dev.path),
+                build_mount_cmd(dev.path, mount),
+            ])
+        taille = human_size(dev.size)
+        portee = "externe (USB)" if dev.is_external else "interne (SATA/NVMe)"
+        facon = "chiffré" if chiffrer else "formaté en clair (ext4)"
+        desc = (
+            f"Le disque {portee} « {dev.model or dev.name} » ({taille}, série "
+            f"{dev.serial or '—'}) va être ENTIÈREMENT EFFACÉ et {facon}. "
+            "Tout son contenu actuel sera définitivement perdu."
+        )
+        desc += self._avertissement_migration(dev)
+        titre = "Préparer le disque (chiffré)" if chiffrer else "Préparer le disque (en clair)"
+        if not confirm_action(self, titre, desc, apercu, danger=True):
+            return
+
+        # Deuxième garde : saisie manuelle pour tuer le clic réflexe.
+        saisie, ok = QInputDialog.getText(
+            self, "Confirmation",
+            "Cette opération est IRRÉVERSIBLE.\n"
+            "Tape EFFACER (en majuscules) pour confirmer :",
+        )
+        if not ok or saisie.strip() != "EFFACER":
+            return
+
+        if not chiffrer:
+            self._preparer_clair(dev, mount, garde)
+            return
+
+        passphrase = self._ask_passphrase("Chiffrer le disque", confirm=True)
+        if passphrase is None:
+            return
+
+        steps = [
+            _Step("Vérification : c'est bien le disque affiché, rien n'y est monté", garde),
+            _Step("Chiffrement du disque (luksFormat)", build_luksformat_cmd(dev.path), passphrase),
+            _Step("Ouverture du volume", build_luksopen_cmd(dev.path, mapper), passphrase),
+            _Step("Formatage ext4", build_mkfs_cmd(mapper)),
+            _Step("Création du point de montage", build_mkdir_cmd(mount)),
+            _Step("Vérification du point de montage", build_mount_target_free_cmd(mount)),
+            _Step("Montage", build_mount_cmd(mapper_path(mapper), mount)),
+            _Step("Vérification du support monté",
+                  build_mounted_source_check_cmd(mapper_path(mapper), mount)),
+            # ext4 (toujours le format ici, voir build_mkfs_cmd) garde sa
+            # propriété sur disque : sans ce chown, le disque neuf reste
+            # root:root et un compte SSH non-root ne peut rien y écrire.
+            _Step("Attribution du dossier au compte SSH",
+                  build_chown_mount_cmd(mount, str(self._config.get("user")))),
+        ]
+        self._run_steps(steps, "Préparation du disque chiffré",
+                        lambda: self._after_prepare(dev.path))
+
+    def _choisir_mode(self, dev: Device) -> bool | None:
+        """True = chiffré, False = en clair, None = annulé. Le choix conseillé
+        est le bouton par défaut, et sa raison est écrite en toutes lettres."""
+        conseil, raison = montages.recommander_chiffrement(
+            self._racine_chiffree, dev.is_external
+        )
+        boite = QMessageBox(self)
+        boite.setWindowTitle("Chiffré ou en clair ?")
+        boite.setIcon(QMessageBox.Question)
+        boite.setText(
+            "Comment préparer ce disque de sauvegarde ?\n\n"
+            f"Conseil pour ce serveur : {'CHIFFRÉ' if conseil else 'EN CLAIR'}.\n{raison}"
+        )
+        boite.setInformativeText(
+            "Chiffré : illisible sans la passphrase si le disque est perdu ou volé.\n"
+            "En clair : lisible par qui a le disque en main, mais se remonte seul "
+            "au démarrage sans rien demander."
+        )
+        chiffre = boite.addButton(
+            "Chiffré (LUKS)" + (" — conseillé" if conseil else ""), QMessageBox.AcceptRole
+        )
+        clair = boite.addButton(
+            "En clair (ext4)" + ("" if conseil else " — conseillé"), QMessageBox.AcceptRole
+        )
+        boite.addButton("Annuler", QMessageBox.RejectRole)
+        boite.setDefaultButton(chiffre if conseil else clair)
+        boite.exec()
+        choisi = boite.clickedButton()
+        if choisi is chiffre:
+            return True
+        if choisi is clair:
+            return False
+        return None
+
+    def _avertissement_migration(self, dev: Device) -> str:
+        """Préparer le disque qui EST la destination actuelle efface les
+        sauvegardes qu'il porte : le dire, et dire comment ne pas les perdre.
+        Décision du 27/09/2026 : avertir et guider, pas de copie automatique."""
+        if str(self._config.get("backup_target")) != "disque_externe":
+            return ""
+        if montages.disque_sauvegarde_configure(self._config, self._devices) != dev.name:
+            return ""
+        mount = str(self._config.get("crypt_mount"))
+        return (
+            "\n\n⚠ C'est le disque de sauvegarde ACTUEL : les sauvegardes qu'il "
+            "contient seront effacées avec lui. Pour ne pas les perdre :\n"
+            "• si une copie hors-site est configurée (plus haut sur cette page), "
+            "poussez-la d'abord ;\n"
+            "• sinon, copiez-les ailleurs à la main, par exemple sur un disque de "
+            f"données : sudo cp -a {mount}/. /mnt/donnees/sauvegardes-avant-migration/\n"
+            "• et, juste après la préparation, lancez « Sauvegarder maintenant » "
+            "pour repartir d'un exemplaire complet."
+        )
+
+    def _preparer_clair(self, dev: Device, mount: str, garde: str):
+        steps = [
+            _Step("Vérification : c'est bien le disque affiché, rien n'y est monté", garde),
+            _Step("Effacement et formatage ext4", montages.build_preparer_clair_cmd(dev.path)),
+            _Step("Création du point de montage", build_mkdir_cmd(mount)),
+            _Step("Vérification du point de montage", build_mount_target_free_cmd(mount)),
+            _Step("Montage", build_mount_cmd(dev.path, mount)),
+            _Step("Vérification du support monté",
+                  build_mounted_source_check_cmd(dev.path, mount)),
+            _Step("Attribution du dossier au compte SSH",
+                  build_chown_mount_cmd(mount, str(self._config.get("user")))),
+        ]
+        self._run_steps(steps, "Préparation du disque en clair",
+                        lambda: self._apres_preparation_clair(dev.path))
+
+    def _apres_preparation_clair(self, disk_path: str):
+        """L'UUID du système de fichiers neuf devient la source attendue (stable,
+        contrairement à /dev/sdX), puis on propose le remontage automatique."""
+        def lu(result):
+            uuid = result.stdout.strip() if result.exit_code == 0 else ""
+            source = f"/dev/disk/by-uuid/{uuid}" if uuid else disk_path
+            self._config.set("crypt_luks_uuid", "")
+            self._apres_scan = self._proposer_demarrage_apres_preparation
+            self._activate_external(chiffre=False, source_path=source)
+            self._evenement("Disque de sauvegarde préparé (en clair)", "reussite")
+
+        self._ssh.run_async(montages.build_uuid_cmd(disk_path), lu)
+
+    def _proposer_demarrage_apres_preparation(self):
+        etat = self._etat_demarrage()
+        if etat is None or etat.geste == montages.GESTE_AUCUN:
+            return
+        reponse = QMessageBox.question(
+            self, "Au démarrage",
+            "Le disque est prêt et monté.\n\n" + etat.message
+            + "\n\nLe régler maintenant pour qu'il revienne seul après un redémarrage ?",
+        )
+        if reponse == QMessageBox.Yes:
+            self._geste_demarrage()
+
+    def _unmount(self):
+        dev = self._selected_device()
+        if dev is None or not self._require_connected():
+            return
+        mapper = str(self._config.get("crypt_mapper"))
+        mount = str(self._config.get("crypt_mount"))
+        volume = TransportPicker.choisir_volume(
+            self, self._devices, dev.name, monte=True,
+        )
+        if volume is None or volume.mountpoint != mount:
+            show_error(
+                self, "Démontage refusé",
+                "Le support sélectionné n'est pas l'unique volume monté au point "
+                f"attendu ({mount}). L'application ne démontera pas un autre disque par erreur.",
+            )
+            return
+        encrypted = is_disk_encrypted(self._devices, dev.name)
+        steps = [_Step("Démontage", build_safe_umount_cmd(volume.path, mount))]
+        if encrypted:
+            if volume.dtype != "crypt" or volume.name != _short_name(mapper):
+                show_error(
+                    self, "Verrouillage refusé",
+                    "Le volume monté ne correspond pas au mapper LUKS configuré. "
+                    "Aucune action n'a été effectuée.",
+                )
+                return
+            steps.append(_Step("Verrouillage (LUKS)", build_luksclose_cmd(mapper)))
+        self._run_steps(steps, "Démontage", self._deactivate_external)
+
+    # ------------------------------------------------- suites d'activation
+    def _activate_external(self, chiffre: bool, source_path: str = ""):
+        self._config.set("backup_target_chiffre", bool(chiffre))
+        self._config.set("backup_target_source", source_path)
+        self._config.set("backup_target", "disque_externe")
+        self._sync_dest_switch()
+        self._refresh_destination_banner()
+        self.scan()
+
+    def _after_prepare(self, disk_path: str):
+        # Enregistre l'UUID LUKS pour retrouver le disque plus tard. `luksUUID`
+        # lit l'en-tête du périphérique : root aussi. Le mot de passe sudo vient
+        # d'être saisi pour la préparation, donc aucune invite supplémentaire.
+        a_lancer, entree = preparer_sudo(self, build_luksuuid_cmd(disk_path), self._ssh)
+        if a_lancer is not None:
+            self._ssh.run_async(a_lancer, self._on_luksuuid, input_data=entree)
+        # Système chiffré : proposer tout de suite l'ouverture automatique.
+        self._apres_scan = self._proposer_demarrage_apres_preparation
+        self._evenement("Disque de sauvegarde préparé (chiffré)", "reussite")
+        self._activate_external(chiffre=True, source_path=mapper_path(
+            str(self._config.get("crypt_mapper"))))
+
+    def _on_luksuuid(self, result):
+        if result.exit_code == 0 and result.stdout.strip():
+            self._config.set("crypt_luks_uuid", result.stdout.strip())
+
+    def _deactivate_external(self):
+        self._config.set("backup_target", "interne")
+        self._config.set("backup_target_chiffre", False)
+        self._config.set("backup_target_source", "")
+        self._sync_dest_switch()
+        self._refresh_destination_banner()
+        self.scan()
+
+    # ------------------------------------------------- passphrase
+    def _ask_passphrase(self, titre: str, confirm: bool) -> str | None:
+        """Demande la passphrase (masquée). Coffre d'abord si mémorisation active.
+
+        Retourne None si annulé. Pour `confirm=True`, exige une double saisie
+        identique et non vide.
+        """
+        # Réutiliser la passphrase mémorisée (déverrouillage seulement).
+        if not confirm and self._vault_can_read():
+            secret = self._vault.get_secret("disk_passphrase")
+            if secret:
+                return secret
+
+        first, ok = QInputDialog.getText(self, titre, "Passphrase :", QLineEdit.Password)
+        if not ok:
+            return None
+        if confirm:
+            if not first:
+                show_error(self, "Passphrase vide", "Choisis une passphrase.")
+                return None
+            second, ok2 = QInputDialog.getText(
+                self, titre, "Confirme la passphrase :", QLineEdit.Password
+            )
+            if not ok2:
+                return None
+            if first != second:
+                show_error(self, "Confirmation", "Les deux passphrases diffèrent.")
+                return None
+        self._maybe_remember_passphrase(first)
+        return first
+
+    def _vault_can_read(self) -> bool:
+        return (
+            self._vault is not None
+            and bool(self._config.get("remember_disk_passphrase"))
+            and self._vault.is_enabled()
+            and self._vault.is_unlocked()
+        )
+
+    def _maybe_remember_passphrase(self, passphrase: str):
+        if not passphrase:
+            return
+        if self._vault_can_read():
+            try:
+                self._vault.set_secret("disk_passphrase", passphrase)
+            except Exception:  # noqa: BLE001 — mémorisation non bloquante
+                pass
+
+    # ------------------------------------------------- séquence de commandes
+    def _run_steps(self, steps: list[_Step], titre: str, on_ok, on_echec=None):
+        # Mot de passe sudo demandé UNE fois, avant de commencer : sans cela,
+        # l'invite tomberait au milieu d'une séquence déjà entamée (disque
+        # chiffré puis formatage à moitié fait, par exemple).
+        if not amorcer_sudo(self, [s.cmd for s in steps], self._ssh):
+            show_error(
+                self, "Droits insuffisants",
+                "Ces commandes (cryptsetup, mount, mkfs) ne fonctionnent qu'en "
+                "root : sans le mot de passe sudo, rien n'est lancé.",
+            )
+            return
+        self._steps = steps
+        self._steps_i = 0
+        self._on_steps_ok = on_ok
+        self._on_steps_echec = on_echec
+        self._begin()
+        self._console.clear()
+        self._console.append_line(f"== {titre} ==")
+        self._run_next_step()
+
+    def _run_next_step(self):
+        if self._steps_i >= len(self._steps):
+            self._console.append_html(
+                f"<span style='color:{COLORS['success_log']};'>✔ Terminé</span>"
+            )
+            self._end()
+            if self._on_steps_ok is not None:
+                self._on_steps_ok()
+            return
+        step = self._steps[self._steps_i]
+        self._console.append_line(f"▶ {step.label}")
+        # `entree_programme` : la passphrase LUKS suit le mot de passe sudo sur
+        # la même entrée standard (voir `preparer_sudo`). Le mot de passe étant
+        # déjà en mémoire (amorcé plus haut), aucune invite ne surgit ici.
+        a_lancer, entree = preparer_sudo(self, step.cmd, self._ssh,
+                                         entree_programme=step.input_data)
+        if a_lancer is None:
+            self._console.append_html(
+                f"<span style='color:{COLORS['danger']};'>✖ {step.label} (annulé)</span>"
+            )
+            self._end()
+            return
+        self._ssh.run_async(a_lancer, self._on_step_done, input_data=entree,
+                            resume=step.resume)
+
+    def _on_step_done(self, result):
+        step = self._steps[self._steps_i]
+        if result.exit_code != 0:
+            self._console.append_html(
+                f"<span style='color:{COLORS['danger']};'>✖ {step.label} "
+                f"(code {result.exit_code})</span>"
+            )
+            if result.stderr.strip():
+                self._console.append_line(result.stderr.strip())
+            self._end()
+            show_error(self, "Opération interrompue",
+                       f"« {step.label} » a échoué (voir la console et le journal).")
+            if self._on_steps_echec is not None:
+                self._on_steps_echec(self._steps_i, result)
+            return
+        self._console.append_html(
+            f"<span style='color:{COLORS['success_log']};'>✔ {step.label}</span>"
+        )
+        self._steps_i += 1
+        self._run_next_step()
+
+    # ------------------------------------------------- état commun
+    def _begin(self):
+        self._busy = True
+        self._console.set_running(True)
+        self._update_actions()
+        self._demarrage_btn.setEnabled(False)
+        self._remonter_btn.setEnabled(False)
+
+    def _end(self):
+        self._busy = False
+        self._console.set_running(False)
+        self._update_actions()
+        self._demarrage_btn.setEnabled(True)
+        self._remonter_btn.setEnabled(True)
+
+    def _require_connected(self) -> bool:
+        if self._ssh.is_connected():
+            return True
+        show_error(self, "Non connecté",
+                   "Connecte-toi au serveur (menu Fichier → Se connecter) avant d'agir sur le disque.")
+        return False
+
+
+def get_page():
+    """Descripteur de page pour la fenêtre principale (registre par importlib)."""
+    from ui.main_window import PageDef
+
+    return PageDef("disque", "Disque de sauvegarde", 45, DisquePage)

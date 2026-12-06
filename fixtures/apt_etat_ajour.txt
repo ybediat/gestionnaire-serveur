@@ -1,0 +1,8 @@
+@@CHECK
+0 packages can be updated.
+0 updates are security updates.
+@@STAMP
+1784966400
+@@REBOOT
+OUI
+linux-image-generic

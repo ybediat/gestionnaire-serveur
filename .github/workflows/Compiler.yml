@@ -1,0 +1,176 @@
+# ============================================================================
+# Compilation de Gestionnaire Serveur avec Nuitka — À LA DEMANDE SEULEMENT.
+#
+# Déclenchement : onglet « Actions » du dépôt → « Compiler l'application » →
+# bouton « Run workflow ». Aucun déclenchement automatique (push, PR…) : les
+# minutes gratuites d'un dépôt privé ne partent que quand on le décide.
+#
+# Coût indicatif : le job Linux compte 1×, le job Windows compte 2× (les
+# minutes Windows sont facturées double sur un dépôt privé).
+# ============================================================================
+name: Compiler l'application
+ 
+on:
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: "Compiler aussi la version Windows (minutes comptées double)"
+        type: boolean
+        default: false
+      publier:
+        description: "Publier une Release GitHub avec les archives"
+        type: boolean
+        default: false
+ 
+# Lecture seule par défaut ; seul le job de publication demande l'écriture.
+permissions:
+  contents: read
+ 
+# Un second lancement annule le premier encore en cours (minutes économisées).
+concurrency:
+  group: compiler-${{ github.ref }}
+  cancel-in-progress: true
+ 
+jobs:
+  linux:
+    name: Linux (x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Compilé DANS une Ubuntu 22.04 (glibc 2.35) : le binaire tourne sur toute
+    # distribution au moins aussi récente (Ubuntu 22.04+, Debian 12+, Mint 21+,
+    # Fedora 36+…). Le conteneur évite de dépendre de l'image « ubuntu-22.04 »
+    # des runners GitHub, appelée à disparaître.
+    container: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v5
+ 
+      - name: Outils de compilation et bibliothèques Qt
+        # gcc/patchelf/ccache pour Nuitka. Les bibliothèques X11/Wayland/GL
+        # doivent être présentes pour que Nuitka puisse importer PySide6 et
+        # embarquer les greffons d'affichage (xcb, wayland) avec leurs
+        # dépendances.
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq gcc patchelf ccache \
+            libglib2.0-0 libgl1 libegl1 libopengl0 libfontconfig1 libfreetype6 libdbus-1-3 \
+            libxkbcommon0 libxkbcommon-x11-0 libx11-xcb1 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 libwayland-client0 libwayland-cursor0 libwayland-egl1
+ 
+      - name: Python 3.12 compilé pour Ubuntu 22.04
+        # PAS actions/setup-python ici : dans un conteneur, il installe le
+        # Python prévu pour le runner hôte (Ubuntu 24.04, glibc 2.38+), qui
+        # refuse de démarrer sous la glibc 2.35 du conteneur. On prend donc
+        # nous-mêmes, dans le même catalogue que setup-python, la version
+        # construite pour Ubuntu 22.04.
+        run: |
+          apt-get install -y -qq curl ca-certificates jq
+          url=$(curl -fsSL https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json \
+            | jq -r '[.[] | select(.stable and (.version | startswith("3.12.")))][0].files[]
+                     | select(.platform == "linux" and .platform_version == "22.04" and .arch == "x64")
+                     | .download_url')
+          echo "Python téléchargé : $url"
+          mkdir -p /tmp/python && curl -fsSL "$url" | tar -xz -C /tmp/python
+          # setup.sh du paquet l'installe dans le cache d'outils standard.
+          cd /tmp/python && RUNNER_TOOL_CACHE=/opt/hostedtoolcache AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache bash setup.sh
+          dirname "$(ls -d /opt/hostedtoolcache/Python/3.12.*/x64/bin/python3)" >> "$GITHUB_PATH"
+ 
+      - name: Compiler (build_nuitka.sh)
+        run: |
+          python3 --version
+          chmod +x build_nuitka.sh
+          PYTHON=python3 ./build_nuitka.sh
+ 
+      - name: Essai de démarrage (--fake --smoke)
+        # L'exécutable compilé doit démarrer en simulation et quitter seul
+        # avec le code 0, sans écran (plateforme Qt « offscreen »). Lancé dans
+        # une copie : l'appli écrit ses fichiers à côté de l'exécutable, rien
+        # ne doit rester dans l'archive livrée.
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          cp -r dist_nuitka/main.dist /tmp/essai
+          timeout 120 /tmp/essai/GestionnaireServeur --fake --smoke
+ 
+      - name: Archive tar.gz
+        # tar garde le bit exécutable (un zip d'artefact GitHub le perd).
+        run: |
+          mv dist_nuitka/main.dist GestionnaireServeur
+          tar -czf GestionnaireServeur-linux-x86_64.tar.gz GestionnaireServeur
+ 
+      - uses: actions/upload-artifact@v5
+        with:
+          name: GestionnaireServeur-linux-x86_64
+          path: GestionnaireServeur-linux-x86_64.tar.gz
+          retention-days: 14
+          # Déjà compressé : inutile de recompresser.
+          compression-level: 0
+ 
+  windows:
+    name: Windows (x64)
+    if: ${{ inputs.windows }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+ 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+ 
+      - name: Compiler (build_nuitka.bat)
+        # Le même script qu'en local. La variable CI (posée par GitHub)
+        # lui fait sauter la pause finale ; son code de retour fait échouer
+        # le job si la compilation rate.
+        shell: cmd
+        run: call build_nuitka.bat
+ 
+      - name: Essai de démarrage (--fake --smoke)
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse dist_nuitka\main.dist $env:RUNNER_TEMP\essai
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\essai\GestionnaireServeur.exe" `
+                -ArgumentList "--fake", "--smoke" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Smoke : code de sortie $($p.ExitCode)" }
+ 
+      - name: Archive zip
+        shell: pwsh
+        run: |
+          Rename-Item dist_nuitka\main.dist GestionnaireServeur
+          Compress-Archive -Path GestionnaireServeur -DestinationPath GestionnaireServeur-windows-x64.zip
+ 
+      - uses: actions/upload-artifact@v5
+        with:
+          name: GestionnaireServeur-windows-x64
+          path: GestionnaireServeur-windows-x64.zip
+          retention-days: 14
+          compression-level: 0
+ 
+  publier:
+    name: Release GitHub
+    needs: [linux, windows]
+    # Publie si demandé, Linux réussi, et Windows réussi OU non demandé.
+    if: ${{ !cancelled() && inputs.publier && needs.linux.result == 'success' && needs.windows.result != 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: archives
+          merge-multiple: true
+ 
+      - name: Créer la Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Date au format JJ/MM/AAAA, heure de Paris.
+          date_fr=$(TZ=Europe/Paris date +%d/%m/%Y)
+          tag="build-${{ github.run_number }}"
+          gh release create "$tag" archives/* \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "Gestionnaire Serveur — compilation du $date_fr (n° ${{ github.run_number }})" \
+            --notes "Compilé à la demande depuis ${{ github.ref_name }} (${{ github.sha }})."
+ 

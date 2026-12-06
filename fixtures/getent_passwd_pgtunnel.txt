@@ -1,0 +1,1 @@
+pgtunnel:x:997:997:Tunnel SSH vers PostgreSQL:/home/pgtunnel:/usr/sbin/nologin

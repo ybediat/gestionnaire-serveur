@@ -1,0 +1,1 @@
+-rw-r--r-- 1 root root 85M Jul 18 02:15 /srv/backups/postgres/nextcloud_20260718-021500.dump

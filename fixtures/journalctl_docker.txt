@@ -1,0 +1,32 @@
+Jul 25 03:10:40 serveur systemd[1]: Starting docker.service - Docker Application Container Engine...
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.359880923+02:00" level=info msg="Starting up"
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.367067000+02:00" level=info msg="OTEL tracing is not configured, using no-op tracer provider"
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.369059218+02:00" level=info msg="CDI directory does not exist, skipping" dir=/etc/cdi
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.369103500+02:00" level=info msg="CDI directory does not exist, skipping" dir=/var/run/cdi
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.370540876+02:00" level=info msg="detected 127.0.0.53 nameserver, assuming systemd-resolved, so using resolv.conf: /run/systemd/resolve/resolv.conf"
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.534048272+02:00" level=info msg="Creating a containerd client" address=/run/containerd/containerd.sock timeout=1m0s
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.591541937+02:00" level=info msg="Loading containers: start."
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.602786631+02:00" level=info msg="NRI is disabled"
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.602839839+02:00" level=info msg="Starting daemon with containerd snapshotter integration enabled"
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.622660581+02:00" level=info msg="Restoring containers: start."
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.715288282+02:00" level=info msg="Deleting nftables IPv4 rules" error="running nft: /dev/stdin:1:17-30: Error: Could not process rule: No such file or directory\ndelete table ip docker-bridges\n exit status 1"
+Jul 25 03:10:41 serveur dockerd[912]: time="2026-07-25T03:10:41.739116682+02:00" level=info msg="Deleting nftables IPv6 rules" error="running nft: /dev/stdin:1:18-31: Error: Could not process rule: No such file or directory\ndelete table ip6 docker-bridges\n exit status 1"
+Jul 25 03:10:42 serveur dockerd[912]: time="2026-07-25T03:10:42.967614589+02:00" level=info msg="sbJoin: gwep4 ''->'', gwep6 ''->''" eid=8670a331a24d ep=glances net=host nid=f5052cac2d53
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.099823818+02:00" level=info msg="sbJoin: gwep4 ''->'33959cfc98ad', gwep6 ''->''" eid=33959cfc98ad ep=redis net=internal_net nid=a839a9271a2e
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.149021304+02:00" level=info msg="sbJoin: gwep4 ''->'8900575d3d6f', gwep6 ''->''" eid=8900575d3d6f ep=dockge net=internal_net nid=a839a9271a2e
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.199492014+02:00" level=info msg="sbJoin: gwep4 ''->'1ef84e60ef0d', gwep6 ''->''" eid=1ef84e60ef0d ep=postgres_nextcloud net=internal_net nid=a839a9271a2e
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.275660968+02:00" level=info msg="sbJoin: gwep4 ''->'5fffa6420e19', gwep6 ''->''" eid=5fffa6420e19 ep=nextcloud net=internal_net nid=a839a9271a2e
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.302650735+02:00" level=info msg="sbJoin: gwep4 ''->'d32be4ad6a4c', gwep6 ''->''" eid=d32be4ad6a4c ep=nginx-proxy-manager net=internal_net nid=a839a9271a2e
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.496252028+02:00" level=info msg="Loading containers: done."
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.531300690+02:00" level=info msg="Docker daemon" commit=3d80467 containerd-snapshotter=true storage-driver=overlayfs version=29.6.2
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.739210082+02:00" level=info msg="Initializing buildkit"
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.739804303+02:00" level=info msg="Completed buildkit initialization"
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.748786550+02:00" level=info msg="Daemon has completed initialization"
+Jul 25 03:10:43 serveur dockerd[912]: time="2026-07-25T03:10:43.748853742+02:00" level=info msg="API listen on /run/docker.sock"
+Jul 25 03:10:43 serveur systemd[1]: Started docker.service - Docker Application Container Engine.
+Jul 25 03:12:10 serveur dockerd[912]: time="2026-07-25T03:12:10.970932586+02:00" level=error msg="failed to validate image signature" error="resolving signature chain for image sha256:f535d59e14991337a9f2d570273685378ae86b0d7698c3e00da444e3bc205286: expected image index descriptor, got application/vnd.docker.distribution.manifest.list.v2+json"
+Jul 25 03:13:02 serveur dockerd[912]: time="2026-07-25T03:13:02.355037137+02:00" level=error msg="[resolver] failed to query external DNS server" client-addr="udp:127.0.0.1:33814" dns-server="udp:127.0.0.53:53" error="read udp 127.0.0.1:33814->127.0.0.53:53: i/o timeout" question=";nextcloud.exemple.fr. IN AAAA"
+Jul 25 03:14:53 serveur dockerd[912]: time="2026-07-25T03:14:53.118402911+02:00" level=warning msg="Health check for container c3d4e5f6a1b2 error: context deadline exceeded"
+Jul 25 03:15:22 serveur dockerd[912]: time="2026-07-25T03:15:22.004112733+02:00" level=error msg="stream copy error: reading from a closed fifo"
+Jul 25 03:15:22 serveur dockerd[912]: time="2026-07-25T03:15:22.771930112+02:00" level=info msg="ignoring event" container=d4e5f6a1b2c3 type=container action=die
+Jul 25 03:15:24 serveur dockerd[912]: time="2026-07-25T03:15:24.339017441+02:00" level=warning msg="failed to write to log: no space left on device"

@@ -1,0 +1,7 @@
+/opt/stacks/dockge/compose.yaml
+/opt/stacks/glance/compose.yaml
+/opt/stacks/listmonk/compose.yaml
+/opt/stacks/nextcloud/compose.yaml
+/opt/stacks/npm/compose.yaml
+/opt/stacks/postgres/compose.yaml
+/opt/stacks/vaultwarden/compose.yaml

@@ -1,0 +1,1 @@
+4821metiermetier_appidle in transaction743client backendBEGIN4903metiermetier_appactive12client backendSELECT c.nom, sum(f.montant) FROM clients c JOIN factures f ON f.client_id = c.id GROUP BY 1 ORDER BY 2 DESC4771nextcloudnextcloudidle96client backendCOMMIT3181autovacuum launcher312-1checkpointer

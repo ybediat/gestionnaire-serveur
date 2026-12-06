@@ -1,0 +1,22 @@
+Reading package lists... Done
+Building dependency tree... Done
+Reading state information... Done
+The following additional packages will be installed:
+  docker-ce-rootless-extras libslirp0 pigz slirp4netns
+The following NEW packages will be installed:
+  containerd.io docker-buildx-plugin docker-ce docker-ce-cli
+  docker-ce-rootless-extras docker-compose-plugin libslirp0 pigz slirp4netns
+0 upgraded, 9 newly installed, 0 to remove and 0 not upgraded.
+Need to get 124 MB of archives.
+After this operation, 447 MB of additional disk space will be used.
+Get:1 https://download.docker.com/linux/ubuntu noble/stable amd64 containerd.io amd64 1.7.24-1 [29,5 MB]
+Get:2 https://download.docker.com/linux/ubuntu noble/stable amd64 docker-ce amd64 5:27.4.1-1~ubuntu.24.04~noble [25,9 MB]
+Fetched 124 MB in 4s (28,1 MB/s)
+Selecting previously unselected package containerd.io.
+Unpacking containerd.io (1.7.24-1) ...
+Selecting previously unselected package docker-ce.
+Unpacking docker-ce (5:27.4.1-1~ubuntu.24.04~noble) ...
+Setting up docker-ce (5:27.4.1-1~ubuntu.24.04~noble) ...
+Created symlink /etc/systemd/system/multi-user.target.wants/docker.service → /usr/lib/systemd/system/docker.service.
+Created symlink /etc/systemd/system/sockets.target.wants/docker.socket → /usr/lib/systemd/system/docker.socket.
+Processing triggers for man-db (2.12.0-4build2) ...

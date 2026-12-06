@@ -1,0 +1,2005 @@
+"""modules/updates.py — page « Mises à jour » (briques 05 et 22).
+
+Deux cadres nettement distincts, et c'est le sujet de la page :
+
+* **Conteneurs Docker** (brique 05) — met à jour une stack Dockge (pull des
+  images + recréation) en un clic, avec la sortie en direct, et signale quelles
+  images ont une mise à jour disponible ;
+* **Système (paquets Ubuntu)** (brique 22) — état APT lu SANS sudo (donc à tout
+  moment, sans mot de passe), liste détaillée à la demande, et trois gestes
+  sudo : actualiser l'index, tout mettre à jour, sécurité seulement.
+
+Sans le second cadre, « tout est à jour » ne voulait dire que « les conteneurs
+sont à jour » — ambiguïté qui motive la brique 22. La logique APT pure vit dans
+`core/apt.py` (testée par `tests/test_apt.py`).
+
+Indépendance assumée (voir PLAN.md) : l'appli passe par SSH, sans dépendre de
+Dockge ni de NPM — elle peut donc les mettre à jour eux aussi sans se couper la
+branche.
+
+Conventions respectées (voir CLAUDE.md) :
+  * réseau jamais bloquant : inventaire via `ssh.run_async`, mise à jour via
+    `ssh.stream` (pull + up -d streamés dans une `StreamConsole`), détection
+    séquentielle en arrière-plan ;
+  * action sensible (mise à jour, prune) via `confirm_action` montrant la
+    commande exacte ; `system prune`/`volume prune` jamais utilisés ;
+  * styles GUSH ; démontrable en `--fake`.
+
+La logique pure (inventaire, digests, commandes) vit dans `core/updates.py` et
+est testée par `tests/test_updates.py`.
+"""
+from __future__ import annotations
+
+import html
+import webbrowser
+from datetime import datetime
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from common_styles import (
+    COLORS,
+    PAD_H,
+    PAD_V,
+    RADIUS_SM,
+    apply_button_style_to_widget,
+    apply_title_style_to_label,
+    get_table_style,
+)
+from core import apt, fwupd
+from core.redemarrage import DESTINATION_REDEMARRAGE
+from core.docker_api import extract_web_ports, parse_docker_ps
+from core.updates import (
+    build_compose_pull_cmd,
+    build_compose_config_cmd,
+    build_compose_up_cmd,
+    build_apt_policy_buildx_cmd,
+    build_buildx_version_cmd,
+    buildx_est_absent,
+    build_compose_update_cmd,
+    build_find_stacks_cmd,
+    build_index_digest_cmd,
+    build_inspect_digests_cmd,
+    build_install_buildx_cmd,
+    build_runtime_image_ids_cmd,
+    compare_digests,
+    compare_runtime_image,
+    image_majeur_suivant,
+    merge_stacks,
+    paquet_buildx,
+    parse_index_digest,
+    parse_local_image_state,
+    parse_compose_services,
+    stack_update_status,
+    statuts_par_image,
+    unique_images,
+)
+from ui.console_interactive import ConsoleInteractive
+from ui.helpers import (
+    FlowLayout,
+    StreamConsole,
+    ZoneDefilante,
+    confirm_action,
+    hauteur_selon_lignes,
+    preparer_sudo,
+    show_error,
+)
+
+# Commandes serveur (mêmes options de `ps` que le tableau de bord).
+_CMD_PS = "docker ps -a --no-trunc --format '{{json .}}'"
+_CMD_DANGLING = "docker image ls -f dangling=true --format '{{.ID}} {{.Size}}'"
+_CMD_PRUNE_IMAGES = "docker image prune -f"
+
+_COL_ETAT, _COL_NOM, _COL_SERVICES, _COL_IMAGES, _COL_MAJ = range(5)
+_HEADERS = ["État", "Nom", "Services", "Images", "MAJ ?"]
+_ROLE_NAME = Qt.UserRole
+
+# Badge « MAJ ? » : (texte, couleur) selon le statut agrégé de la stack.
+_MAJ_BADGE = {
+    "maj_dispo": ("MAJ dispo", COLORS["accent"]),
+    "recreation_requise": ("image prête · recréation requise", COLORS["warning"]),
+    "a_jour": ("à jour", COLORS["success"]),
+    "non_suivi": ("épinglé — à vérifier soi-même", COLORS["warning"]),
+    "inconnu": ("?", COLORS["text_light"]),
+}
+
+# Cadre « Système » (brique 22).
+_SYS_HEADERS = ["Paquet", "Version actuelle", "Version cible", "Dépôt"]
+
+# Cadre « Micrologiciels » (brique 43).
+_FW_HEADERS = ["Appareil", "Version actuelle", "Version cible", "Redémarrage"]
+
+# Niveaux → couleur de TEXTE : `success_log` et non `success`, ce dernier étant
+# un vert pastel fait pour des fonds de bouton (illisible en lettres).
+_NIVEAU_TEXTE = {
+    "ok": COLORS["success_log"],
+    "warning": COLORS["warning"],
+    "danger": COLORS["danger"],
+}
+
+
+class UpdatesPage(QWidget):
+    """Page Mises à jour : inventaire des stacks, mise à jour streamée, détection."""
+
+    def __init__(self, services):
+        super().__init__()
+        self._services = services
+        self._ssh = services.ssh
+        self._config = services.config
+
+        self._containers = []
+        self._stacks = []
+        # Verdict propre à (stack, image). Un même tag peut être exécuté avec
+        # deux image IDs différents dans deux stacks.
+        self._digest_cache: dict[tuple[str, str], str] = {}
+        self._digest_cache_majeure: dict[str, bool] = {}  # {image: une MAJ majeure existe}
+        self._busy = False                        # une MAJ ou une vérification tourne
+        self._handle = None                       # StreamHandle de la MAJ en cours
+        self._docker_operation_generation = 0
+        # Tous les callbacks APT/fwupd portent cette génération. Elle change
+        # à chaque transition SSH afin qu'un retour du profil précédent ne
+        # puisse jamais repeindre la page ni alimenter une commande sur le suivant.
+        self._session_generation = 0
+
+        # File de vérification séquentielle des images (tag courant).
+        self._check_queue: list[str] = []
+        self._check_i = 0
+        self._check_generation = 0
+        self._check_cache_temp: dict[tuple[str, str], str] = {}
+        self._registry_cache_temp: dict[str, tuple[str, str]] = {}
+        self._runtime_queue: list[tuple[object, str, list[str]]] = []
+        self._runtime_i = 0
+        self._inventory_generation = 0
+        self._inventory_enrich_queue: list[object] = []
+        # Puis, séquentiellement, la sonde « majeur suivant » (voir
+        # core.updates.image_majeur_suivant) — une seconde passe légère,
+        # seulement sur les images qui s'y prêtent.
+        self._check_queue_majeure: list[tuple[str, str]] = []  # [(image, majeur_suivant)]
+        self._check_i_majeure = 0
+        self._buildx_paquet: str | None = None    # paquet proposé si buildx manque
+
+        # Cadre « Système » (brique 22) : état APT, liste des paquets, flux.
+        self._apt_etat = apt.EtatApt()
+        self._apt_paquets: list[apt.PaquetApt] = []
+        self._apt_busy = False
+        self._apt_handle = None
+        self._apt_libelle = ""
+        self._apt_interrompu = False
+        self._apt_verifier_dpkg = False
+        self._apt_reparation_necessaire = False
+        self._apt_audit_a_relancer = False
+
+        # Cadre « Micrologiciels » (brique 43) : état firmware, flux.
+        self._fwupd_etat = fwupd.EtatFwupd()
+        self._fwupd_busy = False
+        self._fwupd_handle = None
+        self._fwupd_libelle = ""
+
+        self._build()
+        self._ssh.state_changed.connect(self._on_ssh_state)
+
+        # Quitter l'appli stoppe un flux de mise à jour éventuel.
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._stop)
+            app.aboutToQuit.connect(self._apt_stop)
+            app.aboutToQuit.connect(self._fwupd_stop)
+
+    # ------------------------------------------------------------------ UI
+    def _build(self):
+        # Trois cadres empilés, chacun avec son propre arbre et sa propre
+        # console : sur une petite fenêtre, rien n'avait de taille plancher et
+        # tout se tassait jusqu'à devenir illisible. Comme modules/securite.py :
+        # tout le contenu dans une zone défilante, et une taille minimale sur
+        # chaque widget qui compte (voir plus bas). Les cadres gardent leur
+        # hauteur naturelle et c'est la page qui défile : un QSplitter vertical
+        # les comprimait jusqu'à les faire se chevaucher (« Prêt / Stop » sur le
+        # tableau des firmwares).
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = ZoneDefilante()
+        self._scroll = scroll
+        outer.addWidget(scroll)
+        layout = scroll.nouveau_contenu(marges=(20, 8, 20, 16), espacement=10)
+
+        entete = QHBoxLayout()
+        title = QLabel("Mises à jour")
+        apply_title_style_to_label(title, "main")
+        entete.addWidget(title)
+        entete.addStretch(1)
+        # Lien vers la fiche d'usage NPM (brique 25) — seulement si la page existe.
+        if self._services.page_exists("installation"):
+            guide = QPushButton("Guide : publier un service avec NPM")
+            apply_button_style_to_widget(guide, "secondary")
+            guide.clicked.connect(
+                lambda: self._services.open_page(
+                    "installation", parcours_id="usage_npm"
+                )
+            )
+            entete.addWidget(guide)
+        layout.addLayout(entete)
+
+        # Deux cadres nettement distincts (brique 22) : les conteneurs Docker
+        # et le système Ubuntu n'ont rien à voir, et « tout est à jour » ne
+        # voulait dire jusqu'ici que « les conteneurs sont à jour ».
+        layout.addWidget(self._build_docker_box())
+        layout.addWidget(self._build_systeme_box())
+        layout.addWidget(self._build_firmware_box())
+
+        self._update_actions_enabled()
+        self._apt_set_controls_enabled(True)   # « sécurité seulement » reste éteint
+        self._fwupd_set_controls_enabled(True)  # « mettre à jour » reste éteint si 0
+
+    def _build_docker_box(self) -> QWidget:
+        """Cadre « Conteneurs Docker » — tout l'existant, comportement inchangé."""
+        box = QGroupBox("Conteneurs Docker")
+        layout = QVBoxLayout(box)
+        layout.setSpacing(10)
+
+        intro = QLabel(
+            "Le plus simple pour une mise à jour courante reste de l'effectuer "
+            "directement dans Dockge, où le compose et le déroulement sont visibles. "
+            "Cette page reste utile pour tout vérifier au même endroit et pour mettre "
+            "à jour Dockge lui-même."
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"color:{COLORS['text_light']};")
+        layout.addWidget(intro)
+
+        dockge_row = QHBoxLayout()
+        self._dockge_btn = QPushButton("Ouvrir Dockge dans le navigateur")
+        apply_button_style_to_widget(self._dockge_btn, "secondary")
+        self._dockge_btn.setToolTip(
+            "Ouvre une redirection SSH vers le port publié de Dockge, lorsqu'il est détecté."
+        )
+        self._dockge_btn.clicked.connect(self._ouvrir_dockge)
+        self._dockge_btn.setEnabled(False)
+        dockge_row.addWidget(self._dockge_btn)
+        dockge_row.addStretch(1)
+        layout.addLayout(dockge_row)
+
+        # Voir core.updates.image_tag_suivi : certaines images sont épinglées
+        # sur une version exacte qui ne sera jamais republiée — la détection
+        # ne peut PAS les voir bouger. Sans ce rappel, un badge « à jour »
+        # silencieux ferait croire à une surveillance qui n'existe pas.
+        avertissement_non_suivi = QLabel(
+            "Le badge « épinglé — à vérifier soi-même » signale une image dont "
+            "la version exacte est figée : contrairement aux autres, elle ne "
+            "peut PAS être détectée automatiquement en retard, y compris pour "
+            "un correctif de sécurité. Revoyez sa page de version de temps en "
+            "temps. Le badge « majeur suivant dispo » signale l'inverse : une "
+            "nouvelle version majeure existe pour une image suivie, mais elle "
+            "n'est PAS appliquée automatiquement — lisez ses notes de version "
+            "avant de basculer, un changement de version majeure peut casser "
+            "des réglages."
+        )
+        avertissement_non_suivi.setWordWrap(True)
+        # Encadré d'information plutôt qu'un long paragraphe orange : la
+        # couleur d'état est réservée à ce qui demande une action maintenant.
+        avertissement_non_suivi.setStyleSheet(
+            f"background:{COLORS['bg_alt']}; color:{COLORS['text_secondary']}; "
+            f"border:1px solid {COLORS['border']}; border-radius:{RADIUS_SM}px; "
+            f"padding:{PAD_V + 2}px {PAD_H - 4}px;"
+        )
+        layout.addWidget(avertissement_non_suivi)
+
+        top = FlowLayout(espacement=10)
+        self._summary = QLabel("Chargement…")
+        self._summary.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:13px;")
+        top.addWidget(self._summary)
+
+        self._lastcheck_label = QLabel("Mises à jour non vérifiées.")
+        self._lastcheck_label.setStyleSheet(f"color:{COLORS['text_light']};")
+        top.addWidget(self._lastcheck_label)
+
+        self._check_btn = QPushButton("Vérifier les mises à jour")
+        apply_button_style_to_widget(self._check_btn, "secondary")
+        self._check_btn.clicked.connect(self._check_updates)
+        top.addWidget(self._check_btn)
+
+        self._reload_btn = QPushButton("Rafraîchir")
+        apply_button_style_to_widget(self._reload_btn, "reload")
+        self._reload_btn.clicked.connect(self.refresh)
+        top.addWidget(self._reload_btn)
+        layout.addLayout(top)
+
+        # Bandeau « plugin buildx absent » — masqué tant que la sonde n'a rien
+        # trouvé à redire. Sans lui, un serveur sans buildx affichait « ? »
+        # partout sans jamais dire pourquoi ni quoi faire.
+        self._buildx_bar = QHBoxLayout()
+        self._buildx_label = QLabel()
+        self._buildx_label.setWordWrap(True)
+        self._buildx_label.setStyleSheet(f"color:{COLORS['warning']};")
+        self._buildx_bar.addWidget(self._buildx_label, 1)
+        self._buildx_btn = QPushButton("Installer le plugin buildx")
+        apply_button_style_to_widget(self._buildx_btn, "warning")
+        self._buildx_btn.clicked.connect(self._installer_buildx)
+        self._buildx_bar.addWidget(self._buildx_btn)
+        self._buildx_label.setVisible(False)
+        self._buildx_btn.setVisible(False)
+        layout.addLayout(self._buildx_bar)
+
+        # Action nettement séparée du tableau. Placée au-dessus, elle ne donne
+        # plus l'impression de recouvrir la dernière ligne lorsque le panneau
+        # Docker est comprimé par le splitter vertical.
+        actions_holder = QWidget()
+        actions = QHBoxLayout(actions_holder)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(8)
+        self._update_btn = QPushButton("Mettre à jour la stack")
+        apply_button_style_to_widget(self._update_btn, "success")
+        self._update_btn.clicked.connect(self._update_selected)
+        actions.addWidget(self._update_btn, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        hint = QLabel("Sélectionnez une stack · clic droit pour un seul service.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"color:{COLORS['text_light']};")
+        actions.addWidget(hint)
+        layout.addWidget(actions_holder)
+
+        # Tableau des stacks.
+        self._tree = QTreeWidget()
+        self._tree.setColumnCount(len(_HEADERS))
+        self._tree.setHeaderLabels(_HEADERS)
+        self._tree.setStyleSheet(get_table_style())
+        self._tree.setRootIsDecorated(False)
+        self._tree.setSelectionMode(QAbstractItemView.SingleSelection)
+        self._tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self._tree.customContextMenuRequested.connect(self._show_context_menu)
+        self._tree.itemSelectionChanged.connect(self._update_actions_enabled)
+        header = self._tree.header()
+        header.setSectionResizeMode(_COL_SERVICES, QHeaderView.Stretch)
+        header.setSectionResizeMode(_COL_IMAGES, QHeaderView.Stretch)
+        self._tree.setMinimumHeight(200)
+        layout.addWidget(self._tree, 2)
+
+        # Console de la mise à jour (pull + up -d).
+        self._console = StreamConsole()
+        self._console.stop_requested.connect(self._stop)
+        self._console.setMinimumHeight(120)   # page défilante : sinon elle s'écrase
+        layout.addWidget(self._console, 1)
+        return box
+
+    # ============================================ cadre système (brique 22)
+    def _build_systeme_box(self) -> QWidget:
+        """Cadre « Système (paquets Ubuntu) » : lecture sans sudo, 3 gestes sudo."""
+        box = QGroupBox("Système (paquets Ubuntu)")
+        self._sys_box = box
+        layout = QVBoxLayout(box)
+        layout.setSpacing(8)
+
+        intro = QLabel(
+            "Paquets du système d'exploitation du serveur — indépendants des "
+            "images Docker ci-dessus. La lecture ne demande aucun mot de passe ; "
+            "seules les trois actions en demandent un, à saisir dans la console "
+            "comme lors d'une mise à jour manuelle."
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"color:{COLORS['text_light']};")
+        layout.addWidget(intro)
+
+        self._sys_resume = QLabel("Chargement…")
+        self._sys_resume.setTextFormat(Qt.RichText)
+        self._sys_resume.setWordWrap(True)
+        layout.addWidget(self._sys_resume)
+
+        self._sys_index = QLabel("—")
+        self._sys_index.setWordWrap(True)
+        self._sys_index.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        layout.addWidget(self._sys_index)
+
+        actions = FlowLayout(espacement=8)
+        self._sys_index_btn = QPushButton("Actualiser l'index")
+        apply_button_style_to_widget(self._sys_index_btn, "secondary")
+        self._sys_index_btn.setToolTip(
+            "sudo apt-get update — relit la liste des paquets disponibles, "
+            "sans rien installer."
+        )
+        self._sys_index_btn.clicked.connect(self._apt_actualiser_index)
+        actions.addWidget(self._sys_index_btn)
+
+        self._sys_secu_btn = QPushButton("Mettre à jour (sécurité seulement)")
+        apply_button_style_to_widget(self._sys_secu_btn, "warning")
+        self._sys_secu_btn.setToolTip(
+            "N'installe que les paquets issus d'un dépôt « -security ». "
+            "Les versions affichées dans la simulation sont épinglées. "
+            "Les fichiers de configuration modifiés à la main sont conservés "
+            "(--force-confold)."
+        )
+        self._sys_secu_btn.clicked.connect(self._apt_upgrade_securite)
+        actions.addWidget(self._sys_secu_btn)
+
+        self._sys_all_btn = QPushButton("Tout mettre à jour")
+        apply_button_style_to_widget(self._sys_all_btn, "success")
+        self._sys_all_btn.setToolTip(
+            "Installe toutes les mises à jour en attente. Les fichiers de "
+            "configuration modifiés à la main sont conservés (--force-confold) : "
+            "aucune question ne peut bloquer la commande."
+        )
+        self._sys_all_btn.clicked.connect(self._apt_upgrade_tout)
+        actions.addWidget(self._sys_all_btn)
+
+        self._sys_liste_btn = QPushButton("Voir la liste")
+        apply_button_style_to_widget(self._sys_liste_btn, "secondary")
+        self._sys_liste_btn.clicked.connect(self._apt_charger_liste)
+        actions.addWidget(self._sys_liste_btn)
+
+        self._sys_reparer_btn = QPushButton("Réparer dpkg")
+        apply_button_style_to_widget(self._sys_reparer_btn, "danger")
+        self._sys_reparer_btn.setToolTip(
+            "Reprend la configuration des paquets laissés incomplets. Ce bouton "
+            "n'apparaît qu'après un diagnostic dpkg positif."
+        )
+        self._sys_reparer_btn.clicked.connect(self._apt_reparer_dpkg)
+        self._sys_reparer_btn.setVisible(False)
+        actions.addWidget(self._sys_reparer_btn)
+
+        self._sys_audit_btn = QPushButton("Revérifier dpkg")
+        apply_button_style_to_widget(self._sys_audit_btn, "secondary")
+        self._sys_audit_btn.setToolTip(
+            "Relance le diagnostic en lecture seule après un contrôle impossible."
+        )
+        self._sys_audit_btn.clicked.connect(self._apt_auditer_manuellement)
+        self._sys_audit_btn.setVisible(False)
+        actions.addWidget(self._sys_audit_btn)
+
+        # Renvoi vers le geste qui termine une mise à jour noyau : la carte
+        # « Redémarrer le serveur » du Tableau de bord (onglet Supervision).
+        # Ce bouton n'agit pas sur le serveur, il change seulement de page ;
+        # visible uniquement quand le serveur réclame un redémarrage.
+        self._sys_redemarrer_btn = QPushButton("Aller redémarrer le serveur")
+        apply_button_style_to_widget(self._sys_redemarrer_btn, "warning")
+        self._sys_redemarrer_btn.setToolTip(
+            "Ouvre le Tableau de bord, onglet Supervision, sur la carte "
+            "« Redémarrer le serveur ». Rien n'est lancé sans ta confirmation."
+        )
+        self._sys_redemarrer_btn.clicked.connect(self._aller_redemarrer)
+        self._sys_redemarrer_btn.setVisible(False)
+        actions.addWidget(self._sys_redemarrer_btn)
+        layout.addLayout(actions)
+
+        self._sys_tree = QTreeWidget()
+        self._sys_tree.setColumnCount(len(_SYS_HEADERS))
+        self._sys_tree.setHeaderLabels(_SYS_HEADERS)
+        self._sys_tree.setStyleSheet(get_table_style())
+        self._sys_tree.setRootIsDecorated(False)
+        self._sys_tree.setSelectionMode(QAbstractItemView.NoSelection)
+        self._sys_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self._sys_tree.setVisible(False)   # chargée à la demande
+        self._sys_tree.setMinimumHeight(140)
+        layout.addWidget(self._sys_tree, 1)
+
+        self._sys_console = ConsoleInteractive(interactif=self._apt_interactif())
+        self._sys_console.definir_garde_interruption(
+            self._apt_confirmer_interruption,
+            self._apt_interruption_demandee,
+        )
+        # 100 px ne laissaient en pratique que quelques lignes après l'en-tête
+        # et la zone de réponse. Une mise à jour devient impossible à relire.
+        self._sys_console.setMinimumHeight(280)
+        layout.addWidget(self._sys_console, 3)
+        return box
+
+    # ========================================== cadre micrologiciels (brique 43)
+    def _build_firmware_box(self) -> QWidget:
+        """Cadre « Micrologiciels (firmware) » : lecture sans sudo, 2 gestes sudo."""
+        box = QGroupBox("Micrologiciels (firmware)")
+        self._fw_box = box
+        layout = QVBoxLayout(box)
+        layout.setSpacing(8)
+
+        intro = QLabel(
+            "Firmwares des appareils du serveur (BIOS/UEFI, disques, contrôleurs), "
+            "gérés par fwupd/LVFS — indépendants des paquets Ubuntu et des images "
+            "Docker ci-dessus. La lecture ne demande aucun mot de passe."
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"color:{COLORS['text_light']};")
+        layout.addWidget(intro)
+
+        # Un seul fait utile à rappeler, dit calmement (règle de ton des briques
+        # 28/29 : le risque énoncé une fois, sans dramatiser). Le vrai point n'est
+        # pas « c'est dangereux » mais « c'est l'appli qui ne redémarre pas ».
+        prudence = QLabel(
+            "Les mises à jour de firmware qui l'exigent s'appliquent au prochain "
+            "redémarrage du serveur — que tu déclenches toi-même : l'application "
+            "ne redémarre jamais le serveur."
+        )
+        prudence.setWordWrap(True)
+        prudence.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        layout.addWidget(prudence)
+
+        self._fw_resume = QLabel("Chargement…")
+        self._fw_resume.setTextFormat(Qt.RichText)
+        self._fw_resume.setWordWrap(True)
+        layout.addWidget(self._fw_resume)
+
+        self._fw_meta = QLabel("—")
+        self._fw_meta.setWordWrap(True)
+        self._fw_meta.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        layout.addWidget(self._fw_meta)
+
+        actions = FlowLayout(espacement=8)
+        self._fw_refresh_btn = QPushButton("Actualiser les métadonnées")
+        apply_button_style_to_widget(self._fw_refresh_btn, "secondary")
+        self._fw_refresh_btn.setToolTip(
+            "sudo fwupdmgr refresh --force — télécharge la liste des firmwares "
+            "disponibles depuis LVFS, sans rien installer."
+        )
+        self._fw_refresh_btn.clicked.connect(self._fwupd_refresh_metadata)
+        actions.addWidget(self._fw_refresh_btn)
+
+        self._fw_update_btn = QPushButton("Mettre à jour les firmwares")
+        apply_button_style_to_widget(self._fw_update_btn, "success")
+        self._fw_update_btn.setToolTip(
+            "sudo fwupdmgr update -y --no-reboot-check — applique les mises à jour "
+            "en attente. fwupd ne redémarre jamais le serveur : à faire toi-même."
+        )
+        self._fw_update_btn.clicked.connect(self._fwupd_update)
+        actions.addWidget(self._fw_update_btn)
+        layout.addLayout(actions)
+
+        self._fw_tree = QTreeWidget()
+        self._fw_tree.setColumnCount(len(_FW_HEADERS))
+        self._fw_tree.setHeaderLabels(_FW_HEADERS)
+        self._fw_tree.setStyleSheet(get_table_style())
+        self._fw_tree.setRootIsDecorated(False)
+        self._fw_tree.setSelectionMode(QAbstractItemView.NoSelection)
+        self._fw_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self._fw_tree.setVisible(False)   # affiché dès qu'il y a des appareils
+        self._fw_tree.setMinimumHeight(140)
+        layout.addWidget(self._fw_tree, 1)
+
+        self._fw_console = StreamConsole()
+        self._fw_console.stop_requested.connect(self._fwupd_stop)
+        self._fw_console.setMinimumHeight(100)
+        layout.addWidget(self._fw_console, 1)
+        return box
+
+    # ------------------------------------------------- cycle de vie de la page
+    def set_params(self, cadre: str = "", **_ignore):
+        """Ouverture ciblée depuis une vignette de l'Accueil.
+
+        `cadre` = « systeme » (paquets Ubuntu) ou « firmware » (micrologiciels).
+        """
+        # Les trois cadres sont empilés dans la page : on la fait défiler
+        # jusqu'au cadre demandé, une fois la mise en page calculée.
+        cible = {"systeme": self._sys_box, "firmware": self._fw_box}.get(
+            (cadre or "").strip().lower()
+        )
+        if cible is not None:
+            QTimer.singleShot(
+                0, lambda: self._scroll.verticalScrollBar().setValue(cible.y())
+            )
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+
+    def _on_ssh_state(self, state: str):
+        self._session_generation += 1
+        if state == "connecté":
+            self.refresh()
+        else:
+            # Les verdicts appartiennent au serveur/profil qui les a produits.
+            self._check_generation += 1
+            self._inventory_generation += 1
+            self._docker_operation_generation += 1
+            self._digest_cache.clear()
+            self._digest_cache_majeure.clear()
+            self._containers = []
+            self._stacks = []
+            self._inventory_enrich_queue = []
+            self._buildx_paquet = None
+            self._buildx_label.setVisible(False)
+            self._buildx_btn.setVisible(False)
+            handle = self._handle
+            self._handle = None
+            if handle is not None:
+                handle.stop()
+                self._console.append_line("— connexion interrompue —")
+                self._console.set_running(False)
+            self._busy = False
+
+            apt_handle = self._apt_handle
+            self._apt_handle = None
+            if apt_handle is not None:
+                apt_handle.stop()
+                self._sys_console.detacher(apt_handle)
+                self._sys_console.append_line("— connexion interrompue —")
+            self._apt_busy = False
+            self._apt_etat = apt.EtatApt()
+            self._apt_paquets = []
+            self._apt_reparation_necessaire = False
+            self._apt_audit_a_relancer = False
+            self._sys_tree.clear()
+            self._sys_tree.setVisible(False)
+            self._sys_resume.setText("Non connecté au serveur.")
+            self._sys_index.setText("—")
+
+            fw_handle = self._fwupd_handle
+            self._fwupd_handle = None
+            if fw_handle is not None:
+                fw_handle.stop()
+                self._fw_console.append_line("— connexion interrompue —")
+                self._fw_console.set_running(False)
+            self._fwupd_busy = False
+            self._fwupd_etat = fwupd.EtatFwupd()
+            self._fw_tree.clear()
+            self._fw_tree.setVisible(False)
+            self._fw_resume.setText("Non connecté au serveur.")
+            self._fw_meta.setText("—")
+
+            self._lastcheck_label.setText("Mises à jour non vérifiées.")
+            self._rebuild_tree()
+            self._update_summary()
+            self._set_controls_enabled(False)
+            self._apt_set_controls_enabled(False)
+            self._fwupd_set_controls_enabled(False)
+            self._dockge_btn.setEnabled(False)
+
+    # -------------------------------------------------------- inventaire
+    def refresh(self):
+        """Recharge l'inventaire Docker et l'état système/firmware (3 cadres)."""
+        self._apt_refresh()
+        self._fwupd_refresh()
+        if self._busy or not self._ssh.is_connected():
+            return
+        self._inventory_generation += 1
+        generation = self._inventory_generation
+        self._ssh.run_async(
+            _CMD_PS, lambda result, g=generation: self._on_ps(result, g)
+        )
+
+    def _on_ps(self, result, generation: int):
+        if generation != self._inventory_generation:
+            return
+        if result.exit_code != 0:
+            self._summary.setText("Impossible de lister les conteneurs (voir le journal).")
+            return
+        self._containers = parse_docker_ps(result.stdout)
+        stacks_dir = str(self._config.get("stacks_dir"))
+        self._ssh.run_async(
+            build_find_stacks_cmd(stacks_dir),
+            lambda r, g=generation: self._on_find(r, g),
+        )
+
+    def _on_find(self, result, generation: int):
+        if generation != self._inventory_generation:
+            return
+        find_out = result.stdout if result.exit_code == 0 else ""
+        stacks_dir = str(self._config.get("stacks_dir"))
+        self._stacks = merge_stacks(self._containers, find_out, stacks_dir)
+        self._inventory_enrich_queue = [s for s in self._stacks if not s.containers]
+        self._enrichir_stack_suivante(generation)
+
+    def _enrichir_stack_suivante(self, generation: int):
+        """Lit le compose des stacks sans conteneur, une à la fois."""
+        if generation != self._inventory_generation:
+            return
+        if not self._inventory_enrich_queue:
+            self._finaliser_inventaire()
+            return
+        stack = self._inventory_enrich_queue.pop(0)
+        if not stack.compose_file or not stack.compose_dir:
+            self._enrichir_stack_suivante(generation)
+            return
+        cmd = build_compose_config_cmd(
+            stack.compose_file, stack.compose_dir, stack.name
+        )
+        self._ssh.run_async(
+            cmd,
+            lambda r, st=stack, g=generation: self._on_stack_config(r, st, g),
+        )
+
+    def _on_stack_config(self, result, stack, generation: int):
+        if generation != self._inventory_generation:
+            return
+        if result.exit_code == 0:
+            services, images = parse_compose_services(result.stdout)
+            stack.services = services
+            stack.images = images
+        self._enrichir_stack_suivante(generation)
+
+    def _finaliser_inventaire(self):
+        self._rebuild_tree()
+        self._update_summary()
+        self._dockge_btn.setEnabled(
+            self._dockge_container() is not None and not self._operation_active()
+        )
+
+    def _dockge_container(self):
+        """Conteneur Dockge actif avec un port publié, ou None."""
+        for container in self._containers:
+            identifiants = {container.name.lower(), container.stack.lower(), container.service.lower()}
+            if "dockge" in identifiants and container.running and extract_web_ports(container.ports):
+                return container
+        return None
+
+    def _ouvrir_dockge(self):
+        """Ouvre Dockge via la même redirection SSH que le tableau de bord."""
+        if not self._require_connected():
+            return
+        container = self._dockge_container()
+        if container is None:
+            show_error(
+                self, "Dockge inaccessible",
+                "Aucun conteneur Dockge actif avec un port publié n'a été détecté.",
+            )
+            return
+        ports = extract_web_ports(container.ports)
+        # Le port interne officiel de Dockge est 5001 ; sinon repli sur le
+        # premier port publié, comme le tableau de bord.
+        remote_port = next(
+            (hote for hote, interne in ports if interne == 5001), ports[0][0]
+        )
+        local_port = self._ssh.start_tunnel(container.name, remote_port)
+        if local_port is None:
+            show_error(
+                self, "Dockge inaccessible",
+                f"Impossible d'établir la redirection SSH vers le port {remote_port}.",
+            )
+            return
+        webbrowser.open(f"http://localhost:{local_port}")
+
+    def _rebuild_tree(self):
+        selected = self._selected_stack_name()
+        self._tree.clear()
+        for stack in self._stacks:
+            item = QTreeWidgetItem(self._tree)
+            if stack.running:
+                item.setText(_COL_ETAT, "● en cours")
+                item.setForeground(_COL_ETAT, QBrush(QColor(COLORS["success"])))
+            else:
+                item.setText(_COL_ETAT, "○ arrêtée")
+                item.setForeground(_COL_ETAT, QBrush(QColor(COLORS["text_light"])))
+            item.setText(_COL_NOM, stack.name)
+            item.setText(_COL_SERVICES, ", ".join(stack.services) or "—")
+            item.setText(_COL_IMAGES, ", ".join(stack.images) or "—")
+
+            status = stack_update_status(stack, self._digest_cache)
+            text, color = _MAJ_BADGE.get(status, _MAJ_BADGE["inconnu"])
+            # La sonde « majeur suivant » (core.updates.image_majeur_suivant)
+            # est purement informative : elle ne prend le pas sur rien, elle
+            # s'ajoute seulement quand le tag courant est déjà à jour — sinon
+            # « MAJ dispo » ou « épinglé » restent le message prioritaire.
+            if status == "a_jour" and any(
+                self._digest_cache_majeure.get(img) for img in stack.images
+            ):
+                text = f"{text} · majeur suivant dispo"
+                color = COLORS["info"]
+            # Quelles images ? Nommées dans le badge quand la stack en a
+            # plusieurs ; le détail complet va dans l'infobulle.
+            couples = statuts_par_image(stack, self._digest_cache)
+            if status in ("maj_dispo", "recreation_requise", "non_suivi"):
+                concernees = [img for img, s in couples if s == status]
+                if len(stack.images) > 1 and concernees:
+                    text = f"{text} : {', '.join(concernees)}"
+            if couples:
+                item.setToolTip(_COL_MAJ, "\n".join(
+                    f"{img} — {_MAJ_BADGE.get(s, _MAJ_BADGE['inconnu'])[0]}"
+                    for img, s in couples
+                ))
+            item.setText(_COL_MAJ, text)
+            item.setForeground(_COL_MAJ, QBrush(QColor(color)))
+            if status == "maj_dispo":
+                font = item.font(_COL_MAJ)
+                font.setBold(True)
+                item.setFont(_COL_MAJ, font)
+
+            item.setData(_COL_NOM, _ROLE_NAME, stack.name)
+        hauteur_selon_lignes(self._tree, lignes_max=12)
+        if selected:
+            self._reselect(selected)
+        self._update_actions_enabled()
+
+    def _update_summary(self):
+        total = len(self._stacks)
+        actives = sum(1 for s in self._stacks if s.running)
+        arretees = total - actives
+        self._summary.setText(
+            f"{total} stack{'s' if total > 1 else ''} · "
+            f"{actives} en cours · {arretees} arrêtée{'s' if arretees > 1 else ''}"
+        )
+
+    # ------------------------------------------------- sélection / navigation
+    def _selected_stack_name(self):
+        items = self._tree.selectedItems()
+        if not items:
+            return None
+        return items[0].data(_COL_NOM, _ROLE_NAME)
+
+    def _selected_stack(self):
+        name = self._selected_stack_name()
+        if name is None:
+            return None
+        for stack in self._stacks:
+            if stack.name == name:
+                return stack
+        return None
+
+    def _reselect(self, name: str):
+        for i in range(self._tree.topLevelItemCount()):
+            item = self._tree.topLevelItem(i)
+            if item.data(_COL_NOM, _ROLE_NAME) == name:
+                self._tree.setCurrentItem(item)
+                return
+
+    def _update_actions_enabled(self):
+        self._update_btn.setEnabled(
+            self._selected_stack() is not None and not self._operation_active()
+        )
+
+    def _show_context_menu(self, pos):
+        item = self._tree.itemAt(pos)
+        if item is None:
+            return
+        self._tree.setCurrentItem(item)
+        stack = self._selected_stack()
+        if stack is None or self._operation_active():
+            return
+        menu = QMenu(self._tree)
+        menu.addAction(
+            f"Mettre à jour la stack « {stack.name} »",
+            lambda: self._update_stack(stack),
+        )
+        if stack.services:
+            submenu = menu.addMenu("Mettre à jour un service")
+            for service in stack.services:
+                submenu.addAction(
+                    service,
+                    lambda checked=False, s=service: self._update_stack(stack, s),
+                )
+        menu.exec(self._tree.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------- mise à jour
+    def _update_selected(self):
+        stack = self._selected_stack()
+        if stack is not None:
+            self._update_stack(stack)
+
+    def _update_stack(self, stack, service: str = ""):
+        if self._operation_active() or not self._require_connected():
+            return
+        if not stack.compose_file or not stack.compose_dir:
+            show_error(
+                self,
+                "Fichier compose introuvable",
+                f"Aucun fichier compose connu pour la stack « {stack.name} ».",
+            )
+            return
+
+        pull = build_compose_pull_cmd(
+            stack.compose_file, stack.compose_dir, service, stack.name
+        )
+        up = build_compose_up_cmd(
+            stack.compose_file, stack.compose_dir, service, stack.name
+        )
+
+        preview_lines: list[str] = []
+        note = self._update_note(stack.name)
+        if note:
+            preview_lines += [f"# {line}" for line in note.splitlines()]
+            preview_lines.append("")
+        preview_lines += [pull, up]
+
+        cible = f"le service « {service} » de " if service else ""
+        if not confirm_action(
+            self,
+            "Mettre à jour",
+            f"Mettre à jour {cible}la stack « {stack.name} » "
+            "(pull des images puis recréation) ?",
+            "\n".join(preview_lines),
+            danger=True,
+        ):
+            return
+        self._run_update(stack, service)
+
+    def _update_note(self, name: str) -> str:
+        """Rappel spécifique affiché dans la confirmation, selon la stack."""
+        low = name.lower()
+        postgres = str(self._config.get("postgres_container")).lower()
+        if low == "postgres" or (postgres and postgres in low):
+            return (
+                "Base de données : les services qui utilisent Postgres seront "
+                "coupés pendant la recréation."
+            )
+        if low in ("npm", "dockge"):
+            return (
+                "Sûr depuis ici : l'appli ne dépend ni de Dockge ni de NPM "
+                "(elle passe par SSH), la mise à jour ne se coupe pas la branche."
+            )
+        return ""
+
+    def _run_update(self, stack, service: str):
+        cmd = build_compose_update_cmd(
+            stack.compose_file, stack.compose_dir, service, stack.name
+        )
+        images_ciblees = {
+            c.image for c in stack.containers
+            if c.image and (not service or c.service == service)
+        }
+        for image in images_ciblees or set(stack.images):
+            self._digest_cache.pop((stack.name, image), None)
+            self._digest_cache_majeure.pop(image, None)
+        self._lastcheck_label.setText(
+            "Verdicts invalidés : une mise à jour Docker est en cours."
+        )
+        self._busy = True
+        self._docker_operation_generation += 1
+        operation = self._docker_operation_generation
+        self._set_controls_enabled(False)
+        self._apt_set_controls_enabled(False)
+        self._fwupd_set_controls_enabled(False)
+        self._console.clear()
+        cible = f"{service}@{stack.name}" if service else stack.name
+        self._update_cible = cible          # libellé retenu pour l'historique (brique 24)
+        self._console.append_line(f"== Mise à jour de {cible} ==")
+        self._console.set_running(True)
+
+        handle = self._ssh.stream(cmd)
+        self._handle = handle
+        handle.line_received.connect(self._console.append_line)
+        handle.finished.connect(
+            lambda code, h=handle, op=operation: self._on_update_finished(code, h, op)
+        )
+
+    def _on_update_finished(self, code: int, handle, operation: int):
+        if handle is not self._handle:
+            return  # fin d'un flux déjà remplacé
+        self._handle = None
+        self._busy = False
+        libelle = "réussite" if code == 0 else "échec"
+        self._console.append_line(f"— terminé (code {code}, {libelle}) —")
+        self._console.set_running(False)
+        self._set_controls_enabled(True)
+        self._apt_set_controls_enabled(True)
+        self._fwupd_set_controls_enabled(True)
+        self.refresh()
+        cible = getattr(self, "_update_cible", "") or "stack"
+        self._evenement(
+            f"Stack {cible} mise à jour" if code == 0
+            else f"Échec de la mise à jour de {cible}",
+            "reussite" if code == 0 else "probleme",
+        )
+        if code == 0:
+            # Une MAJ réussie laisse souvent des images orphelines : on propose de nettoyer.
+            self._ssh.run_async(
+                _CMD_DANGLING,
+                lambda r, op=operation: self._on_dangling_after_update(r, op),
+            )
+        else:
+            show_error(
+                self,
+                "Mise à jour",
+                f"La mise à jour a échoué (code {code}). Voir la console et le journal.",
+            )
+
+    def _on_dangling_after_update(self, result, operation: int):
+        if operation != self._docker_operation_generation or self._operation_active():
+            return
+        if result.exit_code != 0:
+            return
+        images = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if not images:
+            return
+        preview = "# images orphelines :\n" + "\n".join(images) + f"\n\n{_CMD_PRUNE_IMAGES}"
+        if confirm_action(
+            self,
+            "Images orphelines",
+            f"La mise à jour a laissé {len(images)} image(s) orpheline(s). Les supprimer ?",
+            preview,
+            danger=True,
+        ):
+            self._ssh.run_async(_CMD_PRUNE_IMAGES, self._on_prune_finished)
+
+    def _on_prune_finished(self, result):
+        if result.exit_code != 0:
+            show_error(
+                self, "Nettoyage des images",
+                f"Le nettoyage a échoué (code {result.exit_code}). Consulte le journal.",
+            )
+            self._evenement("Échec du nettoyage des images Docker", "probleme")
+            return
+        self._evenement("Images Docker orphelines supprimées", "reussite")
+        self.refresh()
+
+    def _stop(self):
+        """Stoppe le flux de mise à jour en cours (idempotent)."""
+        handle = self._handle
+        if handle is not None:
+            handle.stop()
+
+    # ------------------------------------------- détection des MAJ (séquentiel)
+    def _check_updates(self):
+        if self._operation_active() or not self._require_connected():
+            return
+        images = unique_images(self._stacks)
+        if not images:
+            show_error(
+                self,
+                "Vérifier les mises à jour",
+                "Aucune image à vérifier pour le moment (inventaire vide ?).",
+            )
+            return
+        self._check_queue = images
+        self._check_i = 0
+        self._check_generation += 1
+        generation = self._check_generation
+        self._check_cache_temp = {}
+        self._registry_cache_temp = {}
+        self._digest_cache.clear()
+        self._digest_cache_majeure.clear()
+        self._rebuild_tree()
+        self._runtime_queue = []
+        for stack in self._stacks:
+            for image in stack.images:
+                if image not in images:
+                    continue
+                containers = [c.name for c in stack.containers if c.image == image and c.name]
+                self._runtime_queue.append((stack, image, containers))
+        self._runtime_i = 0
+        self._check_queue_majeure = [
+            (img, suivant) for img in images if (suivant := image_majeur_suivant(img))
+        ]
+        self._check_i_majeure = 0
+        self._busy = True
+        self._set_controls_enabled(False)
+        self._apt_set_controls_enabled(False)
+        self._fwupd_set_controls_enabled(False)
+        # Sonde à chaque campagne : une commande instantanée, toujours juste —
+        # y compris si le plugin vient d'être installé depuis un autre terminal.
+        self._lastcheck_label.setText("Vérification du plugin buildx…")
+        self._ssh.run_async(
+            build_buildx_version_cmd(),
+            lambda r, g=generation: self._on_buildx_probe(r, g),
+        )
+
+    # ------------------------------------------------------- sonde buildx
+    def _on_buildx_probe(self, result, generation: int):
+        """Plugin présent → campagne. Absent → on le dit, on ne devine pas."""
+        if generation != self._check_generation:
+            return
+        if result.exit_code == 0:
+            self._buildx_label.setVisible(False)
+            self._buildx_btn.setVisible(False)
+            self._check_next(generation)
+            return
+        self._busy = False
+        self._set_controls_enabled(True)
+        self._apt_set_controls_enabled(True)
+        self._fwupd_set_controls_enabled(True)
+        self._lastcheck_label.setText("Vérification impossible.")
+        sortie = "\n".join(
+            morceau for morceau in (result.stdout, result.stderr) if morceau
+        )
+        if not buildx_est_absent(sortie):
+            self._buildx_label.setText(
+                "La sonde Docker buildx a échoué, mais sa sortie ne permet pas "
+                "d'affirmer que le plugin est absent. Vérifiez le journal, les "
+                "droits Docker et la connexion au serveur."
+            )
+            self._buildx_label.setVisible(True)
+            self._buildx_btn.setVisible(False)
+            self._evenement(
+                "Vérification Docker impossible", "probleme",
+                "la sonde buildx a échoué pour une raison indéterminée",
+            )
+            return
+        self._buildx_label.setText(
+            "Le plugin « buildx » de Docker n'est pas installé sur le serveur : "
+            "impossible de comparer les images locales à celles du registre. "
+            "Les autres fonctions de la page ne sont pas concernées."
+        )
+        self._buildx_label.setVisible(True)
+        self._buildx_btn.setVisible(False)   # rétabli si un paquet est trouvé
+        self._evenement(
+            "Vérification des mises à jour impossible", "info",
+            "le plugin buildx de Docker n'est pas installé sur le serveur",
+        )
+        self._ssh.run_async(
+            build_apt_policy_buildx_cmd(),
+            lambda r, g=generation: self._on_buildx_policy(r, g),
+        )
+
+    def _on_buildx_policy(self, result, generation: int):
+        """Choisit le paquet à proposer — ou explique qu'il n'y en a pas."""
+        if generation != self._check_generation:
+            return
+        self._buildx_paquet = (
+            paquet_buildx(result.stdout) if result.exit_code == 0 else None
+        )
+        if self._buildx_paquet is None:
+            self._buildx_label.setText(
+                self._buildx_label.text() + "\n"
+                "Aucun paquet buildx n'est disponible dans les dépôts du serveur. "
+                "Actualise l'index APT (cadre Système ci-dessous) ; si ça ne suffit "
+                "pas, c'est que le dépôt officiel Docker n'est pas configuré."
+            )
+            return
+        self._buildx_btn.setText(f"Installer {self._buildx_paquet}")
+        self._buildx_btn.setVisible(True)
+        self._buildx_btn.setEnabled(not self._operation_active())
+
+    def _installer_buildx(self):
+        """Geste explicite : confirmation, mot de passe sudo, flux en direct."""
+        paquet = self._buildx_paquet
+        if paquet is None or self._operation_active() or not self._require_connected():
+            return
+        cmd = build_install_buildx_cmd(paquet)
+        if not confirm_action(
+            self,
+            "Installer le plugin buildx",
+            f"Installer le paquet « {paquet} » sur le serveur ?\n\n"
+            "Il ajoute la commande « docker buildx », que cette page utilise pour "
+            "demander au registre le dernier état d'une image. Aucun conteneur "
+            "n'est touché, rien n'est redémarré.",
+            cmd,
+        ):
+            return
+        a_lancer, entree = preparer_sudo(self, cmd, self._ssh)
+        if a_lancer is None:
+            return  # saisie annulée
+
+        self._busy = True
+        self._set_controls_enabled(False)
+        self._apt_set_controls_enabled(False)
+        self._fwupd_set_controls_enabled(False)
+        self._buildx_btn.setEnabled(False)
+        self._console.clear()
+        self._console.append_line(f"== Installation de {paquet} ==")
+        self._console.set_running(True)
+        handle = self._ssh.stream(a_lancer, input_data=entree)
+        self._handle = handle
+        handle.line_received.connect(self._console.append_line)
+        handle.finished.connect(
+            lambda code, h=handle: self._on_buildx_install_finished(code, h)
+        )
+
+    def _on_buildx_install_finished(self, code: int, handle):
+        if handle is not self._handle:
+            return  # fin d'un flux déjà remplacé
+        self._handle = None
+        self._busy = False
+        libelle = "réussite" if code == 0 else "échec"
+        self._console.append_line(f"— terminé (code {code}, {libelle}) —")
+        self._console.set_running(False)
+        self._set_controls_enabled(True)
+        self._apt_set_controls_enabled(True)
+        self._fwupd_set_controls_enabled(True)
+        self._buildx_btn.setEnabled(True)
+        self._evenement(
+            "Plugin buildx installé" if code == 0 else "Échec de l'installation du plugin buildx",
+            "reussite" if code == 0 else "probleme",
+        )
+        if code != 0:
+            show_error(
+                self, "Installer le plugin buildx",
+                f"L'installation a échoué (code {code}). Voir la console et le journal.",
+            )
+            return
+        self._buildx_label.setVisible(False)
+        self._buildx_btn.setVisible(False)
+        self._check_updates()   # la sonde repassera, et cette fois elle trouvera
+
+    def _check_next(self, generation: int):
+        if generation != self._check_generation:
+            return
+        if self._check_i >= len(self._check_queue):
+            self._finish_check(generation)
+            return
+        image = self._check_queue[self._check_i]
+        self._lastcheck_label.setText(
+            f"Vérification… {self._check_i + 1}/{len(self._check_queue)} : {image}"
+        )
+        self._ssh.run_async(
+            build_inspect_digests_cmd(image),
+            lambda r, img=image, g=generation: self._on_inspect(r, img, g),
+        )
+
+    def _on_inspect(self, result, image: str, generation: int):
+        if generation != self._check_generation:
+            return
+        local_id, repo_digests = (
+            parse_local_image_state(result.stdout) if result.exit_code == 0 else ("", "")
+        )
+        self._ssh.run_async(
+            build_index_digest_cmd(image),
+            lambda r, img=image, lid=local_id, rd=repo_digests, g=generation:
+                self._on_manifest(r, img, lid, rd, g),
+        )
+
+    def _on_manifest(
+        self, result, image: str, local_id: str, repo_digests: str, generation: int
+    ):
+        if generation != self._check_generation:
+            return
+        if result.exit_code == 0:
+            remote = parse_index_digest(result.stdout) or ""
+            status = compare_digests(repo_digests, remote)
+        else:
+            # registre privé, réseau, buildx absent, format… → jamais bloquant,
+            # et surtout jamais « maj_dispo » : « ? » est la réponse honnête.
+            status = "inconnu"
+        self._registry_cache_temp[image] = (status, local_id)
+        self._check_i += 1
+        self._check_next(generation)
+
+    def _finish_check(self, generation: int):
+        """Fin registre → contrôle des image IDs réellement exécutés."""
+        self._runtime_i = 0
+        self._runtime_next(generation)
+
+    def _runtime_next(self, generation: int):
+        if generation != self._check_generation:
+            return
+        if self._runtime_i >= len(self._runtime_queue):
+            self._check_i_majeure = 0
+            self._check_majeure_next(generation)
+            return
+        stack, image, containers = self._runtime_queue[self._runtime_i]
+        registre, local_id = self._registry_cache_temp.get(image, ("inconnu", ""))
+        # Une stack totalement arrêtée n'a aucun conteneur à comparer : le
+        # verdict registre/local reste néanmoins valable pour l'image déclarée.
+        if not containers or registre != "a_jour":
+            self._check_cache_temp[(stack.name, image)] = registre
+            self._runtime_i += 1
+            self._runtime_next(generation)
+            return
+        self._lastcheck_label.setText(
+            f"Vérification des conteneurs… {self._runtime_i + 1}/"
+            f"{len(self._runtime_queue)} : {stack.name}"
+        )
+        self._ssh.run_async(
+            build_runtime_image_ids_cmd(containers),
+            lambda r, st=stack.name, img=image, lid=local_id, g=generation:
+                self._on_runtime_images(r, st, img, lid, g),
+        )
+
+    def _on_runtime_images(
+        self, result, stack_name: str, image: str, local_id: str, generation: int
+    ):
+        if generation != self._check_generation:
+            return
+        ids = result.stdout.splitlines() if result.exit_code == 0 else []
+        self._check_cache_temp[(stack_name, image)] = compare_runtime_image(
+            "a_jour", local_id, ids
+        )
+        self._runtime_i += 1
+        self._runtime_next(generation)
+
+    def _check_majeure_next(self, generation: int):
+        if generation != self._check_generation:
+            return
+        if self._check_i_majeure >= len(self._check_queue_majeure):
+            self._finish_all(generation)
+            return
+        image, suivant = self._check_queue_majeure[self._check_i_majeure]
+        self._lastcheck_label.setText(
+            f"Vérification d'une MAJ majeure… {self._check_i_majeure + 1}/"
+            f"{len(self._check_queue_majeure)} : {image}"
+        )
+        self._ssh.run_async(
+            build_index_digest_cmd(suivant),
+            lambda r, img=image, g=generation: self._on_majeure_probe(r, img, g),
+        )
+
+    def _on_majeure_probe(self, result, image: str, generation: int):
+        if generation != self._check_generation:
+            return
+        # Un échec (réseau, tag inexistant…) veut dire « pas de MAJ majeure
+        # détectée », jamais « erreur » : sonde muette par nature, non bloquante.
+        self._digest_cache_majeure[image] = bool(
+            result.exit_code == 0 and parse_index_digest(result.stdout)
+        )
+        self._check_i_majeure += 1
+        self._check_majeure_next(generation)
+
+    def _finish_all(self, generation: int):
+        if generation != self._check_generation:
+            return
+        self._digest_cache = dict(self._check_cache_temp)
+        self._busy = False
+        self._set_controls_enabled(True)
+        self._apt_set_controls_enabled(True)
+        self._fwupd_set_controls_enabled(True)
+        stamp = datetime.now().strftime("%d/%m/%Y %H:%M")
+        self._lastcheck_label.setText(f"Dernière vérification : {stamp}")
+        self._rebuild_tree()
+        images_dispo = {
+            image for (_stack, image), statut in self._digest_cache.items()
+            if statut == "maj_dispo"
+        }
+        if images_dispo:
+            self._evenement(
+                f"{len(images_dispo)} image(s) ont une mise à jour disponible", "info",
+                f"sur {len(self._registry_cache_temp)} image(s) vérifiée(s)",
+            )
+        majeures = sum(1 for trouve in self._digest_cache_majeure.values() if trouve)
+        if majeures:
+            self._evenement(
+                f"{majeures} image(s) ont une version majeure plus récente "
+                "(non appliquée automatiquement — lisez les notes de version)",
+                "info",
+            )
+
+    # ==================================== mises à jour système (brique 22)
+    def _apt_actif(self) -> bool:
+        return bool(self._config.get("apt_check_enabled"))
+
+    def _apt_interactif(self) -> bool:
+        """Le transport réel sait recevoir les réponses ; le fake reste déterministe."""
+        return bool(getattr(self._ssh, "supporte_interactif", False))
+
+    def _apt_refresh(self):
+        """Relit l'état APT (lecture seule, aucun sudo, aucune invite)."""
+        if not self._apt_actif():
+            self._sys_box.setVisible(False)
+            return
+        self._sys_box.setVisible(True)
+        if self._ssh.is_connected():
+            generation = self._session_generation
+            self._ssh.run_async(
+                apt.build_etat_cmd(),
+                lambda r, g=generation: self._on_apt_etat(r, g),
+            )
+
+    def _on_apt_etat(self, result, generation: int | None = None):
+        if generation is not None and generation != self._session_generation:
+            return
+        if result.exit_code != 0:
+            self._apt_etat = apt.EtatApt()
+            self._sys_resume.setText(
+                f"<b style='color:{COLORS['warning']};'>Lecture de l'état APT "
+                "impossible</b>"
+            )
+            self._sys_index.setStyleSheet(f"color:{COLORS['warning']};")
+            self._sys_index.setText(
+                "Index APT indisponible : la commande distante a échoué. "
+                "Consulte le journal puis réessaie."
+            )
+            self._apt_set_controls_enabled(not self._apt_busy)
+            return
+        etat = apt.parse_etat(result.stdout)
+        self._apt_etat = etat
+        niveau = apt.niveau_chip(etat)
+        couleur = _NIVEAU_TEXTE.get(niveau, COLORS["text_secondary"])
+        # Même vignette d'accueil que celle posée par Santé (même texte) : sans
+        # ça, elle afficherait encore « 12 paquets » juste après la mise à jour.
+        chip = getattr(self._services, "set_status_chip", None)
+        if chip is not None:
+            chip("apt", f"Système : {apt.resume_court(etat)}", niveau)
+
+        if etat.outil_absent:
+            texte = ("Information indisponible : le paquet "
+                     "« update-notifier-common » n'est pas installé sur ce serveur.")
+            couleur = COLORS["text_secondary"]
+        else:
+            texte = apt.resume_court(etat).capitalize()
+        morceaux = [f"<b style='color:{couleur};'>{html.escape(texte)}</b>"]
+        if etat.reboot:
+            paquets = ", ".join(etat.reboot_paquets) or "paquet non précisé"
+            morceaux.append(
+                f"<span style='color:{COLORS['danger']};'>redémarrage requis</span> "
+                f"<span style='color:{COLORS['text_light']};'>"
+                f"({html.escape(paquets)})</span>"
+            )
+        self._sys_resume.setText("&nbsp;&nbsp;·&nbsp;&nbsp;".join(morceaux))
+        # Le bouton de renvoi suit l'état lu : présent tant que le serveur
+        # attend son redémarrage, et seulement si la carte existe.
+        self._sys_redemarrer_btn.setVisible(
+            bool(etat.reboot) and self._services.page_exists(DESTINATION_REDEMARRAGE)
+        )
+
+        seuil = float(self._config.get("apt_index_warn_hours"))
+        ligne = f"Index APT du {apt.index_lisible(etat)}"
+        if apt.index_perime(etat, seuil):
+            ligne += ("  —  cet index date : les compteurs ci-dessus peuvent être "
+                      "faux. Commence par « Actualiser l'index ».")
+            self._sys_index.setStyleSheet(f"color:{COLORS['warning']};")
+        else:
+            self._sys_index.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        self._sys_index.setText(ligne)
+        self._apt_set_controls_enabled(not self._apt_busy)
+
+    def _apt_set_controls_enabled(self, enabled: bool):
+        enabled = bool(
+            enabled and self._ssh.is_connected()
+            and not self._busy and not self._fwupd_busy
+        )
+        self._sys_index_btn.setEnabled(enabled)
+        self._sys_liste_btn.setEnabled(enabled)
+        dpkg_incertain = (
+            self._apt_reparation_necessaire or self._apt_audit_a_relancer
+        )
+        self._sys_all_btn.setEnabled(enabled and not dpkg_incertain)
+        # « sécurité seulement » n'a de sens que s'il y a des paquets de sécurité.
+        self._sys_secu_btn.setEnabled(
+            enabled and not dpkg_incertain and self._apt_etat.securite > 0
+        )
+        self._sys_reparer_btn.setEnabled(
+            enabled and self._apt_reparation_necessaire
+        )
+        self._sys_audit_btn.setEnabled(enabled and self._apt_audit_a_relancer)
+
+    # ------------------------------------------------------- liste détaillée
+    def _apt_charger_liste(self):
+        if self._operation_active() or not self._require_connected():
+            return
+        generation = self._session_generation
+        self._ssh.run_async(
+            apt.build_liste_cmd(),
+            lambda r, g=generation: self._on_apt_liste(r, g),
+        )
+
+    def _on_apt_liste(self, result, generation: int | None = None):
+        if generation is not None and generation != self._session_generation:
+            return
+        if result.exit_code != 0:
+            self._apt_paquets = []
+            self._sys_tree.clear()
+            self._sys_tree.setVisible(False)
+            self._apt_set_controls_enabled(not self._apt_busy)
+            show_error(
+                self, "Liste des mises à jour",
+                f"La simulation APT a échoué (code {result.exit_code}). "
+                "Aucune conclusion n'est tirée sur les paquets en attente. "
+                "Consulte le journal.",
+            )
+            return
+        self._apt_paquets = apt.parse_liste(result.stdout)
+        self._sys_tree.clear()
+        for paquet in self._apt_paquets:
+            item = QTreeWidgetItem(self._sys_tree)
+            item.setText(0, paquet.nom)
+            item.setText(1, paquet.version_actuelle or "—")
+            item.setText(2, paquet.version_cible)
+            item.setText(3, paquet.depot)
+            if paquet.securite:
+                brosse = QBrush(QColor(COLORS["danger"]))
+                for col in range(len(_SYS_HEADERS)):
+                    item.setForeground(col, brosse)
+                item.setToolTip(3, "Mise à jour de sécurité")
+        hauteur_selon_lignes(self._sys_tree)
+        self._sys_tree.setVisible(True)
+        if not self._apt_paquets:
+            self._sys_console.append_line(
+                "Aucun paquet en attente d'après la simulation."
+            )
+
+    def _apt_paquets_securite(self) -> list[apt.PaquetApt]:
+        return [p for p in self._apt_paquets if p.securite]
+
+    # ------------------------------------------------------- les trois gestes
+    def _apt_actualiser_index(self):
+        self._apt_lancer(
+            apt.build_update_cmd(),
+            "Actualiser l'index APT",
+            "Relire la liste des paquets disponibles ? Rien n'est installé ni "
+            "supprimé : seule la liste locale est rafraîchie.",
+            "Index APT actualisé",
+        )
+
+    def _apt_upgrade_tout(self):
+        self._apt_lancer(
+            apt.build_upgrade_cmd(interactif=self._apt_interactif()),
+            "Tout mettre à jour",
+            "Installer toutes les mises à jour système en attente ?\n\n"
+            "Les fichiers de configuration que tu as modifiés à la main sont "
+            "CONSERVÉS (--force-confold). Si APT devait supprimer un paquet, "
+            "la commande s'arrêterait sans rien supprimer (--no-remove). "
+            "Un redémarrage peut être requis "
+            "ensuite : l'application te le dira, sans jamais le faire elle-même.",
+            "Mises à jour système appliquées",
+            danger=True,
+            verifier_dpkg=True,
+        )
+
+    def _apt_upgrade_securite(self):
+        paquets = self._apt_paquets_securite()
+        if not paquets:
+            show_error(
+                self, "Mises à jour de sécurité",
+                "La liste des paquets n'est pas chargée, ou aucun paquet ne vient "
+                "d'un dépôt « -security ». Clique d'abord sur « Voir la liste ».",
+            )
+            return
+        try:
+            cmd = apt.build_upgrade_securite_cmd(
+                paquets, interactif=self._apt_interactif()
+            )
+        except ValueError as exc:
+            # Les noms viennent du serveur : on refuse plutôt que de composer.
+            show_error(self, "Liste de paquets refusée", str(exc))
+            return
+        self._apt_lancer(
+            cmd,
+            "Mettre à jour (sécurité seulement)",
+            f"Installer uniquement les {len(paquets)} paquet(s) de sécurité "
+            "aux versions affichées ?\n\n"
+            "APT peut ajouter ou mettre à jour leurs dépendances indispensables, "
+            "mais ne lance pas une mise à jour globale et ne supprimera aucun paquet.",
+            "Mises à jour de sécurité appliquées",
+            danger=True,
+            verifier_dpkg=True,
+        )
+
+    def _apt_reparer_dpkg(self):
+        self._apt_lancer(
+            apt.build_reparation_dpkg_cmd(interactif=self._apt_interactif()),
+            "Réparer l'état de dpkg",
+            "Reprendre la configuration des paquets laissés incomplets ?\n\n"
+            "Cette action ne met pas tout le système à jour. Elle termine les "
+            "configurations interrompues avec les mêmes garde-fous sur les "
+            "fichiers de configuration locaux.",
+            "État de dpkg réparé",
+            danger=True,
+            verifier_dpkg=True,
+        )
+
+    def _apt_lancer(self, cmd: str, titre: str, description: str,
+                    libelle_evenement: str, danger: bool = False,
+                    verifier_dpkg: bool = False):
+        """Confirmation puis flux interactif, avec audit final si nécessaire."""
+        if self._operation_active() or not self._require_connected():
+            return
+        if not confirm_action(self, titre, description, cmd, danger=danger):
+            return
+        interactif = self._apt_interactif()
+        if interactif:
+            # Comme dans une vraie session SSH : `sudo` pose lui-même sa question
+            # dans le pty et l'utilisateur répond dans ConsoleInteractive. Le
+            # serveur coupe l'écho ; le widget masque aussi la frappe localement.
+            a_lancer, entree = cmd, None
+        else:
+            # Repli du service factice/dégradé : pas de pty, donc préparation
+            # historique du sudo par stdin et frontend Debconf non interactif.
+            a_lancer, entree = preparer_sudo(self, cmd, self._ssh)
+            if a_lancer is None:
+                return  # saisie annulée
+
+        self._apt_busy = True
+        self._apt_libelle = libelle_evenement
+        self._apt_interrompu = False
+        self._apt_verifier_dpkg = verifier_dpkg
+        self._apt_reparation_necessaire = False
+        self._apt_audit_a_relancer = False
+        self._sys_reparer_btn.setVisible(False)
+        self._sys_audit_btn.setVisible(False)
+        self._apt_set_controls_enabled(False)
+        self._set_controls_enabled(False)
+        self._fwupd_set_controls_enabled(False)
+        # Une liste éventuellement ouverte n'est plus la priorité pendant le
+        # flux et sera obsolète à sa fin. La masquer libère sa hauteur pour les
+        # messages APT et les questions interactives.
+        self._sys_tree.setVisible(False)
+        self._sys_console.clear()
+        self._sys_console.append_line(f"== {titre} ==")
+        if interactif:
+            self._sys_console.append_line(
+                "La console reste disponible : si sudo ou un paquet pose une "
+                "question, saisis ta réponse dans le champ ci-dessous."
+            )
+
+        handle = self._ssh.stream(
+            a_lancer, input_data=entree, interactif=interactif
+        )
+        self._apt_handle = handle
+        generation = self._session_generation
+        handle.finished.connect(
+            lambda code, h=handle, g=generation: self._on_apt_finished(code, h, g)
+        )
+        self._sys_console.attacher(handle)
+
+    def _on_apt_finished(self, code: int, handle, generation: int | None = None):
+        if (generation is not None and generation != self._session_generation
+                or handle is not self._apt_handle):
+            return  # fin d'un flux déjà remplacé
+        self._apt_handle = None
+        interrompu = self._apt_interrompu
+        libelle = "interrompu" if interrompu else ("réussite" if code == 0 else "échec")
+        self._sys_console.append_line(f"— terminé (code {code}, {libelle}) —")
+        self._sys_console.detacher(handle)
+        self._sys_tree.setVisible(False)      # la liste chargée n'est plus à jour
+        self._apt_paquets = []
+        if interrompu:
+            titre_evenement = f"Interrompu : {self._apt_libelle.lower()}"
+            niveau_evenement = "probleme"
+        elif code == 0:
+            titre_evenement = self._apt_libelle
+            niveau_evenement = "reussite"
+        else:
+            titre_evenement = f"Échec : {self._apt_libelle.lower()}"
+            niveau_evenement = "probleme"
+        self._evenement(titre_evenement, niveau_evenement)
+        if code != 0 and not interrompu:
+            show_error(
+                self, "Mises à jour système",
+                f"La commande a échoué (code {code}). Voir la console et le journal.",
+            )
+        # Relecture de l'état : les compteurs retombent, et le chip
+        # « redémarrage requis » peut apparaître.
+        callback_generation = self._session_generation
+        self._ssh.run_async(
+            apt.build_etat_cmd(),
+            lambda r, g=callback_generation: self._on_apt_etat_apres(r, g),
+        )
+        if self._apt_verifier_dpkg:
+            self._sys_console.append_line(
+                "Vérification de l'intégrité de dpkg après l'opération…"
+            )
+            self._ssh.run_async(
+                apt.build_audit_dpkg_cmd(),
+                lambda r, g=callback_generation: self._on_apt_audit(r, g),
+            )
+        else:
+            self._apt_busy = False
+            self._apt_set_controls_enabled(True)
+            self._set_controls_enabled(True)
+            self._fwupd_set_controls_enabled(True)
+
+    def _on_apt_audit(self, result, generation: int | None = None):
+        if generation is not None and generation != self._session_generation:
+            return
+        self._apt_busy = False
+        sortie = "\n".join(
+            morceau.strip() for morceau in (result.stdout, result.stderr)
+            if morceau and morceau.strip()
+        )
+        if result.exit_code != 0:
+            self._apt_audit_a_relancer = True
+            self._sys_audit_btn.setVisible(True)
+            self._sys_console.append_html(
+                f"<span style='color:{COLORS['danger']}'>Le contrôle dpkg a "
+                f"échoué (code {result.exit_code}). Consulte le journal avant "
+                "toute nouvelle mise à jour.</span>"
+            )
+            show_error(
+                self, "Contrôle de dpkg impossible",
+                f"dpkg --audit a échoué (code {result.exit_code}). "
+                "Aucune réparation automatique n'a été tentée.",
+            )
+        elif sortie:
+            self._apt_audit_a_relancer = False
+            self._sys_audit_btn.setVisible(False)
+            self._apt_reparation_necessaire = True
+            self._sys_reparer_btn.setVisible(True)
+            self._sys_console.append_html(
+                f"<span style='color:{COLORS['danger']}'>dpkg signale des "
+                "paquets incomplets. Utilise « Réparer dpkg » après avoir lu "
+                "le diagnostic ci-dessous.</span>"
+            )
+            self._sys_console.append_line(sortie)
+            self._evenement(
+                "État dpkg incomplet après une mise à jour", "probleme"
+            )
+        else:
+            self._apt_audit_a_relancer = False
+            self._sys_audit_btn.setVisible(False)
+            self._apt_reparation_necessaire = False
+            self._sys_reparer_btn.setVisible(False)
+            self._sys_console.append_html(
+                f"<span style='color:{COLORS['success_log']}'>"
+                "Contrôle dpkg réussi : aucun paquet incomplet.</span>"
+            )
+        self._apt_set_controls_enabled(True)
+        self._set_controls_enabled(True)
+        self._fwupd_set_controls_enabled(True)
+
+    def _aller_redemarrer(self):
+        """Ouvre la carte « Redémarrer le serveur » (aucune commande envoyée)."""
+        self._services.open_page(DESTINATION_REDEMARRAGE)
+
+    def _apt_auditer_manuellement(self):
+        if self._operation_active() or not self._require_connected():
+            return
+        self._apt_busy = True
+        self._apt_set_controls_enabled(False)
+        self._set_controls_enabled(False)
+        self._fwupd_set_controls_enabled(False)
+        self._sys_console.append_line("Nouvelle vérification de l'état de dpkg…")
+        generation = self._session_generation
+        self._ssh.run_async(
+            apt.build_audit_dpkg_cmd(),
+            lambda r, g=generation: self._on_apt_audit(r, g),
+        )
+
+    def _on_apt_etat_apres(self, result, generation: int | None = None):
+        if generation is not None and generation != self._session_generation:
+            return
+        self._on_apt_etat(result, generation)
+        if self._apt_etat.reboot:
+            paquets = ", ".join(self._apt_etat.reboot_paquets)
+            self._sys_console.append_html(
+                f"<span style='color:{COLORS['danger']};'>Un redémarrage du "
+                f"serveur est requis pour terminer ({html.escape(paquets)}). "
+                "Tu peux le déclencher depuis le Tableau de bord → onglet "
+                "Supervision → « Redémarrer le serveur » (bouton « Aller "
+                "redémarrer le serveur » ci-dessus) : l'application suivra la "
+                "reconnexion. À faire en connaissance de cause.</span>"
+            )
+            self._evenement("Redémarrage du serveur requis", "info",
+                            "après une mise à jour système")
+
+    def _apt_confirmer_interruption(self, mode: str) -> bool:
+        if mode == "ctrl_c":
+            return confirm_action(
+                self,
+                "Interrompre la mise à jour",
+                "Demander proprement à APT de s'arrêter ? Une interruption "
+                "pendant la configuration d'un paquet peut laisser dpkg dans "
+                "un état incomplet. Un diagnostic sera lancé juste après.",
+                "Ctrl-C",
+                danger=True,
+            )
+        return confirm_action(
+            self,
+            "Forcer l'arrêt de la mise à jour",
+            "Fermer brutalement le canal SSH ? Essaie d'abord Ctrl-C. Cette "
+            "fermeture ne garantit pas que le processus distant soit déjà "
+            "arrêté et peut laisser dpkg dans un état incomplet.",
+            "Fermeture forcée du canal SSH",
+            danger=True,
+        )
+
+    def _apt_interruption_demandee(self, mode: str) -> None:
+        self._apt_interrompu = True
+        texte = (
+            "Interruption propre demandée ; attente de l'arrêt d'APT…"
+            if mode == "ctrl_c"
+            else "Arrêt forcé demandé ; l'état de dpkg sera contrôlé ensuite…"
+        )
+        self._sys_console.append_line(texte)
+
+    def _apt_stop(self):
+        """Ferme le flux lors de la sortie globale, sans ouvrir de dialogue tardif."""
+        handle = self._apt_handle
+        if handle is not None:
+            handle.stop()
+
+    # ==================================== micrologiciels firmware (brique 43)
+    def _fwupd_actif(self) -> bool:
+        return bool(self._config.get("fwupd_check_enabled"))
+
+    def _fwupd_refresh(self):
+        """Relit l'état firmware (lecture seule, aucun sudo, aucune invite)."""
+        if not self._fwupd_actif():
+            self._fw_box.setVisible(False)
+            return
+        self._fw_box.setVisible(True)
+        if self._ssh.is_connected():
+            generation = self._session_generation
+            self._ssh.run_async(
+                fwupd.build_etat_cmd(),
+                lambda r, g=generation: self._on_fwupd_etat(r, g),
+            )
+
+    def _on_fwupd_etat(self, result, generation: int | None = None):
+        if generation is not None and generation != self._session_generation:
+            return
+        etat = fwupd.parse_etat(result.stdout)
+        self._fwupd_etat = etat
+        if result.exit_code != 0 or not etat.lecture_valide:
+            self._fw_resume.setText(
+                f"<b style='color:{COLORS['warning']};'>Lecture de l'état "
+                "firmware impossible</b>"
+            )
+            self._fw_meta.setStyleSheet(f"color:{COLORS['warning']};")
+            self._fw_meta.setText(
+                "Aucun verdict n'est affiché : la commande fwupd a échoué "
+                "ou sa réponse est illisible. Consulte le journal puis réessaie."
+            )
+            self._fwupd_remplir_liste(etat)
+            self._fwupd_set_controls_enabled(not self._fwupd_busy)
+            return
+        niveau = fwupd.niveau_chip(etat)
+        couleur = _NIVEAU_TEXTE.get(niveau, COLORS["text_secondary"])
+        # Vignette d'accueil « Firmware », jumelle de celle posée par Santé, et
+        # comme elle absente si fwupd n'est pas installé.
+        chip = getattr(self._services, "set_status_chip", None)
+        if chip is not None and not etat.outil_absent:
+            chip("firmware", f"Firmware : {fwupd.resume_court(etat)}", niveau)
+
+        if etat.outil_absent:
+            texte = "fwupd n'est pas installé sur ce serveur."
+            couleur = COLORS["text_secondary"]
+        else:
+            texte = fwupd.resume_court(etat).capitalize()
+        morceaux = [f"<b style='color:{couleur};'>{html.escape(texte)}</b>"]
+        if etat.redemarrage_requis:
+            morceaux.append(
+                f"<span style='color:{COLORS['warning']};'>"
+                "redémarrage requis pour appliquer</span>"
+            )
+        self._fw_resume.setText("&nbsp;&nbsp;·&nbsp;&nbsp;".join(morceaux))
+
+        if etat.outil_absent:
+            self._fw_meta.setText("")
+        else:
+            seuil = float(self._config.get("fwupd_metadata_warn_days"))
+            ligne = f"Métadonnées LVFS du {fwupd.metadata_lisible(etat)}"
+            if fwupd.metadata_perime(etat, seuil):
+                ligne += ("  —  elles datent : la liste peut être incomplète. "
+                          "Commence par « Actualiser les métadonnées ».")
+                self._fw_meta.setStyleSheet(f"color:{COLORS['warning']};")
+            else:
+                self._fw_meta.setStyleSheet(f"color:{COLORS['text_secondary']};")
+            self._fw_meta.setText(ligne)
+
+        self._fwupd_remplir_liste(etat)
+        self._fwupd_set_controls_enabled(not self._fwupd_busy)
+
+    def _fwupd_remplir_liste(self, etat: fwupd.EtatFwupd):
+        self._fw_tree.clear()
+        for appareil in etat.appareils:
+            item = QTreeWidgetItem(self._fw_tree)
+            item.setText(0, appareil.nom)
+            item.setText(1, appareil.version_actuelle or "—")
+            item.setText(2, appareil.version_cible or "—")
+            if appareil.redemarrage:
+                item.setText(3, "oui")
+                item.setForeground(3, QBrush(QColor(COLORS["warning"])))
+                item.setToolTip(3, "S'applique au prochain redémarrage du serveur.")
+            else:
+                item.setText(3, "non")
+        hauteur_selon_lignes(self._fw_tree)
+        self._fw_tree.setVisible(bool(etat.appareils))
+
+    def _fwupd_set_controls_enabled(self, enabled: bool):
+        enabled = bool(
+            enabled and self._ssh.is_connected()
+            and not self._busy and not self._apt_busy
+        )
+        self._fw_refresh_btn.setEnabled(enabled)
+        # « Mettre à jour » n'a de sens que s'il y a au moins un appareil.
+        self._fw_update_btn.setEnabled(enabled and self._fwupd_etat.total > 0)
+
+    def _fwupd_refresh_metadata(self):
+        self._fwupd_lancer(
+            fwupd.build_refresh_cmd(),
+            "Actualiser les métadonnées",
+            "Télécharger depuis LVFS la liste à jour des firmwares disponibles ? "
+            "Rien n'est installé : seule la liste locale est rafraîchie.",
+            "Métadonnées firmware actualisées",
+        )
+
+    def _fwupd_update(self):
+        n = self._fwupd_etat.total
+        self._fwupd_lancer(
+            fwupd.build_update_cmd(),
+            "Mettre à jour les firmwares",
+            f"Installer les mises à jour de firmware des {n} appareil(s) en "
+            "attente ?\n\n"
+            "Celles qui l'exigent s'appliqueront au prochain redémarrage du "
+            "serveur : fwupd ne le redémarre pas (--no-reboot-check), à toi de "
+            "le faire quand ça t'arrange.",
+            "Firmwares mis à jour",
+        )
+
+    def _fwupd_lancer(self, cmd: str, titre: str, description: str,
+                      libelle_evenement: str, danger: bool = False):
+        """Confirmation → mot de passe sudo → flux en direct. Commun aux 2 gestes."""
+        if self._operation_active() or not self._require_connected():
+            return
+        if not confirm_action(self, titre, description, cmd, danger=danger):
+            return
+        a_lancer, entree = preparer_sudo(self, cmd, self._ssh)
+        if a_lancer is None:
+            return  # saisie annulée
+
+        self._fwupd_busy = True
+        self._fwupd_libelle = libelle_evenement
+        self._fwupd_set_controls_enabled(False)
+        self._set_controls_enabled(False)
+        self._apt_set_controls_enabled(False)
+        self._fw_console.clear()
+        self._fw_console.append_line(f"== {titre} ==")
+        self._fw_console.set_running(True)
+
+        handle = self._ssh.stream(a_lancer, input_data=entree)
+        self._fwupd_handle = handle
+        handle.line_received.connect(self._fw_console.append_line)
+        generation = self._session_generation
+        handle.finished.connect(
+            lambda code, h=handle, g=generation: self._on_fwupd_finished(code, h, g)
+        )
+
+    def _on_fwupd_finished(self, code: int, handle, generation: int | None = None):
+        if (generation is not None and generation != self._session_generation
+                or handle is not self._fwupd_handle):
+            return  # fin d'un flux déjà remplacé
+        self._fwupd_handle = None
+        self._fwupd_busy = False
+        libelle = "réussite" if code == 0 else "échec"
+        self._fw_console.append_line(f"— terminé (code {code}, {libelle}) —")
+        self._fw_console.set_running(False)
+        self._fwupd_set_controls_enabled(True)
+        self._set_controls_enabled(True)
+        self._apt_set_controls_enabled(True)
+        etait_maj = self._fwupd_libelle == "Firmwares mis à jour"
+        redemarrage = etait_maj and code == 0 and self._fwupd_etat.redemarrage_requis
+        self._evenement(
+            self._fwupd_libelle if code == 0 else f"Échec : {self._fwupd_libelle.lower()}",
+            "reussite" if code == 0 else "probleme",
+            source="firmware",
+        )
+        if code != 0:
+            show_error(
+                self, "Micrologiciels",
+                f"La commande a échoué (code {code}). Voir la console et le journal.",
+            )
+        if redemarrage:
+            self._fw_console.append_html(
+                f"<span style='color:{COLORS['text_secondary']};'>Une ou plusieurs "
+                "mises à jour s'appliqueront au prochain redémarrage du serveur, "
+                "à déclencher toi-même : l'application ne le redémarre pas.</span>"
+            )
+            self._evenement("Redémarrage requis pour appliquer un firmware", "info",
+                            source="firmware")
+        # Relecture de l'état (les compteurs retombent après une mise à jour).
+        callback_generation = self._session_generation
+        self._ssh.run_async(
+            fwupd.build_etat_cmd(),
+            lambda r, g=callback_generation: self._on_fwupd_etat(r, g),
+        )
+
+    def _fwupd_stop(self):
+        handle = self._fwupd_handle
+        if handle is not None:
+            handle.stop()
+
+    # --------------------------------------------------- historique (brique 24)
+    def _evenement(self, titre: str, niveau: str, detail: str = "",
+                   source: str = "updates"):
+        """Trace un fait marquant, si le socle fournit l'historique (accès défensif)."""
+        evenement = getattr(self._services, "evenement", None)
+        if evenement is not None:
+            evenement(source, titre, niveau, detail)
+
+    # ------------------------------------------------------------ état commun
+    def _operation_active(self) -> bool:
+        """Une action distante exclusive est-elle déjà en cours ?"""
+        return bool(self._busy or self._apt_busy or self._fwupd_busy)
+
+    def _set_controls_enabled(self, enabled: bool):
+        enabled = bool(
+            enabled and self._ssh.is_connected()
+            and not self._apt_busy and not self._fwupd_busy
+        )
+        self._reload_btn.setEnabled(enabled)
+        self._check_btn.setEnabled(enabled)
+        self._dockge_btn.setEnabled(enabled and self._dockge_container() is not None)
+        if enabled:
+            self._update_actions_enabled()
+        else:
+            self._update_btn.setEnabled(False)
+
+    def _require_connected(self) -> bool:
+        if self._ssh.is_connected():
+            return True
+        show_error(
+            self,
+            "Non connecté",
+            "Connecte-toi au serveur (menu Fichier → Se connecter) avant de mettre à jour.",
+        )
+        return False
+
+
+def get_page():
+    """Descripteur de page pour la fenêtre principale (registre par importlib)."""
+    from ui.main_window import PageDef
+
+    return PageDef("updates", "Mises à jour", 50, UpdatesPage)

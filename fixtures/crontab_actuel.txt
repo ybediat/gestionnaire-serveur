@@ -1,0 +1,3 @@
+# Crontab de l'utilisateur (lignes existantes, à préserver)
+0 5 1 * * /home/zomb/scripts/menage.sh
+@reboot /home/zomb/scripts/demarrage.sh

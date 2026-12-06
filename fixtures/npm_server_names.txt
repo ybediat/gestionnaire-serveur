@@ -1,0 +1,5 @@
+  server_name dockge.local;
+  server_name nextcloud.local;
+  server_name npm.local;
+  server_name jellyfin.local media.local;
+  server_name _;

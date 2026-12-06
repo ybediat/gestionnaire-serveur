@@ -1,0 +1,90 @@
+@@UPGRADES
+{
+  "Devices" : [
+    {
+      "Name" : "KEK CA",
+      "DeviceId" : "b7a1d3d90faa1f6275d9a98da4fb3be7118e61c7",
+      "Plugin" : "uefi_kek",
+      "Flags" : [
+        "internal",
+        "updatable",
+        "supported",
+        "needs-reboot",
+        "signed-payload"
+      ],
+      "Vendor" : "Microsoft",
+      "Version" : "2011",
+      "VersionFormat" : "number",
+      "Releases" : [
+        {
+          "Name" : "Secure Boot KEK",
+          "Summary" : "UEFI Secure Boot Key Exchange Key",
+          "Version" : "2023",
+          "RemoteId" : "lvfs",
+          "Flags" : [ "trusted-metadata", "is-upgrade" ]
+        }
+      ]
+    },
+    {
+      "Name" : "UEFI CA",
+      "DeviceId" : "5bc922b7bd1adb5b6f99592611404036bd9f42d0",
+      "Plugin" : "uefi_db",
+      "Flags" : [
+        "internal",
+        "updatable",
+        "supported",
+        "needs-reboot",
+        "signed-payload"
+      ],
+      "Vendor" : "Microsoft",
+      "Version" : "2011",
+      "VersionFormat" : "number",
+      "Releases" : [
+        {
+          "Name" : "Secure Boot Signature Database",
+          "Summary" : "UEFI Secure Boot Signature Database",
+          "Version" : "2023",
+          "RemoteId" : "lvfs",
+          "Flags" : [ "trusted-metadata", "is-upgrade" ]
+        }
+      ]
+    },
+    {
+      "Name" : "UEFI dbx",
+      "DeviceId" : "362301da643102b9f38477387e2193e57abaa590",
+      "Summary" : "UEFI revocation database",
+      "Plugin" : "uefi_dbx",
+      "Flags" : [
+        "internal",
+        "updatable",
+        "supported",
+        "needs-reboot",
+        "only-version-upgrade",
+        "signed-payload"
+      ],
+      "Vendor" : "Microsoft",
+      "Version" : "20230501",
+      "VersionFormat" : "number",
+      "Releases" : [
+        {
+          "Name" : "Secure Boot dbx",
+          "Summary" : "UEFI Secure Boot Forbidden Signature Database",
+          "Version" : "20260402",
+          "RemoteId" : "lvfs",
+          "Issues" : [ "616257", "CVE-2026-8863" ],
+          "Flags" : [ "trusted-metadata", "is-upgrade" ]
+        },
+        {
+          "Name" : "Secure Boot dbx",
+          "Version" : "20250902",
+          "RemoteId" : "lvfs",
+          "Flags" : [ "trusted-metadata", "is-upgrade" ]
+        }
+      ]
+    }
+  ]
+}
+@@RESULTAT
+0
+@@META
+1785448841

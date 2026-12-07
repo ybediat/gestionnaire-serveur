@@ -1044,6 +1044,7 @@ class DeroulementParcours(QObject):
                 f"{stacks_dir}/{application}/{sous_dossier}",
             )
 
+        from core.fuseau import fuseau_du_pc
         from core.mediatheque import mediatheque_deplacee
 
         base = {
@@ -1052,6 +1053,9 @@ class DeroulementParcours(QObject):
             "__HOST_LAN__": host_lan,
             "__PORT__": port_cible,
             "__DOMAINE__": domaine or "exemple.fr",
+            # Fuseau horaire de CE PC (07/12/2026) : Base saine règle le serveur
+            # dessus. Nom IANA contrôlé, Europe/Paris à défaut (core/fuseau.py).
+            "__FUSEAU__": fuseau_du_pc(),
             "__PRIMARY_HOST__": p_host,
             "__PRIMARY_SSH_PORT__": port_primaire,
             "__REPLICA_HOST__": r_host,

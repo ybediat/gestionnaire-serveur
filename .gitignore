@@ -37,3 +37,6 @@ known_hosts_lien_web
 config - Copie*.json
 *.bak
 *.patch
+
+# Configuration du mode simulation (--fake), à part de la vraie
+simulation/

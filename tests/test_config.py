@@ -65,3 +65,32 @@ def test_fichier_corrompu_retombe_sur_defauts(tmp_path):
     cfg = Config(path)
     assert cfg.get("host") == ""
     assert cfg.get("port") == 22
+
+
+# Relecture du 06/12/2026 : serveur ajouté depuis un parcours, sans bascule.
+def test_regler_profil_vise_le_profil_donne_sans_basculer(tmp_path):
+    config = Config(str(tmp_path / "config.json"))
+    actif = config.profil_actif_id()
+    config.set("host", "ancien")
+    nouveau = config.creer("Serveur neuf")
+    config.regler_profil(nouveau, {"host": "neuf", "key_path": ""})
+    assert config.profil_actif_id() == actif
+    assert config.get("host") == "ancien"
+    relu = Config(str(tmp_path / "config.json"))
+    profil = next(p for p in relu.profils() if p["id"] == nouveau)
+    assert profil["host"] == "neuf" and profil["alt_host"] == ""
+
+
+def test_regler_profil_refuse_une_cle_inconnue_sans_rien_ecrire(tmp_path):
+    config = Config(str(tmp_path / "config.json"))
+    nouveau = config.creer("Serveur neuf")
+    with pytest.raises(KeyError):
+        config.regler_profil(nouveau, {"host": "neuf", "theme": "sombre"})
+    profil = next(p for p in config.profils() if p["id"] == nouveau)
+    assert profil["host"] == ""
+
+
+def test_simulation_a_sa_propre_configuration():
+    from core.config import chemin_config_par_defaut, chemin_config_simulation
+
+    assert chemin_config_simulation() != chemin_config_par_defaut()

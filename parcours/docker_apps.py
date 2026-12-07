@@ -687,6 +687,19 @@ def _etape_declarer_backup(
     )
 
 
+# Check de « Protéger le fichier et relancer AutoKuma » : `.env` en 600, valeurs
+# d'exemple remplacées, et conteneur créé APRÈS la dernière écriture du `.env`
+# (AutoKuma ne lit ses variables qu'à la création). Un seul `sudo sh -c`.
+_SCRIPT_AUTOKUMA_RELANCE = (
+    'f=__STACKS_DIR__/autokuma/.env; '
+    'test "$(stat -c %a "$f" 2>/dev/null)" = 600 '
+    '&& ! grep -q votre_ "$f" '
+    "&& c=$(docker inspect -f '{{.Created}}' autokuma 2>/dev/null) "
+    '&& test "$(date -d "$c" +%s)" -ge "$(stat -c %Y "$f")"'
+)
+_CHECK_AUTOKUMA_RELANCE = f"sudo sh -c {shlex.quote(_SCRIPT_AUTOKUMA_RELANCE)}"
+
+
 def get_parcours() -> Parcours:
     return Parcours(
         parcours_id="docker_apps",
@@ -966,8 +979,8 @@ def get_parcours() -> Parcours:
                     "cette étape."
                 ),
                 bilan=(
-                    "La connexion de l'application est rouverte : le Tableau de bord "
-                    "voit vos conteneurs."
+                    "La connexion de l'application est à jour : le Tableau de bord "
+                    "voit les conteneurs du serveur qu'elle suit."
                 ),
             ),
             # ══ 2bis. Rotation des logs Docker ═════════════════════════════
@@ -2088,17 +2101,24 @@ def get_parcours() -> Parcours:
                     "AutoKuma se connecte à Uptime Kuma. Il ne crée encore aucune "
                     "surveillance : c'est le rôle de l'étape suivante."
                 ),
-                check=(
-                    "sudo stat -c %a __STACKS_DIR__/autokuma/.env 2>/dev/null "
-                    "| grep -qx 600"
-                ),
+                # Le mode 600 seul ne prouve rien : l'éditeur intégré crée déjà
+                # tout `.env` en 600 (`core/edition_fichier.mode_fichier_neuf`),
+                # le check était donc vert avant toute relance (relecture du
+                # 06/12/2026). On exige aussi que le conteneur ait été CRÉÉ après
+                # la dernière écriture du fichier, et que les valeurs d'exemple
+                # aient été remplacées.
+                check=_CHECK_AUTOKUMA_RELANCE,
                 commandes=(
                     Commande(
                         "sudo chmod 600 __STACKS_DIR__/autokuma/.env",
                         legende="Réserve la lecture du fichier .env à l'administrateur.",
                     ),
                     Commande(
-                        "sudo docker compose -f __STACKS_DIR__/autokuma/compose.yaml up -d",
+                        # `--force-recreate` : même si les valeurs n'ont pas
+                        # changé, le conteneur est recréé, donc daté d'après le
+                        # `.env` (sinon le check resterait rouge).
+                        "sudo docker compose -f __STACKS_DIR__/autokuma/compose.yaml "
+                        "up -d --force-recreate",
                         legende="Relance AutoKuma avec l'identifiant et le mot de passe.",
                     ),
                 ),
@@ -2251,8 +2271,11 @@ FAKE_ETAT = [
     # (manuelle) et `generer_moniteurs_kuma` (spéciale, court-circuite `--fake`
     # dans son action Python — voir `modules/installation.py`) n'ont besoin
     # d'aucune entrée ici.
+    # Avant la ligne `up -d` simple : la première regex qui correspond gagne.
+    (r"autokuma/compose\.yaml up -d --force-recreate", "autokuma_env_ok"),
+    # Le chmod seul ne suffit pas au check : marqueur à part, jamais lu.
+    (r"chmod 600 \S+/autokuma/\.env", "autokuma_env_600"),
     (r"autokuma/compose\.yaml up -d", "autokuma_ok"),
-    (r"chmod 600 \S+/autokuma/\.env", "autokuma_env_ok"),
 ]
 
 # Chaque regex ne vise QUE le check (jamais une commande d'action, qui serait
@@ -2275,5 +2298,5 @@ FAKE_CHECKS = [
     (r"test -f \S+/uptime-kuma/compose\.yaml", "kuma_ok"),
     (r"test -f \S+/sftpgo/compose\.yaml", "sftpgo_ok"),
     (r"test -f \S+/autokuma/compose\.yaml", "autokuma_ok"),
-    (r"stat -c %a \S+/autokuma/\.env", "autokuma_env_ok"),
+    (r"autokuma/\.env; test", "autokuma_env_ok"),
 ]

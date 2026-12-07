@@ -16,7 +16,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from common_styles import appliquer_theme_application, choisir_theme, resource_path
-from core.config import Config
+from core.config import Config, chemin_config_simulation
 from core.vault import Vault
 
 
@@ -53,9 +53,25 @@ def main(argv=None) -> int:
     app.setWindowIcon(QIcon(resource_path("assets/logo.ico")))
     # La configuration est lue AVANT le thème : le mode clair / sombre / système
     # choisi dans Affichage > Thème… doit être posé avant le premier widget.
-    config = Config()
+    if args.fake:
+        # Simulation : configuration (et donc coffre, historique, données par
+        # serveur) à part, pour que la démo ne laisse aucune trace dans la
+        # vraie. Seul le thème est repris de la vraie configuration, lue sans
+        # être modifiée.
+        config = Config(chemin_config_simulation())
+        if not config.get("host"):
+            # Première démo : un serveur fictif nommé, plutôt qu'un titre vide.
+            config.set("host", "serveur-demo")
+            config.set("user", "demo")
+        try:
+            theme = Config().get("theme")
+        except Exception:  # noqa: BLE001 — vraie config illisible : thème par défaut
+            theme = config.get("theme")
+    else:
+        config = Config()
+        theme = config.get("theme")
     try:
-        choisir_theme(config.get("theme"))
+        choisir_theme(theme)
     except Exception:  # noqa: BLE001 — un réglage illisible ne bloque pas le démarrage
         choisir_theme("systeme")
     appliquer_theme_application(app)

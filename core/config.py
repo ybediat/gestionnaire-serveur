@@ -64,6 +64,17 @@ def chemin_config_par_defaut() -> str:
     return os.path.join(dossier_donnees(), "config.json")
 
 
+def chemin_config_simulation() -> str:
+    """`config.json` du mode simulation (`--fake`), à part du vrai.
+
+    « Découvrir sans serveur » relance l'appli en `--fake` : sans dossier à
+    part, les Réglages, serveurs et événements simulés de la démo restaient
+    dans la vraie configuration (relecture du 06/12/2026). Le coffre et les
+    données par profil suivent, puisqu'ils se rangent à côté de ce fichier.
+    """
+    return os.path.join(dossier_donnees(), "simulation", "config.json")
+
+
 class Config:
     """Accès typé et fermé à config.json, routé vers le profil actif.
 
@@ -227,6 +238,20 @@ class Config:
         self._data["profils"].append(profil)
         self.save()
         return profil["id"]
+
+    def regler_profil(self, profil_id: str, valeurs: dict[str, Any]) -> None:
+        """Règle des clés d'un profil donné, actif ou non, puis sauvegarde.
+
+        Sert à préparer un serveur ajouté sans basculer dessus (étape
+        « Brancher l'application sur ce serveur », 06/12/2026). KeyError si le
+        profil ou une clé est inconnu (clé globale comprise) : rien n'est écrit.
+        """
+        profil = self._trouver(profil_id)
+        inconnues = [cle for cle in valeurs if cle not in PROFIL_DEFAULTS]
+        if inconnues:
+            raise KeyError(f"clé de profil inconnue : {inconnues[0]!r}")
+        profil.update(valeurs)
+        self.save()
 
     def renommer(self, profil_id: str, nom: str) -> None:
         """Renomme un profil (id et données inchangés). ValueError si nom invalide."""

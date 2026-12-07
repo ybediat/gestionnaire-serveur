@@ -62,3 +62,12 @@ def test_parcours_qui_utilisent_les_jetons_affichent_leurs_champs():
 
     assert "donnees" in besoins_champs_optionnels(docker_apps.get_parcours())
     assert besoins_champs_optionnels(acces_services.get_parcours()) == {"domaine", "donnees"}
+
+
+# Comparaison d'adresses de « Brancher l'application » (relecture du 06/12/2026).
+def test_hote_normalise_ignore_casse_espaces_et_point_final():
+    from modules.installation import hote_normalise
+
+    assert hote_normalise("  Serveur.Local.\u00a0") == "serveur.local"
+    assert hote_normalise("[fe80::1]") == "fe80::1"
+    assert hote_normalise(None) == ""

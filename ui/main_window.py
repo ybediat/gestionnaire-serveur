@@ -180,6 +180,12 @@ class AppServices:
     # l'appli sur le serveur qu'on vient d'installer, ou reprendre une session
     # après l'ajout au groupe docker (les groupes sont fixés à l'ouverture).
     reconnecter: Callable[[], bool] = None
+    # Ajoute un serveur (profil) avec ses réglages, SANS basculer dessus :
+    # `ajouter_serveur(valeurs) -> nom du serveur créé`. Sert à l'étape « Brancher
+    # l'application » quand les Réglages suivent déjà un autre serveur : écraser
+    # ce dernier mélangeait adresse de secours, clé, mots de passe en mémoire et
+    # historique des deux machines (relecture du 06/12/2026).
+    ajouter_serveur: Callable[[dict], str] = None
 
 
 # Couleurs des états SSH pour la pastille de la barre de statut.
@@ -1667,6 +1673,7 @@ class MainWindow(QMainWindow):
             evenement=self.evenement,
             redemarrage=self._redemarrage_controleur,
             reconnecter=self.reconnecter,
+            ajouter_serveur=self.ajouter_serveur,
         )
 
         self.setMenuBar(_MenuBarDeplacable(self))
@@ -2706,9 +2713,31 @@ class MainWindow(QMainWindow):
         if not self._config.get("host"):
             return False
         if self._ssh.is_connected():
+            # Comme une bascule de serveur : les suivis en direct (Logs,
+            # Supervision) s'arrêtent proprement avant la coupure, au lieu
+            # d'être tranchés net par la fermeture du client.
+            self._ssh.stop_all_streams()
             self._ssh.disconnect()
         self._update_title()
         return self.request_connect()
+
+    def ajouter_serveur(self, valeurs: dict) -> str:
+        """Crée un serveur (profil) réglé avec `valeurs`, sans basculer dessus.
+
+        Basculer reconstruirait toutes les pages, dont le parcours en cours :
+        l'utilisateur le fait lui-même avec le sélecteur de serveur. Le nom est
+        tiré de l'adresse, rendu unique si besoin. Retourne le nom choisi.
+        """
+        base = f"Serveur {valeurs.get('host') or 'nouveau'}"
+        noms = {(p.get("nom") or "").strip().casefold() for p in self._config.profils()}
+        nom, n = base, 2
+        while nom.casefold() in noms:
+            nom, n = f"{base} ({n})", n + 1
+        profil_id = self._config.creer(nom)
+        self._config.regler_profil(profil_id, valeurs)
+        self._sync_server_combo()
+        journal.info(f"Serveur « {nom} » ajouté depuis un parcours.")
+        return nom
 
     def request_surveillance_retour(self) -> bool:
         """Reprend les sondes de retour sans envoyer une nouvelle commande reboot."""

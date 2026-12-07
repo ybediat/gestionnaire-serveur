@@ -176,6 +176,7 @@ MOTS: dict[str, str] = {
     "modprobe wireguard": "Le module WireGuard, qui fait fonctionner le VPN.",
     "curl https://api.ipify.org": "Un site qui répond simplement l'adresse IP publique de qui l'interroge.",
     "timedatectl set-timezone Europe/Paris": "Le fuseau de la France (heure d'été comprise).",
+    "timedatectl set-timezone __FUSEAU__": "Le fuseau horaire de ce PC (heure d'été comprise).",
     # Services nommés après `systemctl` (clé « service <nom> »).
     "service ssh": "Le service SSH, celui par lequel l'application se connecte.",
     "service docker": "Le service Docker, qui fait tourner tous les conteneurs.",

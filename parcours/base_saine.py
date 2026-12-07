@@ -616,9 +616,10 @@ def get_parcours() -> Parcours:
                 titre="Régler le fuseau horaire",
                 section="Préparer le serveur",
                 essentiel=(
-                    "On règle le serveur sur l'heure française (Europe/Paris). Ainsi, les heures "
-                    "inscrites dans les journaux, les sauvegardes et les tâches automatiques sont "
-                    "les vôtres, sans décalage à recalculer quand on cherche ce qui s'est passé."
+                    "On règle le serveur sur le fuseau horaire de ce PC (`__FUSEAU__`). Ainsi, "
+                    "les heures inscrites dans les journaux, les sauvegardes et les tâches "
+                    "automatiques sont les vôtres, sans décalage à recalculer quand on cherche "
+                    "ce qui s'est passé."
                 ),
                 explication=(
                     "### Pourquoi ?\n\n"
@@ -628,11 +629,14 @@ def get_parcours() -> Parcours:
 
                     "### Ce que ça change, et ce que ça ne change pas\n\n"
                     "Le fuseau ne touche pas à l'horloge du serveur, qui reste précise : il "
-                    "change seulement la façon dont l'heure est affichée. **Europe/Paris** "
-                    "gère aussi tout seul le passage à l'heure d'été et d'hiver.\n\n"
-                    "Vous vivez ailleurs ? Cette étape règle toujours Europe/Paris ; la même "
-                    "commande accepte n'importe quel autre fuseau (liste complète : "
-                    "`timedatectl list-timezones`)."
+                    "change seulement la façon dont l'heure est affichée. Un fuseau comme "
+                    "**Europe/Paris** gère aussi tout seul le passage à l'heure d'été et "
+                    "d'hiver.\n\n"
+                    "### D'où vient ce fuseau ?\n\n"
+                    "L'application lit celui réglé sur ce PC (ici `__FUSEAU__`). Si ce PC "
+                    "n'en a pas de précis (UTC), elle prend Europe/Paris. Vous voulez un "
+                    "autre fuseau ? La même commande en accepte n'importe lequel (liste "
+                    "complète : `timedatectl list-timezones`)."
                 ),
                 aller_plus_loin=(
                     "### UTC et fuseau horaire\n\n"
@@ -653,14 +657,16 @@ def get_parcours() -> Parcours:
                     "Cette modification peut être appliquée plusieurs fois sans risque."
                 ),
                 bilan=(
-                    "Le serveur utilise maintenant le fuseau horaire Europe/Paris. Les journaux et "
+                    "Le serveur utilise maintenant le fuseau horaire __FUSEAU__. Les journaux et "
                     "les tâches planifiées utiliseront des horaires cohérents avec votre contexte."
                 ),
-                check="timedatectl show -p Timezone --value | grep -qx Europe/Paris",
+                # `__FUSEAU__` : fuseau IANA de ce PC, contrôlé (core/fuseau.py),
+                # Europe/Paris à défaut. Jamais de saisie libre dans la commande.
+                check="timedatectl show -p Timezone --value | grep -qx __FUSEAU__",
                 commandes=(
                     Commande(
-                        "sudo timedatectl set-timezone Europe/Paris",
-                        legende="Fixe le fuseau horaire du serveur sur Europe/Paris",
+                        "sudo timedatectl set-timezone __FUSEAU__",
+                        legende="Fixe le fuseau horaire du serveur sur celui de ce PC",
                     ),
                 ),
             ),

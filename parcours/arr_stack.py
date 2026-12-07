@@ -102,7 +102,7 @@ AUTRES DÉCISIONS
 ────────────────────────────────────────────────────────────────────────────────
 SEERR : LES DEMANDES DES PROCHES (étape facultative, 06/12/2026)
 ────────────────────────────────────────────────────────────────────────────────
-Besoin de Yannis : que les amis qui partagent son Jellyfin puissent demander un
+Besoin : que les proches qui partagent un Jellyfin puissent demander un
 film simplement. Les plugins Jellyfin trouvés (jeunes, peu suivis) tournent DANS
 le processus de Jellyfin, avec accès à tous ses comptes : écartés. On prend
 l'outil standard, dans son propre conteneur.

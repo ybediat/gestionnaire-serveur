@@ -19,10 +19,13 @@ from __future__ import annotations
 import html
 import os
 import re
+import unicodedata
 import shlex
 import tempfile
 import webbrowser
 from pathlib import Path
+
+from core.fuseau import fuseau_du_pc
 
 from PySide6.QtCore import Qt, QSize, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontMetrics
@@ -324,6 +327,14 @@ def besoins_champs_optionnels(parcours) -> set[str]:
     if _JETONS_DONNEES.search(texte):
         besoins.add("donnees")
     return besoins
+
+
+def hote_normalise(hote) -> str:
+    """Adresse comparable : sans espaces (même insécables), casse, point final
+    ni crochets IPv6. « Serveur.Local. » et « serveur.local » sont le même hôte.
+    """
+    texte = unicodedata.normalize("NFKC", str(hote or "")).strip()
+    return texte.strip("[]").rstrip(".").casefold()
 
 
 def doit_revenir_a_preparer(
@@ -3176,6 +3187,8 @@ class InstallationPage(QWidget):
             "__MONGODB_DATA_DIR__": donnees("mongodb", "data"),
             "__INFLUXDB_DATA_DIR__": donnees("influxdb", "data"),
             "__DOMAINE__": domaine or "exemple.fr",
+            # Même lecture que le moteur : le fuseau de ce PC (core/fuseau.py).
+            "__FUSEAU__": fuseau_du_pc(),
             "__ALEA__": "…",
             "__ALEA_2__": "…",
             "__POSTGRES_CONTAINER__": nom_conteneur_postgres(self._config),
@@ -3528,7 +3541,9 @@ class InstallationPage(QWidget):
         etat = self._engine.etat(etape.etape_id) if self._engine else Etat.NON_VERIFIEE
         self._detail_etat.setText(f"{_ICONE_ETAT.get(etat, '')} {_LIBELLE_ETAT.get(etat, '—').capitalize()}".strip())
         self._detail_etat.setStyleSheet(_style_badge_etat(etat))
-        connecte = self.is_connected() and self._engine is not None
+        # `_pret()` et pas seulement la connexion primaire : en lecture d'un
+        # parcours à deux serveurs dont le second est coupé, aucun geste.
+        connecte = self._pret() and self._engine is not None
         manuelle = etape.type == "manuelle"
         manuelle_verifiable = manuelle and bool(etape.condition or etape.check)
         en_cours = etat == Etat.EN_COURS
@@ -3806,7 +3821,7 @@ class InstallationPage(QWidget):
         plus manuelle, et le ruban dit comment continuer. Connecté, rien de tout
         cela ne s'affiche : qui a déjà son serveur ne le voit jamais.
         """
-        if self.is_connected() and self._engine is not None:
+        if self._pret() and self._engine is not None:
             return False
         ligne = self._ligne_relative(1)
         suivante = self._etape_par_ligne(ligne) if ligne >= 0 else None
@@ -4210,10 +4225,16 @@ class InstallationPage(QWidget):
         Base saine se termine sur un serveur prêt, que l'application connaît
         déjà (hôte, port, utilisateur, clé de la carte « Serveur Primaire ») :
         les faire retaper dans les Réglages était un piège pour un débutant.
-        Effet LOCAL seulement (config du profil actif), aucune commande serveur.
-        Si les Réglages visent déjà un AUTRE serveur, on demande avant de
-        remplacer. En `--fake`, rien n'est écrit : la config de développement
-        n'a pas à recevoir l'adresse du serveur simulé.
+        Effet LOCAL seulement (config), aucune commande serveur. En `--fake`,
+        rien n'est écrit.
+
+        Trois cas (relecture du 06/12/2026) :
+          * Réglages vides ou déjà sur ce serveur → mis à jour (clé comprise,
+            même vide : l'ancienne ne doit pas survivre), puis connexion ;
+            rien n'est rouvert si tout est déjà identique et connecté ;
+          * Réglages sur un AUTRE serveur → on propose de l'AJOUTER comme
+            nouveau serveur, sans basculer : écraser l'autre gardait son
+            adresse de secours, ses mots de passe en mémoire et son historique.
         """
         host = self._in_host.text().strip()
         user = self._in_user.text().strip()
@@ -4233,22 +4254,49 @@ class InstallationPage(QWidget):
                 "Simulation : les Réglages ne sont pas modifiés.")
             engine.marquer_reussie(etape.etape_id)
             return
-        actuel = (self._config.get("host") or "").strip()
-        if actuel and actuel != host:
-            reponse = QMessageBox.question(
-                self, "Brancher l'application",
-                f"Les Réglages pointent déjà vers « {actuel} ».\n\n"
-                f"Les remplacer par « {host} », le serveur de ce parcours ?",
-            )
-            if reponse != QMessageBox.Yes:
-                engine.emettre_sortie(etape.etape_id, "Réglages laissés tels quels.")
-                engine.marquer_reussie(etape.etape_id)
-                return
+        actuel = hote_normalise(self._config.get("host"))
+        secours = hote_normalise(self._config.get("alt_host"))
+        cible = hote_normalise(host)
+
+        if actuel and cible not in (actuel, secours):
+            self._brancher_comme_nouveau_serveur(engine, etape, host, port, user, cle)
+            return
+        if actuel and cible == secours and cible != actuel:
+            # Même machine, jointe par son adresse de secours : rien à changer.
+            engine.emettre_sortie(
+                etape.etape_id,
+                "Les Réglages suivent déjà ce serveur (adresse de secours) : "
+                "rien à changer.")
+            engine.marquer_reussie(etape.etape_id)
+            return
+
+        try:
+            port_actuel = int(self._config.get("port") or 22)
+        except (TypeError, ValueError):
+            port_actuel = 22
+        identique = (
+            actuel == cible
+            and (self._config.get("user") or "").strip() == user
+            and port_actuel == port
+            and (self._config.get("key_path") or "").strip() == cle
+        )
+        if identique and self._services.ssh.is_connected():
+            # « Tout exécuter » rejoue cette étape : ne pas couper la connexion
+            # principale (et ses suivis en direct) pour rien.
+            engine.emettre_sortie(
+                etape.etape_id,
+                "Les Réglages suivent déjà ce serveur : rien à changer.")
+            engine.marquer_reussie(etape.etape_id)
+            return
+        if not actuel:
+            # Premier serveur : aucune adresse de secours héritée.
+            self._config.set("alt_host", "")
         self._config.set("host", host)
         self._config.set("port", port)
         self._config.set("user", user)
-        if cle:
-            self._config.set("key_path", cle)
+        # Toujours écrite, même vide : sinon la clé d'avant restait en place
+        # alors que le message annonçait « sans clé ».
+        self._config.set("key_path", cle)
         self._config.save()
         engine.emettre_sortie(
             etape.etape_id,
@@ -4261,20 +4309,55 @@ class InstallationPage(QWidget):
                 "bord va afficher ce serveur.")
         engine.marquer_reussie(etape.etape_id)
 
+    def _brancher_comme_nouveau_serveur(self, engine, etape, host, port, user, cle):
+        """Les Réglages suivent un autre serveur : proposer d'ajouter celui-ci."""
+        actuel = (self._config.get("host") or "").strip()
+        ajouter = getattr(self._services, "ajouter_serveur", None)
+        reponse = QMessageBox.question(
+            self, "Brancher l'application",
+            f"L'application suit déjà le serveur « {actuel} ».\n\n"
+            f"Ajouter « {host} » comme un nouveau serveur ? L'autre reste tel "
+            "quel ; vous passerez de l'un à l'autre avec le sélecteur de "
+            "serveur, en haut de la fenêtre.",
+        )
+        if reponse != QMessageBox.Yes or ajouter is None:
+            engine.emettre_sortie(etape.etape_id, "Réglages laissés tels quels.")
+            engine.marquer_reussie(etape.etape_id)
+            return
+        valeurs = {
+            "host": host, "port": port, "user": user, "key_path": cle,
+            # Préparer retrouvera ce serveur après la bascule (pages recréées).
+            "install_host": host, "install_port": port, "install_user": user,
+            "install_key_path": cle,
+        }
+        try:
+            nom = ajouter(valeurs)
+        except (KeyError, ValueError) as exc:
+            engine.marquer_echouee(etape.etape_id, f"Serveur non ajouté : {exc}")
+            return
+        engine.emettre_sortie(
+            etape.etape_id,
+            f"Serveur « {nom} » ajouté. Choisissez-le dans le sélecteur de serveur "
+            "(en haut de la fenêtre) pour que le Tableau de bord le suive.")
+        engine.marquer_reussie(etape.etape_id)
+
     def _action_reconnecter_appli(self, engine, etape):
         """Rouvre la connexion principale (groupes Unix relus à l'ouverture).
 
         Après `usermod -aG docker`, seules les NOUVELLES sessions SSH voient le
         groupe : sans reconnexion, le Tableau de bord reste vide. Ce geste se
         faisait à la main ; l'application le fait ici. Aucun effet si les
-        Réglages n'ont pas encore de serveur (on le dit).
+        Réglages n'ont pas encore de serveur (on le dit), ni s'ils suivent un
+        AUTRE serveur que celui du parcours : le rouvrir ne servirait à rien et
+        couperait ses suivis en direct.
         """
         if self._fake:
             engine.emettre_sortie(etape.etape_id, "Simulation : rien à rouvrir.")
             engine.marquer_reussie(etape.etape_id)
             return
         reconnecter = getattr(self._services, "reconnecter", None)
-        if reconnecter is None or not (self._config.get("host") or "").strip():
+        reglages = (self._config.get("host") or "").strip()
+        if reconnecter is None or not reglages:
             engine.emettre_sortie(
                 etape.etape_id,
                 "Aucun serveur dans les Réglages : terminez « Base saine » par son "
@@ -4282,11 +4365,24 @@ class InstallationPage(QWidget):
                 "Réglages, puis revenez ici.")
             engine.marquer_echouee(etape.etape_id, "")
             return
+        cible = hote_normalise(self._in_host.text())
+        if cible and cible not in (hote_normalise(reglages),
+                                   hote_normalise(self._config.get("alt_host"))):
+            engine.emettre_sortie(
+                etape.etape_id,
+                f"L'application suit un autre serveur (« {reglages} ») : rien à "
+                "rouvrir pour celui-ci. Choisissez-le dans le sélecteur de serveur "
+                "(en haut de la fenêtre) quand vous voudrez le suivre.")
+            engine.marquer_reussie(etape.etape_id)
+            return
         if reconnecter():
             engine.emettre_sortie(etape.etape_id, "Connexion principale rouverte.")
             engine.marquer_reussie(etape.etape_id)
         else:
-            engine.marquer_echouee(etape.etape_id, "Reconnexion annulée.")
+            engine.marquer_echouee(
+                etape.etape_id,
+                "Reconnexion annulée : l'application est déconnectée. "
+                "Reconnectez-la depuis l'Accueil.")
 
     # ------------------------------------------------------- clé SSH (brique 13)
     def _action_installer_cle_ssh(self, engine, etape):

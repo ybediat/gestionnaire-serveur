@@ -664,3 +664,13 @@ def test_aucun_check_ne_capte_une_commande_daction():
             assert not re.search(motif, cmd), (
                 f"FAKE_CHECKS « {motif} » ({marqueur}) capte l'action : {cmd[:70]}"
             )
+
+
+# Relecture du 06/12/2026 : l'éditeur intégré crée déjà les `.env` en 600, le
+# mode seul rendait l'étape « déjà faite » avant toute relance d'AutoKuma.
+def test_relance_autokuma_prouvee_par_la_date_du_conteneur():
+    etape = next(e for e in PARCOURS.etapes if e.etape_id == "autokuma_relancer")
+    assert etape.check.count("sudo ") == 1
+    assert "{{.Created}}" in etape.check and "stat -c %Y" in etape.check
+    assert "grep -q votre_" in etape.check
+    assert any("up -d --force-recreate" in c.shell for c in etape.commandes)

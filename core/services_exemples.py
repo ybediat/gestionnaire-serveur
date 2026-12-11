@@ -287,16 +287,17 @@ _GLANCES = _modele_parcours(
     boutons=(
         # L'image Glances contient nécessairement Python ; on interroge son API
         # web en local au lieu de démarrer un second collecteur dans le conteneur.
+        # API 5 : Glances 5, seule version suivie depuis le 08/12/2026.
         BoutonDef(
             "Instantané CPU",
             "docker exec {conteneur} python3 -c \"import urllib.request; "
-            "print(urllib.request.urlopen('http://127.0.0.1:61208/api/4/cpu')"
+            "print(urllib.request.urlopen('http://127.0.0.1:61208/api/5/cpu')"
             ".read().decode())\"",
         ),
         BoutonDef(
             "Instantané mémoire",
             "docker exec {conteneur} python3 -c \"import urllib.request; "
-            "print(urllib.request.urlopen('http://127.0.0.1:61208/api/4/mem')"
+            "print(urllib.request.urlopen('http://127.0.0.1:61208/api/5/mem')"
             ".read().decode())\"",
         ),
     ),

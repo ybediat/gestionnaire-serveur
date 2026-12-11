@@ -125,6 +125,18 @@ def build_push_cmd(cible: CibleDistante, source_dir: str) -> str:
     """rsync -e "ssh -i <key> -p <port> -o StrictHostKeyChecking=accept-new" \
        -az --no-perms <source_dir>/ <user>@<host>:<dir>/
     JAMAIS --delete ni --remove-source-files (garde testée)."""
+```
+
+**Identité du second serveur (11/12/2026).** `ssh` utilise un known_hosts **dédié**
+(`~/.backup-distant/known_hosts`, à côté de la clé) sous un alias fixe
+(`HostKeyAlias`), jamais le `~/.ssh/known_hosts` du compte. L'étape `compte_distant`
+l'écrit avec les clés d'hôte lues par la connexion de l'appli au second serveur
+(`cat /etc/ssh/ssh_host_*_key.pub`) ; le test `verifier_liaison` tourne en
+`StrictHostKeyChecking=yes`. Les échecs SSH connus sont traduits par
+`expliquer_echec_ssh`. Cause : un second serveur réinstallé laissait une ancienne clé
+dans le known_hosts personnel et la liaison échouait sur le message brut d'OpenSSH.
+
+```python
 
 def build_retention_distante_cmd(remote_dir: str, jours: int) -> str:
     """Ligne crontab pour B, posée UNE FOIS par le parcours :

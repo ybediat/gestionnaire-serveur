@@ -27,7 +27,6 @@ from datetime import datetime
 import html
 import posixpath
 import re
-import shlex
 import webbrowser
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
@@ -63,7 +62,7 @@ from core.docker_api import (
     parse_docker_stats,
 )
 from core import glances, services_perso
-from custom_widgets import SegmentedSwitch
+from custom_widgets import SegmentedSwitch, ToggleSwitch
 from modules import sante as sante_mod
 from modules.applications_v1 import (
     ApplicationVue,
@@ -345,6 +344,20 @@ class DashboardPage(QWidget):
         # conteneur Glances n'a été repéré dans `docker ps` (voir core/glances.py).
         self._glances_conteneur = ""
         self._glances_historique: list[dict] = []
+        # Historique du collecteur serveur : lu EN ENTIER une fois (~2,5 Mo),
+        # puis seulement ses derniers points à chaque rafraîchissement (~6 Ko).
+        # `_lecture_historique_en_cours` évite d'empiler une 2e lecture complète
+        # derrière une première encore en route.
+        self._historique_serveur_complet = False
+        self._lecture_historique_en_cours = False
+        # Historique en mémoire de Glances 5 : lu une fois quand le collecteur
+        # est absent ou coupé (voir `_charger_historique_glances`).
+        self._historique_glances_lu = False
+        # Interrupteur du collecteur : vrai pendant qu'on aligne l'interrupteur
+        # sur l'état réel (pas une demande de l'utilisateur), et pendant qu'un
+        # start/stop demandé est en route.
+        self._maj_interrupteur = False
+        self._interrupteur_en_cours = False
         self._glances_busy = False
         self._glances_busy_generation: int | None = None
         # Collecteur optionnel (brique 75) : présent, le tableau de bord arrête
@@ -381,6 +394,10 @@ class DashboardPage(QWidget):
         self._refresh_pending.clear()
         self._glances_busy = False
         self._glances_busy_generation = None
+        self._historique_serveur_complet = False
+        self._lecture_historique_en_cours = False
+        self._historique_glances_lu = False
+        self._interrupteur_en_cours = False
         # Une opération mise en file pour un serveur ne doit jamais être
         # rejouée sur le profil auquel on vient de se connecter.
         self._action_queue.clear()
@@ -397,6 +414,9 @@ class DashboardPage(QWidget):
             self._fenetre_initialisee = False
             self._switch_periode.set_index(0)
             self._hist_memoire.clear()
+            self._reseau_avant = None
+            self._hist_reseau.clear()
+            self._lecture_reseau_en_cours = False
             # La partie « santé » se relit seule à la connexion (son propre abonnement).
             self.refresh(avec_sante=False)
             return
@@ -409,6 +429,8 @@ class DashboardPage(QWidget):
         self._summary.setText("Non connecté.")
         self._allumage = ""
         self._hist_memoire.clear()
+        self._reseau_avant = None
+        self._hist_reseau.clear()
         self._sante_memoire_lue = self._sante_disques_lus = False
         self._maj_visibilite_tuiles(glances_present=False)
         self._glances_absent_label.setVisible(True)
@@ -448,6 +470,11 @@ class DashboardPage(QWidget):
         self._sante.hide()
         self._allumage = ""
         self._hist_memoire: deque[float] = deque(maxlen=60)
+        # Débit réseau du serveur (tuile « Réseau ») : dernière lecture des
+        # compteurs, courbe des derniers débits, lecture en route.
+        self._reseau_avant = None
+        self._hist_reseau: deque[float] = deque(maxlen=60)
+        self._lecture_reseau_en_cours = False
         # Vignettes de statut des autres pages (sauvegardes, mises à jour…),
         # reçues de la fenêtre principale : (id, texte, niveau, destination).
         self._vignettes: list = []
@@ -523,7 +550,7 @@ class DashboardPage(QWidget):
         # conteneur Glances n'est détecté. FlowLayout pour rester responsive —
         # les 4 tuiles s'enchaînent puis passent à la ligne selon la largeur.
         # Tuiles de tendance (même langage que la fiche App') : mémoire et
-        # disque système toujours (lus par la partie santé), charge, réseau et
+        # disque système toujours (lus par la partie santé), charge et
         # température seulement quand Glances est détecté.
         self._glances_strip = QWidget()
         self._tuiles_grille = QGridLayout(self._glances_strip)
@@ -532,11 +559,17 @@ class DashboardPage(QWidget):
         self._tuile_charge = TuileTendance("Charge (5 min)", COLORS["info"])
         self._tuile_memoire = TuileTendance("Mémoire", COLORS["accent_alt"])
         self._tuile_disque = TuileTendance("Disque système", COLORS["primary_canard"])
+        # Réseau : PAS via Glances (08/12/2026). Glances n'est pas sur le réseau
+        # de l'hôte et ne voit que les interfaces de SON conteneur (constaté sur
+        # le vrai serveur : `lo` et `eth0` du conteneur) — la courbe « Débit
+        # réseau » de Supervision est donc retirée. La tuile lit les compteurs
+        # du serveur lui-même (`/proc/net/dev`, voir `_lire_reseau_hote`), en
+        # direct seulement : rien n'est historisé.
         self._tuile_reseau = TuileTendance("Réseau", COLORS["accent"])
         self._tuile_capteurs = TuileTendance("Température", COLORS["danger"])
         self._tuiles = (self._tuile_charge, self._tuile_memoire, self._tuile_disque,
                         self._tuile_reseau, self._tuile_capteurs)
-        self._tuiles_glances = (self._tuile_charge, self._tuile_reseau, self._tuile_capteurs)
+        self._tuiles_glances = (self._tuile_charge, self._tuile_capteurs)
         self._colonnes_tuiles = 0
         self._glances_visible = False
         # Parent posé tout de suite (grille) : une tuile sans parent jamais
@@ -711,7 +744,32 @@ class DashboardPage(QWidget):
         self._switch_periode.changed.connect(self._on_periode_changee)
         fenetre_layout.addWidget(self._switch_periode)
         fenetre_layout.addStretch(1)
+        # Interrupteur du collecteur : visible seulement s'il est installé
+        # (en marche ou arrêté). Il suit l'état RÉEL du conteneur, relu à
+        # chaque rafraîchissement : un collecteur relancé sans le vouloir
+        # (Dockge, étape rejouée) le fait repasser sur « activé ».
+        self._libelle_interrupteur = QLabel("Garder l'historique sur le serveur")
+        self._libelle_interrupteur.setStyleSheet(
+            f"color:{COLORS['text_secondary']}; font-size:12px;"
+        )
+        self._interrupteur_collecteur = ToggleSwitch(checked=True)
+        infobulle_interrupteur = (
+            "Activé : le serveur note son état toutes les 20 secondes et garde "
+            "environ 3 jours, même application fermée.\n"
+            "Coupé : plus aucune écriture sur le disque du serveur ; les courbes "
+            "ne couvrent que la dernière heure (mémoire de Glances, puis relevés "
+            "en direct). L'historique déjà noté est conservé.\n"
+            "Une relance de toute la pile Glances (depuis Dockge, ou en rejouant "
+            "l'étape du parcours) le réactive : l'interrupteur le montrera."
+        )
+        self._libelle_interrupteur.setToolTip(infobulle_interrupteur)
+        self._interrupteur_collecteur.setToolTip(infobulle_interrupteur)
+        self._interrupteur_collecteur.toggled.connect(self._on_interrupteur_collecteur)
+        fenetre_layout.addWidget(self._libelle_interrupteur)
+        fenetre_layout.addWidget(self._interrupteur_collecteur)
         contenu_layout.addWidget(fenetre_row)
+        self._libelle_interrupteur.setVisible(False)
+        self._interrupteur_collecteur.setVisible(False)
 
         # Visible seulement si le collecteur serveur (brique 75) est détecté :
         # c'est lui qui porte de vrais horodatages ; sans lui, l'historique
@@ -725,8 +783,12 @@ class DashboardPage(QWidget):
 
         bloc_charge, self._courbe_charge = _bloc_courbe("Charge moyenne (5 min)")
         contenu_layout.addWidget(bloc_charge)
-        bloc_reseau, self._courbe_reseau = _bloc_courbe("Débit réseau")
-        contenu_layout.addWidget(bloc_reseau)
+        # Mémoire vive (+ swap s'il existe) : vient de Glances comme les autres
+        # courbes, donc survit à la fermeture de l'appli quand le collecteur
+        # tourne (la tuile « Mémoire » de la Vue d'ensemble, elle, ne garde
+        # que les dernières minutes).
+        bloc_memoire, self._courbe_memoire = _bloc_courbe("Mémoire vive")
+        contenu_layout.addWidget(bloc_memoire)
         bloc_disque, self._courbe_disque = _bloc_courbe("Débit disque")
         contenu_layout.addWidget(bloc_disque)
         bloc_temperature, self._courbe_temperature = _bloc_courbe("Température maximale")
@@ -907,6 +969,38 @@ class DashboardPage(QWidget):
         self._refresh_pending = {"ps"}
         self._ssh.run_async(
             _CMD_PS, lambda result, g=generation: self._on_ps(result, g)
+        )
+        self._lire_reseau_hote()
+
+    # ------------------------------------------- débit réseau du serveur
+    def _lire_reseau_hote(self) -> None:
+        """Relit les compteurs réseau du serveur (à chaque rafraîchissement)."""
+        if self._lecture_reseau_en_cours:
+            return
+        self._lecture_reseau_en_cours = True
+        self._ssh.run_async(
+            glances.CMD_RESEAU_HOTE,
+            lambda result, s=self._session_generation: self._on_reseau_hote(result, s),
+        )
+
+    def _on_reseau_hote(self, result, session: int) -> None:
+        if session != self._session_generation:
+            return
+        self._lecture_reseau_en_cours = False
+        if result.exit_code != 0:
+            return  # lecture ratée : on garde la dernière valeur affichée
+        lecture = glances.parser_reseau_hote(result.stdout)
+        debit = glances.debit_reseau_hote(self._reseau_avant, lecture)
+        if lecture is not None:
+            self._reseau_avant = lecture
+        if debit is None:
+            return  # première lecture (ou serveur redémarré) : rien à comparer
+        recu, envoye = debit
+        self._hist_reseau.append(recu + envoye)
+        self._tuile_reseau.definir(
+            glances.formater_kbps(recu + envoye), list(self._hist_reseau),
+            "Débit de la carte réseau du serveur, entre deux rafraîchissements",
+            detail=f"↓ {glances.formater_kbps(recu)} · ↑ {glances.formater_kbps(envoye)}",
         )
 
     def _finish_refresh_part(self, generation: int, part: str) -> None:
@@ -1170,15 +1264,29 @@ class DashboardPage(QWidget):
             self._glances_absent_label.setVisible(not conteneur)
             self._glances_contenu.setVisible(bool(conteneur))
         self._collecteur_historique_conteneur = collecteur
+        self._maj_interrupteur_collecteur(glances.etat_collecteur(self._containers))
         self._label_periode_historique.setVisible(bool(collecteur))
         self._maj_disponibilite_fenetres(bool(collecteur))
-        if collecteur:
+        if not collecteur:
+            # Collecteur disparu : s'il revient, son fichier sera relu en entier.
+            self._historique_serveur_complet = False
+        else:
+            # Collecteur (re)venu : s'il repart un jour, Glances sera relu.
+            self._historique_glances_lu = False
+        if conteneur and not collecteur and not self._historique_glances_lu:
+            self._charger_historique_glances(conteneur)
+        if collecteur and not self._lecture_historique_en_cours:
             # Le collecteur est la source unique : plus de sondage direct de
             # Glances tant qu'il est détecté (tuiles, courbes ET arbres
-            # processus/S.M.A.R.T. viennent tous du même fichier).
+            # processus viennent tous du même fichier).
+            increment = self._historique_serveur_complet
+            self._lecture_historique_en_cours = True
             self._ssh.run_async(
-                self._chemin_historique_serveur(),
-                lambda result, g=generation: self._on_historique_serveur(result, g),
+                glances.commande_lecture_historique_serveur(
+                    self._dossier_historique_serveur(), complet=not increment
+                ),
+                lambda result, s=self._session_generation, inc=increment:
+                    self._on_historique_serveur(result, s, inc),
             )
         elif conteneur and not self._glances_busy:
             self._glances_busy = True
@@ -1187,6 +1295,95 @@ class DashboardPage(QWidget):
                 glances.build_snapshot_cmd(conteneur),
                 lambda result, g=generation: self._on_glances_snapshot(result, g),
             )
+
+    def _charger_historique_glances(self, conteneur: str) -> None:
+        """Sans collecteur : charge ce que Glances 5 garde en mémoire (les ~50
+        dernières minutes en sont retenues),
+        pour que les courbes ne repartent pas de zéro à chaque connexion."""
+        self._historique_glances_lu = True
+        self._ssh.run_async(
+            glances.build_historique_glances_cmd(conteneur),
+            lambda result, s=self._session_generation: self._on_historique_glances(result, s),
+        )
+
+    def _on_historique_glances(self, result, session: int) -> None:
+        if session != self._session_generation or self._collecteur_historique_conteneur:
+            return  # autre serveur, ou le collecteur a repris la main entre-temps
+        if result.exit_code != 0:
+            return  # Glances injoignable : les relevés en direct suffiront
+        importes = glances.points_depuis_historique_glances(result.stdout)
+        if not importes:
+            return
+        self._glances_historique = glances.inserer_historique_glances(
+            self._glances_historique, importes
+        )
+        self._rendre_courbes()
+
+    # ------------------------------------- interrupteur du collecteur serveur
+    def _maj_interrupteur_collecteur(self, etat: str) -> None:
+        """Aligne l'interrupteur sur l'état réel du collecteur ("" = absent)."""
+        present = bool(etat)
+        self._libelle_interrupteur.setVisible(present)
+        self._interrupteur_collecteur.setVisible(present)
+        if not present or self._interrupteur_en_cours:
+            return
+        self._maj_interrupteur = True
+        try:
+            self._interrupteur_collecteur.setChecked(etat == "marche")
+        finally:
+            self._maj_interrupteur = False
+
+    def _on_interrupteur_collecteur(self, active: bool) -> None:
+        if self._maj_interrupteur or self._interrupteur_en_cours:
+            return
+        cmd = glances.commande_interrupteur_collecteur(active)
+        if active:
+            titre = "Reprendre l'historique serveur"
+            description = (
+                "Relancer le collecteur : le serveur notera de nouveau son état "
+                "toutes les 20 secondes. La période où il était coupé restera vide."
+            )
+        else:
+            titre = "Mettre en pause l'historique serveur"
+            description = (
+                "Arrêter le collecteur : plus aucune écriture sur le disque du "
+                "serveur. Glances continue de tourner et l'historique déjà noté "
+                "est conservé. Les courbes ne couvriront plus que la dernière heure."
+            )
+        if not confirm_action(self, titre, description, cmd, danger=False):
+            # Annulé : l'interrupteur revient où il était.
+            self._maj_interrupteur = True
+            try:
+                self._interrupteur_collecteur.setChecked(not active)
+            finally:
+                self._maj_interrupteur = False
+            return
+        self._interrupteur_en_cours = True
+        session = self._session_generation
+
+        def on_done(result):
+            if session != self._session_generation:
+                return
+            self._interrupteur_en_cours = False
+            if result.exit_code != 0:
+                show_error(
+                    self,
+                    "Échec : " + titre[0].lower() + titre[1:],
+                    result.stderr.strip() or f"Code de retour {result.exit_code}.",
+                )
+            else:
+                evenement = getattr(self._services, "evenement", None)
+                if evenement is not None:
+                    evenement(
+                        "supervision",
+                        "Historique serveur relancé" if active
+                        else "Historique serveur mis en pause",
+                        "info", "",
+                    )
+            # L'état réel (relu par `docker ps`) remet l'interrupteur à sa place.
+            self._refresh_after_actions()
+
+        self._ssh.run_async(cmd, on_done)
 
     def _maj_disponibilite_fenetres(self, dispo: bool) -> None:
         """Grise/dégrise les fenêtres 12h/1j/3j (brique 76) selon que le
@@ -1217,17 +1414,27 @@ class DashboardPage(QWidget):
         self._fenetre_secondes = glances.FENETRES_HISTORIQUE[index][1]
         self._rendre_courbes()
 
-    def _chemin_historique_serveur(self) -> str:
+    def _dossier_historique_serveur(self) -> str:
         stacks_dir = str(self._config.get("stacks_dir") or "/opt/stacks")
-        chemin = posixpath.join(stacks_dir, "glances/historique/historique.json")
-        return f"cat {shlex.quote(chemin)}"
+        return posixpath.join(stacks_dir, "glances/historique")
 
-    def _on_historique_serveur(self, result, generation: int):
-        if generation != self._refresh_generation:
+    def _on_historique_serveur(self, result, session: int, increment: bool):
+        # Filtré par SESSION (connexion / profil) et non par rafraîchissement :
+        # la lecture complète peut durer plus d'un tour sur une ligne lente, et
+        # la jeter à chaque nouveau tour empêcherait de jamais la terminer.
+        if session != self._session_generation:
             return
+        self._lecture_historique_en_cours = False
         if result.exit_code != 0:
             return  # fichier pas encore écrit par le conteneur, ou coupure — on réessaiera
         points, dernier = glances.parser_fichier_historique_serveur(result.stdout)
+        if increment:
+            points, trou = glances.fusionner_points(self._glances_historique, points)
+            if trou:
+                # Des points ont pu être manqués (veille du PC…) : relecture complète au prochain tour.
+                self._historique_serveur_complet = False
+        else:
+            self._historique_serveur_complet = True
         self._glances_historique = points
         if points:
             self._appliquer_point(points[-1])
@@ -1276,8 +1483,9 @@ class DashboardPage(QWidget):
         temperature = point.get("temperature_max", 0.0)
         if point.get("temperature_label"):
             self._tuile_capteurs.definir(
-                f"{temperature:.0f} °C", [p.get("temperature_max", 0.0) for p in recents],
-                bulle, detail=point["temperature_label"],
+                f"{temperature:.0f} °C",
+                [p["temperature_max"] for p in glances.points_avec(recents, "temperature_max")],
+                bulle, detail=glances.libelle_capteur(point["temperature_label"]),
                 niveau=glances.niveau_temperature(temperature),
             )
         else:
@@ -1288,14 +1496,6 @@ class DashboardPage(QWidget):
             f"{charge_pct:.0f} %", [p.get("charge_pct", 0.0) for p in recents], bulle,
             detail=f"load average {point.get('charge_min5', 0.0):.2f}".replace(".", ","),
             niveau=glances.niveau_charge(charge_pct / 100),
-        )
-
-        rx = point.get("reseau_rx_kbps", 0.0)
-        tx = point.get("reseau_tx_kbps", 0.0)
-        self._tuile_reseau.definir(
-            glances.formater_kbps(rx + tx),
-            [p.get("reseau_rx_kbps", 0.0) + p.get("reseau_tx_kbps", 0.0) for p in recents],
-            bulle, detail=f"↓ {glances.formater_kbps(rx)} · ↑ {glances.formater_kbps(tx)}",
         )
 
     def _appliquer_dernier(self, dernier: dict):
@@ -1332,23 +1532,31 @@ class DashboardPage(QWidget):
             horodatages=horodatages,
         )
 
-        # Plancher à 128 Ko/s : un serveur calme (quelques octets échangés) ne
-        # doit pas s'afficher comme un pic dramatique — voir la docstring de
-        # `GraphiqueCourbe.definir`. `miroir=True` : réception ET émission ne
-        # se croisent jamais (l'une monte, l'autre descend), donc ne peuvent
-        # plus se cacher l'une l'autre comme deux lignes superposées.
-        rx_hist = [p.get("reseau_rx_kbps", 0.0) for p in historique]
-        tx_hist = [p.get("reseau_tx_kbps", 0.0) for p in historique]
-        self._courbe_reseau.definir(
-            [(rx_hist, COLORS["primary"]), (tx_hist, COLORS["accent"])],
-            legende=[("réception", COLORS["primary"]), ("émission", COLORS["accent"])],
-            format_valeur=glances.formater_kbps,
-            plancher_amplitude=128.0,
-            horodatages=horodatages,
-            miroir=True,
+        # Mémoire : seulement les points qui la portent (un collecteur pas encore
+        # mis à jour n'en écrit pas) — la courbe commence au premier point
+        # mesuré au lieu de plonger à 0 %. Le swap n'apparaît que si le serveur
+        # en a (clé absente sinon).
+        points_memoire = glances.points_avec(historique, "memoire_pct")
+        series_memoire = [([p["memoire_pct"] for p in points_memoire], COLORS["accent_alt"])]
+        legende_memoire = [("mémoire vive", COLORS["accent_alt"])]
+        if any("swap_pct" in p for p in points_memoire):
+            series_memoire.append(
+                ([float(p.get("swap_pct", 0.0)) for p in points_memoire], COLORS["warning"])
+            )
+            legende_memoire.append(("swap", COLORS["warning"]))
+        self._courbe_memoire.definir(
+            series_memoire,
+            legende=legende_memoire if len(series_memoire) > 1 else None,
+            format_valeur=lambda v: f"{v:.0f} %",
+            plancher_amplitude=20.0,
+            horodatages=[p.get("horodatage", "") for p in points_memoire],
         )
 
-        # Même traitement miroir que le réseau : la courbe de débit disque
+        # Plancher à 128 Ko/s : un disque calme ne doit pas s'afficher comme un
+        # pic dramatique — voir la docstring de `GraphiqueCourbe.definir`.
+        # `miroir=True` : lecture et écriture ne se croisent jamais (l'une
+        # monte, l'autre descend) et ne peuvent plus se cacher l'une l'autre.
+        # La courbe de débit disque
         # est celle où le recouvrement des deux lignes se voyait le plus
         # (constaté par Yannis — une pointe de lecture masquait l'écriture).
         lecture_hist = [p.get("disque_lecture_kbps", 0.0) for p in historique]
@@ -1362,12 +1570,14 @@ class DashboardPage(QWidget):
             miroir=True,
         )
 
-        temperature_hist = [p.get("temperature_max", 0.0) for p in historique]
+        # Seulement les points qui portent une température : l'historique lu
+        # dans la mémoire de Glances n'en a pas (Glances ne la garde pas).
+        points_temperature = glances.points_avec(historique, "temperature_max")
         self._courbe_temperature.definir(
-            [(temperature_hist, COLORS["danger"])],
+            [([p["temperature_max"] for p in points_temperature], COLORS["danger"])],
             format_valeur=lambda v: f"{v:.0f} °C",
             plancher_amplitude=10.0,
-            horodatages=horodatages,
+            horodatages=[p.get("horodatage", "") for p in points_temperature],
         )
 
     def _selectionner_application(self, application_id: str):

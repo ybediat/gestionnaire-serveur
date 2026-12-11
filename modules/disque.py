@@ -113,6 +113,7 @@ from core.backup_distant import (
     build_list_cmd,
     build_pull_cmd,
     build_push_cmd,
+    expliquer_echec_ssh,
     cible_distante,
     dossiers_a_repliquer,
 )
@@ -694,6 +695,16 @@ class _Step:
     # Ligne de journal qui remplace la commande (brique 70) : une écriture de
     # fichier embarque tout le fichier, illisible dans le dock Journal.
     resume: str | None = None
+
+
+def _detail_echec_rsync(res) -> str:
+    """Libellé d'historique pour un échec de rsync vers le second serveur :
+    l'explication rédigée si le cas est connu, sinon le seul code de retour."""
+    explication = expliquer_echec_ssh(res.stderr or "")
+    if explication:
+        # Première phrase seulement : l'historique reste une ligne courte.
+        return explication.split("\n", 1)[0]
+    return f"La copie a échoué (code {res.exit_code})."
 
 
 class _ContenuDistantDialog(QDialog):
@@ -1656,7 +1667,10 @@ class DisquePage(QWidget):
             self._btn_pousser.setEnabled(True)
             echec = res.exit_code != 0
             if echec:
-                detail = (res.stderr or "").strip() or f"code {res.exit_code}"
+                brut = (res.stderr or "").strip()
+                # Message rédigé pour les échecs SSH connus (identité du second
+                # serveur changée, clé refusée…), sinon la sortie de rsync.
+                detail = expliquer_echec_ssh(brut, cible) or brut or f"code {res.exit_code}"
                 show_error(self, "Poussée échouée", detail)
             self._tracer_hors_site(echec, res)
 
@@ -1675,7 +1689,8 @@ class DisquePage(QWidget):
         evenement = getattr(self._services, "evenement", None)
         if evenement is None:
             return
-        detail = ((res.stderr or "").strip()[:200] or f"code {res.exit_code}") if echec else ""
+        # Jamais de sortie serveur dans l'historique : un libellé rédigé seulement.
+        detail = _detail_echec_rsync(res) if echec else ""
         evenement(
             "sauvegarde_distante",
             "Poussée manuelle vers le second serveur : "
@@ -1700,9 +1715,10 @@ class DisquePage(QWidget):
         def apres(res):
             self._btn_voir_distant.setEnabled(cible_distante(self._config) is not None)
             if res.exit_code != 0:
+                brut = (res.stderr or "").strip()
                 show_error(
                     self, "Lecture du second serveur",
-                    (res.stderr or "").strip() or f"code {res.exit_code}",
+                    expliquer_echec_ssh(brut, cible) or brut or f"code {res.exit_code}",
                 )
                 return
             self._dlg_distant = _ContenuDistantDialog(self, cible, res.stdout or "")
@@ -1739,7 +1755,8 @@ class DisquePage(QWidget):
             self._btn_recuperer.setEnabled(cible_distante(self._config) is not None)
             echec = res.exit_code != 0
             if echec:
-                detail = (res.stderr or "").strip() or f"code {res.exit_code}"
+                brut = (res.stderr or "").strip()
+                detail = expliquer_echec_ssh(brut, cible) or brut or f"code {res.exit_code}"
                 show_error(self, "Récupération échouée", detail)
             self._tracer_recuperation(echec, res)
 
@@ -1751,7 +1768,8 @@ class DisquePage(QWidget):
         evenement = getattr(self._services, "evenement", None)
         if evenement is None:
             return
-        detail = ((res.stderr or "").strip()[:200] or f"code {res.exit_code}") if echec else ""
+        # Jamais de sortie serveur dans l'historique : un libellé rédigé seulement.
+        detail = _detail_echec_rsync(res) if echec else ""
         evenement(
             "sauvegarde_distante",
             "Récupération depuis le second serveur : "

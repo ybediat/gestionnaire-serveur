@@ -422,11 +422,12 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r"cat > \S+/mailpit/ui-auth", "", 0),                   # mot de passe de l'interface Mailpit (catalogue)
     (r"cat > \S+/opencloud/config/proxy\.yaml", "", 0),      # routes caldav/carddav (catalogue)
     (r"cat > \S+/collecte\.py", "", 0),                      # script du collecteur (brique 75)
-    # Lecture du fichier écrit par le collecteur (brique 75) — regex spécifique
-    # AVANT toute regex `cat` générique qui la capterait sinon (aucune ici pour
-    # l'instant, mais même prudence que le reste du module).
-    (r"cat \S*glances/historique/historique\.json",
-     "fichier:glances_historique_serveur.json", 0),
+    # Lecture de l'historique du collecteur (brique 75, format ligne par ligne
+    # depuis le 08/12/2026 : `core.glances.commande_lecture_historique_serveur`).
+    # Même réponse pour la lecture complète et l'incrémentale (rien de neuf).
+    # Regex spécifique AVANT toute regex `cat` générique qui la capterait sinon.
+    (r"glances/historique/historique\.jsonl \]; then",
+     "fichier:glances_historique_serveur_jsonl.txt", 0),
     # .env des stacks du catalogue : root:docker en 640 — `docker compose`,
     # lancé sans sudo, doit le lire (un 600 root donnait « permission denied »).
     (r"chgrp docker \S*\.env", "", 0),
@@ -682,9 +683,17 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r"docker ps -a --no-trunc --format '\{\{json \.\}\}'",
      "fichier:docker_ps_dashboard.txt", 0),
     # Supervision Glances (marge dashboard) : un seul aller-retour groupé
-    # (`/api/4/all`) via `docker exec … python3 -c "urllib.request…"`, même
-    # idiome que les boutons de `core/services_exemples.py::_GLANCES`.
-    (r"docker exec glances python3 -c.*api/4/all",
+    # (plugins utiles, API 5 puis 4) via `docker exec … python3 -c "…"`, même
+    # idiome que les boutons de `core/services_exemples.py::_GLANCES`. `(?s)` :
+    # le script passé à python3 tient sur plusieurs lignes.
+    # Compteurs réseau du serveur (tuile « Réseau » du Tableau de bord). Réponse
+    # figée : en simulation, le débit calculé reste à 0, ce qui est juste.
+    (r"^cat /proc/uptime /proc/net/dev$", "fichier:proc_net_dev.txt", 0),
+    # Historique en mémoire de Glances 5 (lu sans collecteur) : AVANT l'entrée
+    # générique ci-dessous, qui le capterait sinon.
+    (r"(?s)docker exec glances python3 -c.*/history",
+     "fichier:glances_historique_memoire.json", 0),
+    (r"(?s)docker exec glances python3 -c.*61208/api/",
      "fichier:glances_api_all.txt", 0),
     # Page Applications : résolution et lectures strictement passives du
     # stockage sélectionné. À placer avant les `df`/`du` génériques plus bas.
@@ -949,6 +958,10 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r"rsync -e .*--list-only", "fichier:rsync_list_distant.txt", 0),
     (r"rsync -e .*--ignore-existing", "", 0),
     (r"rsync -e .*--no-perms", "", 0),
+    # Identité du second serveur (11/12/2026) : lecture de ses clés d'hôte
+    # publiques, puis écriture du known_hosts dédié sur le primaire.
+    (r"^cat /etc/ssh/ssh_host_\*_key\.pub$", "fichier:cles_hote_second_serveur.txt", 0),
+    (r"umask 077 && mkdir -p .*\.backup-distant.* && cat > .*known_hosts\.tmp", "", 0),
     # Assistant d'installation — parcours de démonstration (brique 12). Placé
     # AVANT les génériques (`^\s*true`, `\becho\b`). `command -v htop`, la
     # condition `systemctl get-default` et le check `is-active cron` passent, eux,

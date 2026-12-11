@@ -82,9 +82,15 @@ from core import backup_sources
 from core.backup_distant import (
     DOSSIER_DISTANT_DEFAUT,
     UTILISATEUR_DISTANT_DEFAUT,
+    CMD_LIRE_CLES_HOTE,
     CibleDistante,
+    build_ecrire_known_hosts_cmd,
     build_push_cmd,
     construire_script_compte_distant,
+    contenu_known_hosts,
+    empreinte_sha256,
+    expliquer_echec_ssh,
+    lire_cles_hote,
     hote_connexion_est_local,
     normaliser_dossier_distant,
     normaliser_hote_distant,
@@ -4873,8 +4879,9 @@ class InstallationPage(QWidget):
             )
             engine.emettre_sortie(
                 etape.etape_id,
-                "Mode simulation : lecture de la clé sur le primaire et création "
-                "du compte restreint sur le second serveur simulées (succès).",
+                "Mode simulation : lecture de la clé sur le primaire, création "
+                "du compte restreint et mémorisation de l'identité du second "
+                "serveur simulées (succès).",
             )
             engine.marquer_reussie(etape.etape_id)
             return
@@ -4956,10 +4963,65 @@ class InstallationPage(QWidget):
                 f"Compte « {compte} » créé sur le second serveur, restreint à rsync "
                 f"vers {dossier}. Rétention posée : {jours} jours (indépendante du primaire).",
             )
-            engine.marquer_reussie(etape.etape_id)
+            # Le compte est prêt : il reste à faire connaître au primaire
+            # l'identité (clé d'hôte) du second serveur.
+            self._memoriser_identite_second(engine, etape, chemin_cle)
 
         engine.emettre_sortie(etape.etape_id, "Création du compte restreint sur le second serveur…")
         self._ssh_second.run_async(cmd, apres, input_data=mdp)
+
+    def _memoriser_identite_second(self, engine, etape, chemin_cle):
+        """Épingle la clé d'hôte du second serveur dans le known_hosts DÉDIÉ
+        de la réplication, sur le primaire (voir `core/backup_distant.py`).
+
+        Les clés sont lues par la connexion de l'APPLI au second serveur, dont
+        l'identité est déjà vérifiée par l'appli : le primaire n'a donc plus à
+        faire confiance à ce qu'il reçoit à sa première connexion, et un
+        ancien `~/.ssh/known_hosts` (serveur réinstallé) n'intervient plus.
+        Rejouer l'étape remplace simplement le fichier : c'est le geste prévu
+        quand le second serveur a été réinstallé.
+        """
+
+        def apres_lecture(res):
+            cles = lire_cles_hote(res.stdout if res.exit_code == 0 else "")
+            if not cles:
+                engine.marquer_echouee(
+                    etape.etape_id,
+                    "Impossible de lire l'identité SSH du second serveur "
+                    "(/etc/ssh/ssh_host_*_key.pub). Le compte est créé, mais la "
+                    "liaison ne pourra pas être vérifiée sans elle.",
+                )
+                return
+
+            def apres_ecriture(res2):
+                if res2.exit_code != 0:
+                    detail = (res2.stderr or "").strip() or f"code {res2.exit_code}"
+                    engine.marquer_echouee(
+                        etape.etape_id,
+                        "Impossible d'enregistrer l'identité du second serveur sur "
+                        f"le serveur principal ({detail}).",
+                    )
+                    return
+                empreintes = ", ".join(
+                    f"{type_cle} {empreinte_sha256(blob)}" for type_cle, blob in cles
+                )
+                engine.emettre_sortie(
+                    etape.etape_id,
+                    "Identité du second serveur mémorisée sur le serveur principal "
+                    f"({empreintes}).",
+                )
+                engine.marquer_reussie(etape.etape_id)
+
+            self._ssh.run_async(
+                build_ecrire_known_hosts_cmd(chemin_cle),
+                apres_ecriture,
+                input_data=contenu_known_hosts(cles),
+            )
+
+        engine.emettre_sortie(
+            etape.etape_id, "Lecture de l'identité SSH du second serveur…"
+        )
+        self._ssh_second.run_async(CMD_LIRE_CLES_HOTE, apres_lecture)
 
     def _action_verifier_liaison_backup_distant(self, engine, etape):
         """Rejoue `build_push_cmd` avec un fichier de test, depuis le primaire.
@@ -4999,15 +5061,25 @@ class InstallationPage(QWidget):
         # part donc du chemin de clé, déjà résolu en ABSOLU par `readlink -f`
         # à l'étape précédente, plutôt que d'écrire un nouveau `~/...`.
         dossier_test = cible.key_path.rsplit("/", 1)[0] + "/test-liaison"
-        push_cmd = build_push_cmd(cible, [dossier_test])
+        # `stricte=True` : le known_hosts dédié vient d'être écrit par l'étape
+        # précédente, il doit suffire — aucune clé apprise à la volée ici.
+        push_cmd = build_push_cmd(cible, [dossier_test], stricte=True)
+        d = shlex.quote(dossier_test)
+        f = shlex.quote(dossier_test + "/test.txt")
+        # Pas de `rm -r` (interdit, CLAUDE.md) : un seul fichier connu, puis
+        # `rmdir` du dossier vide. Le ménage se fait même si l'envoi échoue,
+        # et le code de rsync est conservé pour le diagnostic.
         script = (
-            f"rm -rf {dossier_test} && mkdir -p {dossier_test} && "
-            f"date > {dossier_test}/test.txt && {push_cmd} && rm -rf {dossier_test}"
+            f"mkdir -p {d} && date > {f} && {{ {push_cmd}; code=$?; "
+            f"rm -f {f}; rmdir {d} 2>/dev/null; exit $code; }}"
         )
 
         def apres(res):
             if res.exit_code != 0:
-                detail = (res.stderr or "").strip() or (res.stdout or "").strip() or f"code {res.exit_code}"
+                brut = (res.stderr or "").strip() or (res.stdout or "").strip()
+                # Message rédigé si le cas est connu (identité changée, clé
+                # refusée, port fermé…) ; sinon la sortie brute de rsync.
+                detail = expliquer_echec_ssh(brut, cible) or brut or f"code {res.exit_code}"
                 engine.marquer_echouee(etape.etape_id, f"Liaison échouée : {detail}")
                 return
             engine.emettre_sortie(

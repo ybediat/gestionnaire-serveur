@@ -1,7 +1,7 @@
 """Tests de `core/glances.py` — supervision avancée (marge dashboard).
 
 Logique pure, sans Qt : détection, construction de commande, parseurs de
-`/api/4/all`, agrégats et historique borné.
+l'API 5 de Glances, agrégats et historique borné.
 """
 import os
 
@@ -89,7 +89,9 @@ def test_detecter_collecteur_absent():
 def test_build_snapshot_cmd_quote_le_nom_du_conteneur():
     cmd = build_snapshot_cmd("glances; rm -rf /")
     assert "docker exec" in cmd
-    assert "api/4/all" in cmd
+    # Glances 5 uniquement ; jamais `/all` (trop lourd).
+    assert "61208/api/5/" in cmd
+    assert "api/4" not in cmd and "/all" not in cmd
     # Un nom hostile est neutralisé par shlex.quote (argument unique, jamais
     # interprété par le shell) — et non injecté sans guillemets.
     assert "'glances; rm -rf /'" in cmd
@@ -286,3 +288,268 @@ def test_filtrer_historique_recent_tolere_un_horodatage_illisible():
     # Le dernier point est lisible : sert de référence ; l'illisible est
     # gardé (pas de trou silencieux) plutôt que rejeté sans raison.
     assert filtrer_historique_recent(historique, 60) == historique
+
+
+# ------------------------------- mémoire, Glances 5, filtres (08/12/2026)
+from core.glances import (  # noqa: E402
+    commande_lecture_historique_serveur,
+    disque_entier,
+    fusionner_points,
+    interface_physique,
+    points_avec,
+    LIGNES_INCREMENT,
+    MAX_POINTS_SERVEUR,
+)
+
+
+def test_snapshot_lit_memoire_et_swap():
+    snap = parser_snapshot(_fixture("glances_api_all.txt"))
+    assert snap.memoire_pct == 38.5
+    assert snap.swap_pct == 0.0
+    point = point_depuis_snapshot(snap, horodatage="2026-12-08T10:00:00")
+    assert point["memoire_pct"] == 38.5
+    assert point["swap_pct"] == 0.0
+
+
+def test_snapshot_sans_swap_ni_memoire_ne_pose_pas_de_cle():
+    """Pas de swap (total nul) ou plugin absent : aucune clé, pas de faux 0 %."""
+    snap = parser_snapshot('{"load": {"min5": 1, "cpucore": 2}, '
+                           '"memswap": {"total": 0, "percent": 0}}')
+    assert snap.memoire_pct is None and snap.swap_pct is None
+    point = point_depuis_snapshot(snap, horodatage="2026-12-08T10:00:00")
+    assert "memoire_pct" not in point and "swap_pct" not in point
+
+
+def test_snapshot_memoire_hors_bornes_ignoree():
+    snap = parser_snapshot('{"mem": {"percent": 250}}')
+    assert snap.memoire_pct is None
+
+
+def test_debit_glances_5_le_champ_est_deja_un_debit():
+    """Glances 5 : `bytes_recv` est déjà en octets/s (le cumul est à part)."""
+    texte = ('{"network": [{"interface_name": "eth0", "bytes_recv": 2048, '
+             '"bytes_recv_cumul": 999999, "bytes_sent": 1024, "bytes_sent_cumul": 5}]}')
+    snap = parser_snapshot(texte)
+    assert snap.reseau[0].rx_kbps == 2.0
+    assert snap.reseau[0].tx_kbps == 1.0
+
+
+def test_interfaces_docker_et_vpn_exclues_du_total():
+    texte = ('{"network": ['
+             '{"interface_name": "eth0", "bytes_recv": 1024, "bytes_sent": 0},'
+             '{"interface_name": "docker0", "bytes_recv": 1024, "bytes_sent": 0},'
+             '{"interface_name": "veth12ab", "bytes_recv": 1024, "bytes_sent": 0},'
+             '{"interface_name": "wg0", "bytes_recv": 1024, "bytes_sent": 0}]}')
+    rx, _tx = total_reseau_kbps(parser_snapshot(texte).reseau)
+    assert rx == 1.0
+
+
+def test_partitions_et_volumes_chiffres_exclus_du_total():
+    """sda + sda2 + dm-0 portent les MÊMES octets : seul le disque entier compte."""
+    texte = ('{"diskio": ['
+             '{"disk_name": "sda", "read_bytes": 1024, "write_bytes": 0},'
+             '{"disk_name": "sda2", "read_bytes": 1024, "write_bytes": 0},'
+             '{"disk_name": "dm-0", "read_bytes": 1024, "write_bytes": 0}]}')
+    lecture, _ecriture = total_diskio_kbps(parser_snapshot(texte).disques_io)
+    assert lecture == 1.0
+
+
+def test_noms_inattendus_tout_compter_plutot_que_rien():
+    texte = '{"diskio": [{"disk_name": "zz9", "read_bytes": 2048}]}'
+    lecture, _ = total_diskio_kbps(parser_snapshot(texte).disques_io)
+    assert lecture == 2.0
+
+
+def test_disque_entier():
+    for nom in ("sda", "SDB", "vda", "nvme0n1", "mmcblk0"):
+        assert disque_entier(nom), nom
+    for nom in ("sda1", "nvme0n1p2", "mmcblk0p1", "dm-0", "loop3", ""):
+        assert not disque_entier(nom), nom
+
+
+def test_interface_physique():
+    assert interface_physique("enp3s0") and interface_physique("eth0")
+    assert not interface_physique("br-1234") and not interface_physique("lo")
+
+
+def test_points_avec_ignore_les_anciens_points():
+    historique = [{"horodatage": "a"}, {"horodatage": "b", "memoire_pct": 40.0},
+                  {"horodatage": "c", "memoire_pct": True}]
+    assert points_avec(historique, "memoire_pct") == [{"horodatage": "b", "memoire_pct": 40.0}]
+
+
+def test_commande_lecture_historique_complete_et_incrementale():
+    complete = commande_lecture_historique_serveur("/opt/stacks/glances/historique/", True)
+    increment = commande_lecture_historique_serveur("/opt/stacks/glances/historique", False)
+    # Lecture complète bornée à 3 jours : le fichier peut en contenir 4 avant compactage.
+    assert f"tail -n {MAX_POINTS_SERVEUR} /opt/stacks/glances/historique/historique.jsonl" in complete
+    assert f"tail -n {LIGNES_INCREMENT} /opt/stacks/glances/historique/historique.jsonl" in increment
+    # Repère protégé : sans guillemets, `#` ouvrirait un commentaire shell.
+    assert "echo '#jsonl'" in increment
+    # Repli sur l'ancien fichier d'un collecteur pas encore remis à jour.
+    assert "else cat /opt/stacks/glances/historique/historique.json; fi" in increment
+
+
+def test_commande_lecture_historique_dossier_hostile_quote():
+    cmd = commande_lecture_historique_serveur("/srv/a b;rm", True)
+    assert "'/srv/a b;rm'/historique.jsonl" in cmd
+
+
+def test_parser_historique_format_ligne_par_ligne():
+    points, dernier = parser_fichier_historique_serveur(
+        _fixture("glances_historique_serveur_jsonl.txt")
+    )
+    assert len(points) == 4
+    assert dernier["processus"][0]["nom"] == "docker-proxy"
+    assert "memoire_pct" not in points[0]
+    assert points[-1]["memoire_pct"] == 39.1
+
+
+def test_parser_historique_ligne_coupee_et_dernier_absent():
+    texte = '#jsonl\n\n{"horodatage": "1", "charge_pct": 5}\n{"horodatage": "2", "cha\n'
+    points, dernier = parser_fichier_historique_serveur(texte)
+    assert points == [{"horodatage": "1", "charge_pct": 5}]
+    assert dernier == {}
+
+
+def test_fusionner_points_ajoute_seulement_les_nouveaux():
+    existants = [_point("2026-12-08T10:00:00"), _point("2026-12-08T10:00:20")]
+    nouveaux = [_point("2026-12-08T10:00:20"), _point("2026-12-08T10:00:40")]
+    fusion, trou = fusionner_points(existants, nouveaux)
+    assert [p["horodatage"] for p in fusion] == [
+        "2026-12-08T10:00:00", "2026-12-08T10:00:20", "2026-12-08T10:00:40"]
+    assert not trou
+
+
+def test_fusionner_points_signale_un_trou():
+    """Toutes les lignes reçues sont postérieures au dernier point connu :
+    des points ont pu être manqués entre les deux → relecture complète."""
+    existants = [_point("2026-12-08T10:00:00")]
+    nouveaux = [_point(f"2026-12-08T12:{i:02d}:00") for i in range(LIGNES_INCREMENT)]
+    fusion, trou = fusionner_points(existants, nouveaux)
+    assert trou
+    assert len(fusion) == 1 + LIGNES_INCREMENT
+
+
+def test_fusionner_points_borne_la_taille():
+    existants = [_point(f"2026-12-08T10:00:{i:02d}") for i in range(5)]
+    nouveaux = [_point("2026-12-08T10:01:00")]
+    fusion, _ = fusionner_points(existants, nouveaux, max_points=3)
+    assert len(fusion) == 3 and fusion[-1]["horodatage"] == "2026-12-08T10:01:00"
+
+
+# ------------------- interrupteur + historique en mémoire de Glances 5 (08/12/2026)
+from core.glances import (  # noqa: E402
+    build_historique_glances_cmd,
+    commande_interrupteur_collecteur,
+    etat_collecteur,
+    inserer_historique_glances,
+    points_depuis_historique_glances,
+)
+
+
+def test_etat_collecteur_compte_aussi_l_arret():
+    assert etat_collecteur([_Conteneur("glances_historique", "python:3-alpine")]) == "marche"
+    assert etat_collecteur([_Conteneur("glances_historique", "python:3-alpine", running=False)]) == "arret"
+    assert etat_collecteur([_Conteneur("glances", "nicolargo/glances:latest")]) == ""
+
+
+def test_commande_interrupteur_ne_touche_que_le_collecteur():
+    assert commande_interrupteur_collecteur(False) == "docker stop glances_historique"
+    assert commande_interrupteur_collecteur(True) == "docker start glances_historique"
+
+
+def test_build_historique_glances_cmd():
+    cmd = build_historique_glances_cmd("glances; rm -rf /")
+    assert "'glances; rm -rf /'" in cmd
+    assert "61208/api/5/" in cmd and "/history" in cmd
+
+
+def test_points_depuis_historique_glances_sur_la_fixture():
+    points = points_depuis_historique_glances(_fixture("glances_historique_memoire.json"))
+    # 20 relevés toutes les 2 s = 40 s → 4 ou 5 tranches de 10 s selon l'alignement.
+    assert 4 <= len(points) <= 5
+    for point in points:
+        assert point["charge_pct"] == 12.5          # 0,5 / 4 cœurs
+        assert point["reseau_rx_kbps"] == 40.0      # docker0 (doublon) ignoré
+        assert point["disque_lecture_kbps"] == 20.0  # sda2 (partition) ignorée
+        assert point["swap_pct"] == 0.0
+        assert "temperature_max" not in point        # Glances ne la garde pas
+    assert points[0]["horodatage"] < points[-1]["horodatage"]
+
+
+def test_points_depuis_historique_glances_sans_swap_ni_donnees():
+    texte = ('{"load": {"cpucore": 2}, "memswap": {"total": 0}, "historique": '
+             '{"memswap": {"timestamps": [1000], "series": {"percent": [5]}}}}')
+    assert points_depuis_historique_glances(texte) == []
+    assert points_depuis_historique_glances("pas du json") == []
+    assert points_depuis_historique_glances('{"historique": 3}') == []
+
+
+def test_inserer_historique_glances_sans_doublon():
+    existants = [_point("2026-12-08T09:00:00", a=1), _point("2026-12-08T10:00:10", a=2),
+                 _point("2026-12-08T10:30:00", a=3)]
+    importes = [_point("2026-12-08T10:00:00", b=1), _point("2026-12-08T10:20:00", b=2)]
+    fusion = inserer_historique_glances(existants, importes)
+    assert [p["horodatage"] for p in fusion] == [
+        "2026-12-08T09:00:00", "2026-12-08T10:00:00", "2026-12-08T10:20:00", "2026-12-08T10:30:00"]
+
+
+def test_enveloppe_glances_5_des_plugins_collection():
+    """`/api/5/sensors` (et network, diskio) rend {"data": [...]}, pas une liste."""
+    texte = ('{"sensors": {"_key": "label", "data": [{"label": "CPU", "value": 55, '
+             '"unit": "C", "type": "temperature_core"}]}, '
+             '"network": {"data": [{"interface_name": "eth0", "bytes_recv": 1024, "bytes_sent": 0}]}}')
+    snap = parser_snapshot(texte)
+    assert capteur_temperature_max(snap.capteurs).valeur == 55.0
+    assert snap.reseau[0].rx_kbps == 1.0
+
+
+# ------------------------- débit réseau du serveur, sans Glances (08/12/2026)
+from core.glances import (  # noqa: E402
+    CMD_RESEAU_HOTE,
+    LectureReseau,
+    debit_reseau_hote,
+    libelle_capteur,
+    parser_reseau_hote,
+)
+
+
+def test_parser_reseau_hote_sur_la_fixture():
+    lecture = parser_reseau_hote(_fixture("proc_net_dev.txt"))
+    assert lecture.instant == 86432.17
+    assert lecture.compteurs["enp0s31f6"] == (9182736455, 2210554112)
+    assert set(lecture.compteurs) == {"lo", "enp0s31f6", "docker0"}
+
+
+def test_parser_reseau_hote_illisible():
+    assert parser_reseau_hote("") is None
+    assert parser_reseau_hote("pas un nombre\nlo: 1 2") is None
+
+
+def test_debit_reseau_hote_moyenne_sur_l_intervalle_sans_docker():
+    avant = LectureReseau(100.0, {"enp0s31f6": (0, 0), "docker0": (0, 0), "lo": (0, 0)})
+    apres = LectureReseau(110.0, {"enp0s31f6": (102400, 10240), "docker0": (999999, 999999),
+                                  "lo": (999999, 999999)})
+    assert debit_reseau_hote(avant, apres) == (10.0, 1.0)
+
+
+def test_debit_reseau_hote_cas_sans_calcul():
+    lecture = LectureReseau(100.0, {"eth0": (5, 5)})
+    assert debit_reseau_hote(None, lecture) is None
+    # Serveur redémarré : l'horloge (uptime) recule.
+    assert debit_reseau_hote(lecture, LectureReseau(3.0, {"eth0": (1, 1)})) is None
+    # Compteur remis à zéro : interface ignorée pour cet intervalle.
+    assert debit_reseau_hote(lecture, LectureReseau(110.0, {"eth0": (1, 1)})) == (0.0, 0.0)
+
+
+def test_commande_reseau_hote_sans_sudo():
+    assert CMD_RESEAU_HOTE == "cat /proc/uptime /proc/net/dev"
+
+
+def test_libelle_capteur():
+    assert libelle_capteur("Composite") == "SSD (NVMe)"
+    assert libelle_capteur("Package id 0") == "Processeur"
+    assert libelle_capteur("Core (mean)") == "Processeur (moyenne des cœurs)"
+    assert libelle_capteur("  core   2 ") == "Cœur du processeur"
+    assert libelle_capteur("Inconnu 7") == "Inconnu 7"

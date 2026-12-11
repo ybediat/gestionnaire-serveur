@@ -497,6 +497,21 @@ def test_glances_observe_l_hote_via_le_socket_docker_en_lecture_seule():
     assert "network_mode: host" not in compose
 
 
+def test_glances_espace_ses_releves_et_l_etape_historique_les_applique():
+    """Glances 5 mesure tout en continu (2 s par défaut, 13 à 26 % de processeur
+    vus sur le serveur de Yannis) : la recette impose `-t 10`, aussi dans le
+    compose étendu de l'historique, et l'étape historique relance la stack pour
+    que Glances prenne ce réglage s'il tournait déjà."""
+    assert "command: glances -w -t 10" in _heredocs(_ETAPES["glances"])[0]
+    compose_etendu = [c for c in _heredocs(_ETAPES["glances_historique_serveur"])
+                      if "glances_historique:" in c][0]
+    assert "command: glances -w -t 10" in compose_etendu
+    cmds = [c.shell for c in _ETAPES["glances_historique_serveur"].commandes]
+    i_up = cmds.index("sudo docker compose -f __STACKS_DIR__/glances/compose.yaml up -d")
+    i_force = next(i for i, c in enumerate(cmds) if "--force-recreate glances_historique" in c)
+    assert i_up < i_force
+
+
 # ============================================================================
 #        SOURCES DE SAUVEGARDE DÉCLARÉES À L'INSTALLATION (brique 47)
 # ============================================================================

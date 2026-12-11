@@ -59,6 +59,22 @@ qui changent d'un tic à l'autre ne se prête pas à une courbe.
 > aux disques. Le script ne l'écrit plus ; un collecteur installé avant cette date l'écrit
 > encore (vide) et l'appli l'ignore.
 
+> **Révision du 08/12/2026 (RAM, Glances 5, coût disque)** : le fichier unique réécrit
+> toutes les 20 s (~4 Mo, soit ~18 Go écrits par jour) est remplacé par `historique.jsonl`
+> (un point par ligne, AJOUTÉ à chaque tour, compactage à `MAX_POINTS` une fois par jour,
+> choix de Yannis : ~25 Mo écrits par jour)
+> et `dernier.json` (processus). Le collecteur reprend une fois les points de l'ancien
+> `historique.json` puis le retire. L'appli lit une fois les 3 derniers jours (`tail`), puis seulement les
+> `LIGNES_INCREMENT` dernières lignes (`core.glances.commande_lecture_historique_serveur`,
+> `fusionner_points`) ; elle sait encore lire l'ancien fichier. Chaque point gagne
+> `memoire_pct` et `swap_pct` (absent sans swap), d'où la courbe « Mémoire vive ». Glances 5
+> (image `latest` depuis le 05/12/2026) répond sous `/api/5` : appli et collecteur ne lisent
+> plus que l'API 5 (choix de Yannis, ses serveurs passent en v5), plugin par plugin (plus de
+> `/all`). Débits = moyenne sur l'intervalle (compteurs `_cumul`), sans interfaces Docker/VPN ni
+> partitions/volumes chiffrés (doublons). Le check de l'étape exige `swap_pct` dans
+> `collecte.py` et la dernière commande recrée le seul collecteur : rejouer l'étape suffit.
+> Fixture `--fake` : `fixtures/glances_historique_serveur_jsonl.txt`.
+
 ## Décisions
 
 - **Détection par nom de conteneur, pas par image** (`core.glances.detecter_collecteur`) :

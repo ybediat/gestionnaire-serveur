@@ -16,7 +16,13 @@ from core.backup_distant import (
     build_list_cmd,
     build_pull_cmd,
     build_push_cmd,
+    build_ecrire_known_hosts_cmd,
     build_retention_distante_cmd,
+    chemin_known_hosts,
+    contenu_known_hosts,
+    empreinte_sha256,
+    expliquer_echec_ssh,
+    lire_cles_hote,
     chemin_cle_distante,
     cible_distante,
     construire_script_compte_distant,
@@ -413,3 +419,120 @@ def test_script_compte_distant_ouvre_traversee_des_parents():
     )
     assert script_srv.count("chmod o+x") == 1
     assert "chmod o+x /srv\n" in script_srv
+
+
+# ------------------------------------- identité du second serveur (11/12/2026)
+_CLE_ED = "AAAAC3NzaC1lZDI1NTE5AAAAIOpg4lh/+HlyDjsf2ywrL2qnlWaA2DzKOkGuKhJz3ey9"
+
+# Message réel reçu le 11/12/2026 (second serveur réinstallé, ancienne clé
+# dans le ~/.ssh/known_hosts personnel du primaire).
+_MESSAGE_CLE_CHANGEE = """@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!
+Offending ECDSA key in /home/ubuntu/.ssh/known_hosts:3
+Host key for [203.0.113.5]:1312 has changed and you have requested strict checking.
+Host key verification failed.
+rsync: connection unexpectedly closed (0 bytes received so far) [sender]
+rsync error: unexplained error (code 255) at io.c(303) [sender=3.5.2]
+"""
+
+
+def test_commandes_rsync_utilisent_le_known_hosts_dedie():
+    # Push, listing et récupération : jamais le ~/.ssh/known_hosts personnel.
+    cible = _cible()
+    for cmd in (
+        build_push_cmd(cible, ["/srv/backups/nextcloud"]),
+        build_list_cmd(cible),
+        build_pull_cmd(cible, "/srv/backups"),
+    ):
+        assert "UserKnownHostsFile=" in cmd
+        assert "HostKeyAlias=second-serveur-sauvegardes" in cmd
+        assert ".ssh/known_hosts" not in cmd
+        # Jamais de vérification désactivée.
+        assert "StrictHostKeyChecking=no" not in cmd
+        assert "/dev/null" not in cmd
+
+
+def test_push_par_defaut_accept_new_et_test_strict():
+    cible = _cible()
+    assert "StrictHostKeyChecking=accept-new" in build_push_cmd(cible, ["/a"])
+    stricte = build_push_cmd(cible, ["/a"], stricte=True)
+    assert "StrictHostKeyChecking=yes" in stricte
+    assert "accept-new" not in stricte
+
+
+def test_chemin_known_hosts_a_cote_de_la_cle():
+    assert chemin_known_hosts("/home/u/.backup-distant/id_backup") == (
+        "/home/u/.backup-distant/known_hosts"
+    )
+    assert chemin_known_hosts("") == "~/.backup-distant/known_hosts"
+
+
+def test_lire_cles_hote_normalise_et_filtre():
+    sortie = (
+        f"ssh-ed25519 {_CLE_ED} root@b\r\n"
+        f"SSH-ED25519\u00a0{_CLE_ED}  doublon\n"     # casse, insécable, doublon
+        "ssh-dss AAAAB3NzaC1kc3M= vieux\n"          # type refusé
+        "ssh-rsa pas_du_base64! x\n"                # blob invalide
+        "\n"
+    )
+    assert lire_cles_hote(sortie) == [("ssh-ed25519", _CLE_ED)]
+    assert lire_cles_hote("") == []
+    assert lire_cles_hote(None) == []
+
+
+def test_contenu_known_hosts_sous_alias():
+    contenu = contenu_known_hosts([("ssh-ed25519", _CLE_ED)])
+    assert contenu == f"second-serveur-sauvegardes ssh-ed25519 {_CLE_ED}\n"
+
+
+def test_empreinte_au_format_openssh():
+    empreinte = empreinte_sha256(_CLE_ED)
+    assert empreinte.startswith("SHA256:")
+    assert not empreinte.endswith("=")
+
+
+def test_ecriture_known_hosts_atomique_sans_rm():
+    cmd = build_ecrire_known_hosts_cmd("/home/u/.backup-distant/id_backup")
+    assert "umask 077" in cmd
+    assert "cat > /home/u/.backup-distant/known_hosts.tmp" in cmd
+    assert "mv -f /home/u/.backup-distant/known_hosts.tmp /home/u/.backup-distant/known_hosts" in cmd
+    assert "rm " not in cmd
+    assert ".ssh/known_hosts" not in cmd
+    # `~` développé par le shell via $HOME (pas entre guillemets simples).
+    cmd_tilde = build_ecrire_known_hosts_cmd("~/.backup-distant/id_backup")
+    assert '"$HOME"/.backup-distant/known_hosts' in cmd_tilde
+    assert "'~" not in cmd_tilde
+
+
+def test_expliquer_cle_changee():
+    cible = _cible(host="203.0.113.5", port=1312)
+    message = expliquer_echec_ssh(_MESSAGE_CLE_CHANGEE, cible)
+    assert message is not None
+    assert "203.0.113.5:1312" in message
+    assert "Créer le compte restreint" in message
+    assert "@@@" not in message
+
+
+def test_expliquer_identite_inconnue():
+    message = expliquer_echec_ssh(
+        "No ED25519 host key is known for second-serveur-sauvegardes and you "
+        "have requested strict checking.\nHost key verification failed.\n"
+    )
+    assert message is not None and "pas encore mémorisée" in message
+
+
+def test_expliquer_autres_cas_et_inconnu():
+    cible = _cible()
+    assert "refuse la clé" in expliquer_echec_ssh(
+        "backupdrop@h: Permission denied (publickey).", cible
+    )
+    assert "Connexion refusée" in expliquer_echec_ssh(
+        "ssh: connect to host h port 22: Connection refused", cible
+    )
+    assert "ne répond pas" in expliquer_echec_ssh(
+        "ssh: connect to host h port 22: Connection timed out", cible
+    )
+    assert expliquer_echec_ssh("rsync: mkdir failed: Permission denied (13)", cible) is None
+    assert expliquer_echec_ssh("", cible) is None

@@ -40,10 +40,15 @@ DÉCISIONS PÉDAGOGIQUES ET TECHNIQUES
   `core/updates.py` signalera.
   `glances:latest` est l'**exception délibérée** à la règle : ni tag majeur
   flottant disponible, ni donnée en jeu (conteneur unique, aucun volume applicatif,
-  juste le socket Docker en lecture seule) — le pire cas d'un saut de version
-  imprévu est un conteneur qui ne redémarre pas, visible et sans perte. Rester en
-  `latest` ici le remet dans le radar de la détection de MAJ, ce qu'un pin exact
-  lui aurait interdit pour toujours. Tags vérifiés en juillet 2026.
+  juste le socket Docker en lecture seule). Rester en `latest` ici le remet dans
+  le radar de la détection de MAJ, ce qu'un pin exact lui aurait interdit pour
+  toujours. Tags vérifiés en juillet 2026.
+  Leçon du 05/12/2026 : `latest` est passé à Glances 5, dont l'API a changé
+  d'adresse (`/api/5`). Le saut n'était PAS « visible » : Glances tournait,
+  seules les courbes se seraient tues. Depuis le 08/12/2026, l'appli et le
+  collecteur ne lisent QUE l'API 5 (choix de Yannis : ses serveurs sont les
+  seules installations). Un futur Glances 6 referait le même coup : la page
+  Mises à jour le signalera, à vérifier avant de l'accepter.
 • **Les réseaux par famille sont créés tout au début** (étape « reseaux_familles »,
   avant même Dockge ; liste et raison dans `core/reseaux.py`, 12/10/2026, en
   remplacement de l'ancien réseau unique `proxy`) : chaque application publiable
@@ -217,12 +222,18 @@ networks:
 # rejoint ainsi la famille `supervision`, où Kuma et le reverse proxy le joignent
 # par son nom (publication protégée possible), sans dépendre du pare-feu ou de
 # l'adresse LAN de la machine.
+# `-t 10` (08/12/2026, Yannis voyait Glances osciller entre 13 et 26 % de
+# processeur) : Glances 5 relève TOUS ses modules en continu, même sans
+# personne pour les lire, toutes les 2 s par défaut. Toutes les 10 s, c'est
+# environ 5 fois moins de travail ; l'appli rafraîchit de toute façon moins
+# souvent et le collecteur note un point toutes les 20 s. En prime, les 1 200
+# relevés gardés en mémoire par Glances couvrent ~3 h 20 au lieu de ~40 min.
 _COMPOSE_GLANCES = """\
 services:
   glances:
     container_name: glances
     image: nicolargo/glances:latest
-    command: glances -w
+    command: glances -w -t 10
     restart: unless-stopped
     pid: host
     ports:
@@ -276,126 +287,277 @@ def _compose_glances_avec_historique() -> str:
 
 # Script autonome (stdlib seule : le conteneur n'a pas accès à `core/`).
 # Reproduit volontairement, en plain Python, les mêmes calculs que
-# `core/glances.py` (`_debit_kbps`/`charge_ratio`/`capteur_temperature_max`/
-# `_parser_processus`) — DUPLICATION ASSUMÉE : si le schéma
-# `/api/4/all` ou l'un de ces calculs change côté `core/glances.py`, ce script
-# doit être mis à jour en miroir (et réciproquement).
-# Plus de clé `disques_smart` depuis le 16/11/2026 (brique 79). Un serveur
-# installé avant garde l'ancien script, qui écrit cette clé vide : l'appli
-# l'ignore, inutile de reposer le script.
-_SCRIPT_COLLECTE = """\
-import json
+# `core/glances.py` (débits, `charge_ratio`, `capteur_temperature_max`, tri des
+# processus, filtres d'interfaces et de disques) — DUPLICATION ASSUMÉE : si
+# l'API de Glances ou l'un de ces calculs change côté `core/glances.py`, ce
+# script doit être mis à jour en miroir (et réciproquement).
+# Révision du 08/12/2026 (équilibre ressources / précision, demandé par Yannis) :
+# * Glances 5 uniquement (`/api/5`, choix de Yannis) ; seuls les plugins utiles
+#   sont lus, jamais `/all` ;
+# * un point = une ligne AJOUTÉE à `historique.jsonl` (~200 octets), le fichier
+#   n'est réécrit qu'une fois par jour : l'ancien format réécrivait ~4 Mo
+#   toutes les 20 s (~18 Go par jour sur le disque) ;
+# * débits réseau et disque = moyenne sur les 20 s (compteurs cumulés), sans
+#   les interfaces Docker/VPN ni les partitions qui recomptaient les mêmes octets ;
+# * mémoire vive et swap en plus.
+# Chaîne brute (r"""…""") : le script est écrit tel quel sur le serveur.
+_SCRIPT_COLLECTE = r"""import json
 import os
 import time
-import urllib.error
 import urllib.request
 from datetime import datetime
 
-URL = "http://glances:61208/api/4/all"
-FICHIER = "/data/historique.json"
+# Glances 5 uniquement (API /api/5). Glances 4 (/api/4) n'est plus lu depuis
+# le 08/12/2026 : le parcours installe la version 5.
+BASE = "http://glances:61208/api/5"
+DOSSIER = "/data"
+POINTS = os.path.join(DOSSIER, "historique.jsonl")   # une ligne par point
+DERNIER = os.path.join(DOSSIER, "dernier.json")      # processus du moment
+ANCIEN = os.path.join(DOSSIER, "historique.json")    # format d'avant le 08/12/2026
 INTERVALLE = 20  # secondes
 MAX_POINTS = 3 * 24 * 3600 // INTERVALLE  # ~3 jours
+# Le fichier n'est réécrit (tronqué à MAX_POINTS) qu'une fois par jour ; entre
+# deux, chaque point est simplement AJOUTÉ en fin de fichier (~270 octets). Au
+# pire, juste avant le compactage, il contient 4 jours de points (~4,7 Mo).
+TOURS_ENTRE_COMPACTAGES = 24 * 3600 // INTERVALLE
+
+# Interfaces qui doublent le trafic déjà compté sur la carte réseau physique
+# (ponts et paires Docker, VPN) : les additionner gonflerait le débit.
+PREFIXES_RESEAU_IGNORES = (
+    "lo", "veth", "docker", "br-", "virbr", "tun", "tap", "wg", "tailscale",
+    "ifb", "dummy", "sit", "ip6tnl",
+)
+
+precedents = {}  # (plugin, nom, champ) -> (compteur cumulé, instant)
 
 
-def _debit_kbps(item, cle):
-    rate = item.get(f"{cle}_rate_per_sec")
-    if rate is not None:
-        return float(rate) / 1024
-    octets = float(item.get(cle) or 0)
-    duree = float(item.get("time_since_update") or 1) or 1
-    return (octets / duree) / 1024
+def lire(plugin):
+    with urllib.request.urlopen(f"{BASE}/{plugin}", timeout=5) as reponse:
+        donnees = json.loads(reponse.read().decode())
+    # Glances 5 enveloppe les plugins « collection » (network, diskio,
+    # sensors...) : {"data": [...], "_levels": ..., "_key": ...}.
+    if isinstance(donnees, dict) and isinstance(donnees.get("data"), list):
+        return donnees["data"]
+    return donnees
 
 
-def _temperature_max(capteurs):
+def lire_tout():
+    # Seulement les plugins utiles (pas /all : le plugin conteneurs, entre
+    # autres, peut prendre plusieurs secondes et ne sert à rien ici).
+    # Charge illisible = Glances injoignable : le tour est abandonné.
+    donnees = {"load": lire("load")}
+    for plugin in ("mem", "memswap", "network", "diskio", "sensors"):
+        try:
+            donnees[plugin] = lire(plugin)
+        except Exception:
+            donnees[plugin] = None
+    try:
+        donnees["processlist"] = lire("processlist/top/10")
+    except Exception:
+        donnees["processlist"] = []
+    return donnees
+
+
+def _nombre(valeur):
+    try:
+        return float(valeur)
+    except (TypeError, ValueError):
+        return None
+
+
+def disque_entier(nom):
+    # sda, vdb, nvme0n1, mmcblk0 : oui. sda1, nvme0n1p2, dm-0, loop3 : non
+    # (une partition ou un volume chiffré recompterait les mêmes octets).
+    for prefixe in ("sd", "vd", "xvd", "hd"):
+        if nom.startswith(prefixe) and nom[len(prefixe):].isalpha():
+            return True
+    if nom.startswith("nvme"):
+        return "n" in nom[4:] and "p" not in nom[4:]
+    if nom.startswith("mmcblk"):
+        return nom[6:].isdigit()
+    return False
+
+
+def debit_kbps(plugin, item, nom, champ, maintenant):
+    # Débit MOYEN depuis le point précédent, tiré du compteur cumulé
+    # `<champ>_cumul` : un pic de quelques secondes entre deux points compte,
+    # au lieu d'être manqué.
+    cumul = _nombre(item.get(champ + "_cumul"))
+    cle = (plugin, nom, champ)
+    if cumul is not None:
+        avant = precedents.get(cle)
+        precedents[cle] = (cumul, maintenant)
+        if avant is not None and cumul >= avant[0] and maintenant > avant[1]:
+            return (cumul - avant[0]) / (maintenant - avant[1]) / 1024
+    # Premier tour, ou compteur remis à zéro : le champ lui-même, que Glances 5
+    # donne déjà en octets par seconde.
+    return (_nombre(item.get(champ)) or 0.0) / 1024
+
+
+def somme_debits(plugin, items, cle_nom, champs, garder, maintenant):
+    items = [i for i in (items or []) if isinstance(i, dict)]
+    retenus = [i for i in items if garder(str(i.get(cle_nom) or ""))]
+    if not retenus:  # noms inattendus : mieux vaut tout compter que rien
+        retenus = [i for i in items if not str(i.get(cle_nom) or "").startswith(("lo", "loop"))]
+    totaux = []
+    for champ in champs:
+        totaux.append(sum(
+            debit_kbps(plugin, i, str(i.get(cle_nom) or "?"), champ, maintenant) for i in retenus
+        ))
+    return totaux
+
+
+def pourcentage(plugin, exiger_total=False):
+    # `percent` de mem/memswap ; None si absent, hors bornes, ou sans swap.
+    if not isinstance(plugin, dict):
+        return None
+    if exiger_total and (_nombre(plugin.get("total")) or 0) <= 0:
+        return None
+    valeur = _nombre(plugin.get("percent"))
+    return round(valeur, 1) if valeur is not None and 0 <= valeur <= 100 else None
+
+
+def temperature_max(capteurs):
     temperatures = [
-        c for c in capteurs
+        c for c in (capteurs or [])
         if isinstance(c, dict)
         and (c.get("type") == "temperature_core"
-             or (not c.get("type") and c.get("unit") in ("C", "\\u00b0C")))
+             or (not c.get("type") and c.get("unit") in ("C", "°C")))
     ]
     if not temperatures:
         return None
-    return max(temperatures, key=lambda c: float(c.get("value") or 0))
+    return max(temperatures, key=lambda c: _nombre(c.get("value")) or 0)
 
 
 def echantillon():
-    with urllib.request.urlopen(URL, timeout=5) as reponse:
-        donnees = json.loads(reponse.read().decode())
+    donnees = lire_tout()
+    maintenant = time.monotonic()
     charge = donnees.get("load") or {}
-    reseau = [i for i in (donnees.get("network") or [])
-              if isinstance(i, dict) and i.get("interface_name") != "lo"]
-    diskio = [i for i in (donnees.get("diskio") or []) if isinstance(i, dict)]
-    rx = sum(_debit_kbps(i, "bytes_recv") for i in reseau)
-    tx = sum(_debit_kbps(i, "bytes_sent") for i in reseau)
-    lecture = sum(_debit_kbps(i, "read_bytes") for i in diskio)
-    ecriture = sum(_debit_kbps(i, "write_bytes") for i in diskio)
-    coeurs = int(charge.get("cpucore") or 0)
-    min5 = float(charge.get("min5") or 0.0)
-    charge_pct = (min5 / coeurs * 100) if coeurs else 0.0
-    capteur = _temperature_max(donnees.get("sensors") or [])
-    temperature_max = float(capteur.get("value") or 0.0) if capteur else 0.0
-    temperature_label = str(capteur.get("label") or "") if capteur else ""
+    rx, tx = somme_debits(
+        "network", donnees.get("network"), "interface_name", ("bytes_recv", "bytes_sent"),
+        lambda nom: not nom.startswith(PREFIXES_RESEAU_IGNORES), maintenant,
+    )
+    lecture, ecriture = somme_debits(
+        "diskio", donnees.get("diskio"), "disk_name", ("read_bytes", "write_bytes"),
+        disque_entier, maintenant,
+    )
+    coeurs = int(_nombre(charge.get("cpucore")) or 0)
+    min5 = _nombre(charge.get("min5")) or 0.0
+    capteur = temperature_max(donnees.get("sensors"))
     horodatage = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    # Valeurs arrondies : la précision affichée est au dixième, inutile
+    # d'écrire 15 décimales à chaque point.
     point = {
         "horodatage": horodatage,
-        "charge_min5": min5,
-        "charge_pct": charge_pct,
-        "reseau_rx_kbps": rx,
-        "reseau_tx_kbps": tx,
-        "disque_lecture_kbps": lecture,
-        "disque_ecriture_kbps": ecriture,
-        "temperature_max": temperature_max,
-        "temperature_label": temperature_label,
+        "charge_min5": round(min5, 2),
+        "charge_pct": round(min5 / coeurs * 100, 1) if coeurs else 0.0,
+        "reseau_rx_kbps": round(rx, 1),
+        "reseau_tx_kbps": round(tx, 1),
+        "disque_lecture_kbps": round(lecture, 1),
+        "disque_ecriture_kbps": round(ecriture, 1),
+        "temperature_max": round(_nombre(capteur.get("value")) or 0.0, 1) if capteur else 0.0,
+        "temperature_label": str(capteur.get("label") or "") if capteur else "",
     }
-    processlist = sorted(
+    # Mémoire vive et swap : clés posées seulement quand la valeur est connue.
+    memoire = pourcentage(donnees.get("mem"))
+    if memoire is not None:
+        point["memoire_pct"] = memoire
+    swap = pourcentage(donnees.get("memswap"), exiger_total=True)
+    if swap is not None:
+        point["swap_pct"] = swap
+    processus = sorted(
         (p for p in (donnees.get("processlist") or []) if isinstance(p, dict)),
-        key=lambda p: float(p.get("cpu_percent") or 0), reverse=True,
+        key=lambda p: _nombre(p.get("cpu_percent")) or 0, reverse=True,
     )[:5]
     dernier = {
         "horodatage": horodatage,
-        "temperature_max": temperature_max,
-        "temperature_label": temperature_label,
+        "temperature_max": point["temperature_max"],
+        "temperature_label": point["temperature_label"],
         "processus": [
             {
                 "nom": str(p.get("name") or "?"),
-                "cpu_pct": float(p.get("cpu_percent") or 0),
-                "mem_pct": float(p.get("memory_percent") or 0),
+                "cpu_pct": round(_nombre(p.get("cpu_percent")) or 0, 1),
+                "mem_pct": round(_nombre(p.get("memory_percent")) or 0, 1),
             }
-            for p in processlist
+            for p in processus
         ],
     }
     return point, dernier
 
 
-def charger():
+def ligne(point):
+    return json.dumps(point, separators=(",", ":"), ensure_ascii=False) + "\n"
+
+
+def ecrire_atomique(chemin, texte):
+    # Fichier temporaire puis renommage : une lecture ne tombe jamais sur un
+    # fichier à moitié écrit.
+    tmp = chemin + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(texte)
+    os.replace(tmp, chemin)
+
+
+def lire_points():
+    points = []
     try:
-        with open(FICHIER) as f:
+        with open(POINTS, encoding="utf-8") as f:
+            for brut in f:
+                try:
+                    point = json.loads(brut)
+                except ValueError:
+                    continue  # ligne coupée par un arrêt brutal : ignorée
+                if isinstance(point, dict):
+                    points.append(point)
+    except OSError:
+        pass
+    return points
+
+
+def reprendre_ancien_format():
+    # Un collecteur d'avant le 08/12/2026 réécrivait tout historique.json à
+    # chaque tour : ses points sont repris une fois, puis le fichier est retiré.
+    if os.path.exists(POINTS) or not os.path.exists(ANCIEN):
+        return
+    try:
+        with open(ANCIEN, encoding="utf-8") as f:
             data = json.load(f)
         points = data.get("points") if isinstance(data, dict) else None
-        return points if isinstance(points, list) else []
+        points = [p for p in points if isinstance(p, dict)] if isinstance(points, list) else []
+        ecrire_atomique(POINTS, "".join(ligne(p) for p in points[-MAX_POINTS:]))
+        os.remove(ANCIEN)
     except Exception:
-        return []
+        pass
 
 
-def enregistrer(points, dernier):
-    tmp = FICHIER + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump({"points": points[-MAX_POINTS:], "dernier": dernier}, f)
-    os.replace(tmp, FICHIER)
+def compacter():
+    points = lire_points()
+    ecrire_atomique(POINTS, "".join(ligne(p) for p in points[-MAX_POINTS:]))
 
 
 if __name__ == "__main__":
-    os.makedirs(os.path.dirname(FICHIER), exist_ok=True)
-    points = charger()
+    os.makedirs(DOSSIER, exist_ok=True)
+    reprendre_ancien_format()
+    try:
+        compacter()
+    except Exception:
+        pass
+    tours = 0
     while True:
+        debut = time.monotonic()
         try:
             point, dernier = echantillon()
-            points.append(point)
-            points = points[-MAX_POINTS:]
-            enregistrer(points, dernier)
+            with open(POINTS, "a", encoding="utf-8") as f:
+                f.write(ligne(point))
+            ecrire_atomique(DERNIER, json.dumps(dernier, ensure_ascii=False))
+            tours += 1
+            if tours >= TOURS_ENTRE_COMPACTAGES:
+                compacter()
+                tours = 0
         except Exception:
             pass
-        time.sleep(INTERVALLE)
+        # Cadence régulière : le temps passé à interroger Glances est déduit.
+        time.sleep(max(1.0, INTERVALLE - (time.monotonic() - debut)))
 """
 
 
@@ -1462,6 +1624,14 @@ def get_parcours() -> Parcours:
                     "On ne le donne qu'aux outils qui en ont vraiment besoin : ici, "
                     "pour afficher l'état des conteneurs.\n\n"
 
+                    "### Un relevé toutes les 10 secondes\n\n"
+
+                    "Par défaut, Glances mesure tout le serveur toutes les 2 "
+                    "secondes, même quand personne ne le regarde, ce qui lui coûte "
+                    "une part visible du processeur. `-t 10` espace ces mesures : "
+                    "environ cinq fois moins de travail, et c'est bien assez pour "
+                    "suivre la santé du serveur.\n\n"
+
                     "### Pourquoi pas `network_mode: host` ?\n\n"
 
                     "Beaucoup de tutoriels lancent Glances sur le réseau du serveur "
@@ -1536,15 +1706,23 @@ def get_parcours() -> Parcours:
 
                     "### Ce qu'il écrit, et où\n\n"
 
-                    "Toutes les 20 secondes, il ajoute un point (charge, réseau, "
-                    "disque, température) dans "
-                    "`__STACKS_DIR__/glances/historique/historique.json`, et garde "
-                    "environ trois jours. Le Tableau de bord relit ce fichier dès "
-                    "qu'il voit ce conteneur.\n\n"
+                    "Toutes les 20 secondes, il ajoute un point (charge, mémoire "
+                    "vive et swap, disque, température) à la fin de "
+                    "`__STACKS_DIR__/glances/historique/historique.jsonl`, et garde "
+                    "environ trois jours. Ajouter une ligne plutôt que tout réécrire "
+                    "ménage le disque : environ 25 Mo écrits par jour. Le "
+                    "Tableau de bord relit ce fichier dès qu'il voit ce conteneur, "
+                    "puis seulement ses nouvelles lignes.\n\n"
 
                     "Le petit programme qui fait ce travail (`collecte.py`) est "
                     "affiché en entier dans « Ce qui va se passer » : il ne fait que lire "
-                    "Glances et écrire ce fichier."
+                    "Glances et écrire ce fichier.\n\n"
+
+                    "### Déjà fait sur ce serveur ?\n\n"
+
+                    "Rejouer cette étape remet le programme à jour et redémarre le "
+                    "collecteur : rien à supprimer à la main, et l'historique déjà "
+                    "noté est conservé."
                 ),
                 aide_echec=(
                     "Si les courbes ne reprennent pas, vérifiez dans Dockge que "
@@ -1558,7 +1736,14 @@ def get_parcours() -> Parcours:
                     "ce conteneur un jour ne casse rien : le Tableau de bord "
                     "reviendrait simplement à interroger Glances en direct."
                 ),
-                check="grep -q glances_historique __STACKS_DIR__/glances/compose.yaml",
+                # Deux conditions : le collecteur est dans la recette ET son
+                # programme est la version qui note la mémoire (`swap_pct`). Un
+                # serveur équipé avant le 08/12/2026 voit donc l'étape repasser
+                # « à faire » : la rejouer pose le nouveau programme.
+                check=(
+                    "grep -q glances_historique __STACKS_DIR__/glances/compose.yaml"
+                    " && grep -q swap_pct __STACKS_DIR__/glances/collecte.py"
+                ),
                 commandes=(
                     Commande(
                         "sudo mkdir -p __STACKS_DIR__/glances/historique",
@@ -1584,10 +1769,30 @@ def get_parcours() -> Parcours:
                              "Le dossier où l'historique est écrit, sur le serveur."),
                         ),
                     ),
+                    # Un `up -d` de toute la stack d'abord : il ne recrée que ce
+                    # qui a changé dans la recette, donc Glances seulement si sa
+                    # ligne `command` a bougé (passage à `-t 10` le 08/12/2026).
                     Commande(
                         "sudo docker compose -f __STACKS_DIR__/glances/compose.yaml up -d",
                         timeout=600,
-                        legende="Démarre le conteneur collecteur (télécharge l'image si besoin).",
+                        legende=(
+                            "Applique la recette : Glances n'est redémarré que si "
+                            "ses réglages ont changé."
+                        ),
+                    ),
+                    # `--force-recreate` sur le seul collecteur : son programme
+                    # est un fichier prêté (`./collecte.py`). Un simple `up -d`
+                    # ne verrait aucun changement dans la recette et laisserait
+                    # tourner l'ancien programme, déjà chargé en mémoire. Glances
+                    # lui-même n'est pas recréé.
+                    Commande(
+                        "sudo docker compose -f __STACKS_DIR__/glances/compose.yaml"
+                        " up -d --force-recreate glances_historique",
+                        timeout=600,
+                        legende=(
+                            "Démarre (ou redémarre) le conteneur collecteur avec le "
+                            "programme à jour (télécharge l'image si besoin)."
+                        ),
                     ),
                 ),
             ),

@@ -102,7 +102,7 @@ DIAPOSITIVES: list[Diapositive] = [
             " les applications avec leur état, leur CPU et leur RAM\n"
             "•  Démarrer, arrêter ou redémarrer le conteneur retenu, voir ses logs,"
             " ou l'ouvrir dans le navigateur par un tunnel SSH (« Ouvrir l'interface web »)\n"
-            "•  Supervision : charge, réseau et processus en direct (avec"
+            "•  Supervision : charge, mémoire, disque et processus en direct (avec"
             " Glances), conteneurs en difficulté, fail2ban, et le redémarrage du"
             " serveur"
         ),

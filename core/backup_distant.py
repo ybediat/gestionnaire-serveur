@@ -123,6 +123,211 @@ def hote_connexion_est_local(valeur: str | None) -> bool:
         return False
 
 
+# ── Identité (clé d'hôte) du second serveur ─────────────────────────────────
+# Bug réel du 11/12/2026 : le second serveur avait été réinstallé, et le
+# `~/.ssh/known_hosts` PERSONNEL du compte SSH du primaire gardait l'ancienne
+# clé d'hôte pour `[hôte]:port` (laissée par un essai manuel). OpenSSH refusait
+# alors la liaison avec son long avertissement « REMOTE HOST IDENTIFICATION
+# HAS CHANGED », recopié tel quel dans l'appli.
+#
+# Désormais la réplication a son PROPRE fichier known_hosts, à côté de sa clé
+# (`~/.backup-distant/known_hosts`), et ne lit plus jamais celui de
+# l'utilisateur. Ce fichier est écrit par le parcours avec les clés d'hôte LUES
+# PAR LA CONNEXION DE L'APPLI au second serveur — connexion dont la clé est
+# déjà vérifiée par l'appli (known_hosts.json) : ce n'est donc pas une
+# confiance aveugle à la première connexion depuis le primaire. Un serveur
+# atteint à l'adresse publique qui ne présenterait pas l'une de ces clés
+# (redirection de port vers une autre machine, interception) est refusé.
+#
+# `HostKeyAlias` : l'entrée porte un nom fixe plutôt que `[IP]:port`. Une box
+# dont l'IP publique change ne fait donc pas échouer la vérification, et
+# l'identité reste attachée au serveur, pas à son adresse du moment.
+ALIAS_CLE_HOTE = "second-serveur-sauvegardes"
+NOM_KNOWN_HOSTS = "known_hosts"
+
+# Types de clé d'hôte acceptés (ceux qu'OpenSSH génère dans /etc/ssh).
+_TYPES_CLE_HOTE = (
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-rsa",
+)
+
+# Lecture des clés d'hôte publiques du second serveur (lisibles par tous :
+# aucun sudo). Lancée par la connexion de l'appli au second serveur.
+CMD_LIRE_CLES_HOTE = "cat /etc/ssh/ssh_host_*_key.pub"
+
+
+def chemin_known_hosts(key_path: str) -> str:
+    """Fichier known_hosts dédié : dans le même dossier que la clé privée de
+    réplication (`~/.backup-distant/` par défaut). `~` éventuel conservé tel
+    quel : OpenSSH le développe lui-même dans `UserKnownHostsFile`."""
+    cle = str(key_path or "").strip() or CHEMIN_CLE_DISTANTE_DEFAUT
+    dossier = posixpath.dirname(cle) or "."
+    return f"{dossier}/{NOM_KNOWN_HOSTS}"
+
+
+def _commande_ssh(cible: CibleDistante, *, stricte: bool = False) -> str:
+    """Commande `ssh` passée à `rsync -e` — une seule fabrique pour le push,
+    le listing et la récupération.
+
+    - `UserKnownHostsFile` dédié : le known_hosts personnel du compte n'est
+      jamais lu ni modifié (voir plus haut) ;
+    - `HostKeyAlias` : entrée indépendante de l'adresse et du port ;
+    - `CheckHostIP=no` : pas d'entrée parasite par adresse IP (défaut des
+      OpenSSH récents, explicite pour les plus anciens) ;
+    - `StrictHostKeyChecking` : `accept-new` par défaut — une clé DIFFÉRENTE
+      de celle mémorisée est toujours refusée ; seule une installation
+      antérieure à ce fichier dédié l'apprend à sa première connexion, comme
+      avant. `yes` (`stricte=True`) pour le test du parcours : le fichier
+      vient d'y être écrit, il doit suffire.
+    """
+    kh = chemin_known_hosts(cible.key_path)
+    verification = "yes" if stricte else "accept-new"
+    return (
+        f"ssh -i {shlex.quote(cible.key_path)} -p {cible.port} "
+        f"-o UserKnownHostsFile={shlex.quote(kh)} "
+        f"-o HostKeyAlias={ALIAS_CLE_HOTE} "
+        "-o CheckHostIP=no "
+        f"-o StrictHostKeyChecking={verification}"
+    )
+
+
+def lire_cles_hote(sortie: str | None) -> list[tuple[str, str]]:
+    """Analyse la sortie de `CMD_LIRE_CLES_HOTE` : liste de (type, blob).
+
+    Lecture normalisée : fins de ligne Windows, espaces insécables et blancs
+    multiples tolérés ; une ligne d'un type inconnu ou dont le blob n'est pas
+    du base64 valide est ignorée ; doublons retirés, ordre conservé.
+    """
+    import base64
+    import binascii
+
+    cles: list[tuple[str, str]] = []
+    texte = str(sortie or "").replace("\r", "").replace("\u00a0", " ")
+    for ligne in texte.split("\n"):
+        morceaux = ligne.split()
+        if len(morceaux) < 2:
+            continue
+        type_cle, blob = morceaux[0].strip().lower(), morceaux[1].strip()
+        if type_cle not in _TYPES_CLE_HOTE:
+            continue
+        try:
+            base64.b64decode(blob, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        if (type_cle, blob) not in cles:
+            cles.append((type_cle, blob))
+    return cles
+
+
+def empreinte_sha256(blob: str) -> str:
+    """Empreinte au format d'OpenSSH (`SHA256:…`, base64 sans `=`), celle
+    qu'affiche `ssh` dans ses messages : permet de comparer à l'œil."""
+    import base64
+    import hashlib
+
+    brut = hashlib.sha256(base64.b64decode(blob)).digest()
+    return "SHA256:" + base64.b64encode(brut).decode("ascii").rstrip("=")
+
+
+def contenu_known_hosts(cles: list[tuple[str, str]]) -> str:
+    """Contenu du fichier known_hosts dédié : une ligne par clé d'hôte, sous
+    l'alias fixe (voir `_commande_ssh`)."""
+    return "".join(f"{ALIAS_CLE_HOTE} {type_cle} {blob}\n" for type_cle, blob in cles)
+
+
+def build_ecrire_known_hosts_cmd(key_path: str) -> str:
+    """Commande (sur le PRIMAIRE) qui remplace le known_hosts dédié par le
+    contenu reçu sur l'entrée standard (`input_data`).
+
+    Écriture dans un fichier temporaire puis `mv` : une coupure en cours de
+    route ne laisse jamais un fichier à moitié écrit. `umask 077` : fichier
+    lisible par le seul compte, comme la clé à côté. Le known_hosts personnel
+    (`~/.ssh/known_hosts`) n'est jamais touché.
+    """
+    kh = chemin_known_hosts(key_path)
+    fichier = _chemin_shell(kh)
+    temporaire = _chemin_shell(kh + ".tmp")
+    dossier = _chemin_shell(posixpath.dirname(kh))
+    return (
+        f"umask 077 && mkdir -p {dossier} && cat > {temporaire} && "
+        f"mv -f {temporaire} {fichier}"
+    )
+
+
+def _chemin_shell(chemin: str) -> str:
+    """Chemin cité pour le shell, `~/` en tête développé via `$HOME` (un `~`
+    entre guillemets simples ne l'est pas)."""
+    if chemin.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(chemin[2:])
+    return shlex.quote(chemin)
+
+
+def expliquer_echec_ssh(sortie: str | None, cible: CibleDistante | None = None) -> str | None:
+    """Traduit en français un échec de connexion SSH de `rsync` vers le second
+    serveur, ou `None` si la sortie ne correspond à aucun cas connu (le
+    message brut reste alors affiché par l'appelant).
+
+    La comparaison se fait sur un texte normalisé (minuscules, blancs
+    écrasés) : la formulation d'OpenSSH varie légèrement selon les versions.
+    """
+    texte = " ".join(str(sortie or "").replace("\u00a0", " ").lower().split())
+    if not texte:
+        return None
+    adresse = f"{cible.host}:{cible.port}" if cible else "l'adresse enregistrée"
+
+    if "remote host identification has changed" in texte or "has changed and you have requested strict" in texte:
+        return (
+            f"Le serveur joint à {adresse} ne présente pas l'identité mémorisée "
+            "pour le second serveur.\n\n"
+            "Si le second serveur a été réinstallé ou si sa clé SSH a été "
+            "régénérée, c'est normal : rejouez l'étape « Créer le compte "
+            "restreint sur le second serveur » du parcours « Sauvegarde vers un "
+            "second serveur ». Elle relit l'identité du second serveur par la "
+            "connexion de l'application et la mémorise à nouveau.\n\n"
+            "Sinon, vérifiez que cette adresse et ce port mènent bien au second "
+            "serveur (redirection de port de la box) : la liaison reste refusée "
+            "tant que l'identité ne correspond pas."
+        )
+    # Après le cas précédent : « Host key verification failed » termine aussi
+    # le message d'une clé changée.
+    if ("host key is known" in texte) or ("host key verification failed" in texte):
+        return (
+            "L'identité du second serveur n'est pas encore mémorisée sur le "
+            "serveur principal.\n\n"
+            "Rejouez l'étape « Créer le compte restreint sur le second serveur » "
+            "du parcours « Sauvegarde vers un second serveur », puis relancez "
+            "ce test."
+        )
+    if "permission denied (publickey" in texte:
+        return (
+            "Le second serveur refuse la clé du serveur principal. Rejouez "
+            "l'étape « Créer le compte restreint sur le second serveur » pour "
+            "l'autoriser à nouveau, puis relancez."
+        )
+    if "connection refused" in texte:
+        return (
+            f"Connexion refusée à {adresse} : aucun service SSH n'écoute à "
+            "cette adresse et ce port. Vérifiez le port SSH du second serveur "
+            "et la redirection de la box."
+        )
+    if "timed out" in texte or "no route to host" in texte or "network is unreachable" in texte:
+        return (
+            f"Le second serveur ne répond pas à {adresse} depuis le serveur "
+            "principal. Vérifiez qu'il est allumé, l'adresse publique et la "
+            "redirection de port de la box."
+        )
+    if "could not resolve hostname" in texte or "name or service not known" in texte:
+        nom = f"« {cible.host} »" if cible else "du second serveur"
+        return (
+            f"Le nom {nom} est introuvable depuis le serveur principal. "
+            "Vérifiez l'adresse saisie dans le parcours."
+        )
+    return None
+
+
 def _destination_rsync(cible: CibleDistante, suffixe: str = "") -> str:
     """Destination rsync, avec crochets obligatoires autour d'une IPv6 littérale."""
     hote = f"[{cible.host}]" if ":" in cible.host else cible.host
@@ -154,7 +359,9 @@ def cible_distante(config) -> CibleDistante | None:
     )
 
 
-def build_push_cmd(cible: CibleDistante, chemins: list[str]) -> str:
+def build_push_cmd(
+    cible: CibleDistante, chemins: list[str], *, stricte: bool = False
+) -> str:
     """Commande `rsync` qui pousse chaque dossier de `chemins` vers la cible.
 
     JAMAIS `--delete` ni `--remove-source-files` (garde testée) : tous les
@@ -180,11 +387,11 @@ def build_push_cmd(cible: CibleDistante, chemins: list[str]) -> str:
     sauvegardes-recues" failed`). `cible.dir` reste utile ailleurs (construire
     `command="rrsync <dir>"`, afficher l'état) mais n'a plus sa place ici :
     c'est `rrsync`, côté serveur, qui SAIT déjà où écrire.
+
+    `stricte=True` (test de liaison du parcours) : refuse aussi un second
+    serveur dont l'identité n'a pas encore été mémorisée, voir `_commande_ssh`.
     """
-    ssh_cmd = (
-        f"ssh -i {shlex.quote(cible.key_path)} -p {cible.port} "
-        "-o StrictHostKeyChecking=accept-new"
-    )
+    ssh_cmd = _commande_ssh(cible, stricte=stricte)
     sources = " ".join(shlex.quote(chemin.rstrip("/")) for chemin in chemins)
     destination = _destination_rsync(cible)
     return (
@@ -206,10 +413,7 @@ def build_list_cmd(cible: CibleDistante) -> str:
     bug de la brique 59) : `rrsync <dir>` fait déjà le `chdir(<dir>)` côté
     serveur ; le redonner ici doublerait le chemin.
     """
-    ssh_cmd = (
-        f"ssh -i {shlex.quote(cible.key_path)} -p {cible.port} "
-        "-o StrictHostKeyChecking=accept-new"
-    )
+    ssh_cmd = _commande_ssh(cible)
     destination = _destination_rsync(cible)
     return f"rsync -e {shlex.quote(ssh_cmd)} -r --list-only {shlex.quote(destination)}"
 
@@ -240,10 +444,7 @@ def build_pull_cmd(
 
     Destination distante SANS `cible.dir`, comme `build_push_cmd`/`build_list_cmd`.
     """
-    ssh_cmd = (
-        f"ssh -i {shlex.quote(cible.key_path)} -p {cible.port} "
-        "-o StrictHostKeyChecking=accept-new"
-    )
+    ssh_cmd = _commande_ssh(cible)
     base = dest_dir.rstrip("/")
     if sous_dossier:
         distant = _destination_rsync(cible, f"{sous_dossier}/")

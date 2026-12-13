@@ -299,14 +299,14 @@ def test_bloc_heartbeat_url_citee_pour_le_shell():
     piege = 'http://h:3001/api/push/a"b$(touch /tmp/x)'
     bloc = bloc_heartbeat(piege)
     lignes_curl = [l for l in bloc.splitlines() if "curl" in l]
-    assert len(lignes_curl) == 2
-    for ligne, statut in zip(lignes_curl, ("up", "down")):
+    assert len(lignes_curl) == 3
+    messages = ("OK", "copie-hors-site-en-echec", "echec")
+    for ligne, statut, msg in zip(lignes_curl, ("up", "down", "down"), messages):
         mots = shlex.split(ligne.strip().rstrip("\\").strip())
         # L'URL ressort en UN mot, rendu intact par le découpage — donc jamais
         # interprété. (Le dernier mot de la ligne est le `||` du repli.)
         urls = [m for m in mots if m.startswith("http")]
-        assert urls == [piege + f"?status={statut}&msg="
-                        + ("OK" if statut == "up" else "echec")]
+        assert urls == [piege + f"?status={statut}&msg={msg}"]
 
 
 def test_bloc_heartbeat_vide_si_url_inexploitable():
@@ -379,3 +379,13 @@ def test_bridge_partage_avec_kuma_ne_suffit_pas():
     admin = _conteneur("pgadmin", "127.0.0.1:5050->80/tcp", networks="bridge")
     kuma = _conteneur("uptime-kuma", "127.0.0.1:3001->3001/tcp", networks="bridge,supervision")
     assert moniteurs_depuis_conteneurs([admin, kuma], hote=HOTE) == {}
+
+
+def test_bloc_heartbeat_copie_hors_site_en_echec_passe_en_panne():
+    """11/12/2026 : une copie vers le second serveur en échec ne doit plus
+    laisser le moniteur au vert (le second serveur finirait par purger ses
+    copies sans que personne ne le voie). `$REPLI` absent → 0."""
+    bloc = bloc_heartbeat("http://192.168.1.50:3001/api/push/abc123")
+    assert '[ "${REPLI:-0}" = 0 ]' in bloc
+    assert "status=down&msg=copie-hors-site-en-echec" in bloc
+    assert "CODE=" not in bloc

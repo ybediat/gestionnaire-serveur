@@ -74,7 +74,12 @@ from ui.helpers import FlowLayout, StreamConsole, ZoneDefilante, confirm_action,
 # comptes Postgres de la brique 11 et registre des sources de la brique 17.
 from core import backup_config, backup_manifest, backup_sources, kuma, pg_accounts
 from core.backup_config import build_verif_ecriture_cmd, message_droits
-from core.backup_distant import build_push_cmd, cible_distante, dossiers_a_repliquer
+from core.backup_distant import (
+    build_push_cmd,
+    cible_distante,
+    dossiers_a_repliquer,
+    ligne_ecrire_etat_envoi,
+)
 from modules.backups import (
     all_filename,
     autre_base_filename,
@@ -668,13 +673,20 @@ def generer_script(config, destination, sources, comptes) -> str:
         push_cmd = build_push_cmd(cible, dossiers)
         add("# --- Réplication vers un second serveur (facultative) ---")
         add(f'if {push_cmd}; then')
+        add("    REPLI=0")
         add(f'    log "Réplication vers {cible.user}@{cible.host} : OK"')
         add("else")
+        # `$?` dans le `else` = code de la condition (le push).
+        add("    REPLI=$?")
         add(
             f'    log "ERREUR : réplication vers {cible.user}@{cible.host} '
             '(sauvegarde locale conservée)"'
         )
         add("fi")
+        # Résultat noté sur le primaire, lu par la carte « Copie hors-site »,
+        # et `$REPLI` repris par le battement de cœur Kuma : un envoi en
+        # panne ne passe plus inaperçu (sans jamais toucher `$CODE`).
+        add(ligne_ecrire_etat_envoi(cible.key_path))
         add("")
     # --- Battement de cœur vers Uptime Kuma (facultatif, brique 65) ---
     # APRÈS toute la sauvegarde (locale ET réplication), même logique que la
@@ -881,6 +893,37 @@ def chemins_serveur(home: str) -> dict:
         "log": posixpath.join(base, LOG_NAME),
         "statut": posixpath.join(base, STATUT_NAME),
     }
+
+
+def build_lire_script_cmd() -> str:
+    """Lecture seule du script installé (absent → sortie vide, code 0).
+
+    `$HOME` développé par le shell : utilisable sans avoir résolu le dossier
+    personnel (carte « Copie hors-site » de la page Disque)."""
+    chemin = posixpath.join(SERVER_BASE_REL, SCRIPT_NAME)
+    return f'cat "$HOME"/{shlex.quote(chemin)} 2>/dev/null || true'
+
+
+def script_a_jour(script_installe: str | None, config, destination, sources, comptes):
+    """Le script installé correspond-il aux réglages ACTUELS ?
+
+    Le script est figé à « Installer / mettre à jour la planification » :
+    activer la copie distante (parcours), cocher « Répliquer aussi » sur une
+    source ou un correctif de la commande d'envoi ne le réécrivent pas. Sans
+    ce contrôle, la copie de nuit gardait silencieusement l'ancienne commande
+    (cas réel du 11/12/2026 : identité du second serveur).
+
+    `True`/`False`, ou `None` quand on ne peut rien affirmer (script absent
+    ou vide, réglages refusés par `generer_script`). Comparaison sur un
+    texte normalisé (fins de ligne Windows, blancs de fin)."""
+    installe = str(script_installe or "").replace("\r\n", "\n").strip()
+    if not installe:
+        return None
+    try:
+        attendu = generer_script(config, destination, sources, comptes)
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return None
+    return installe == attendu.replace("\r\n", "\n").strip()
 
 
 # ============================================================================
@@ -1399,6 +1442,19 @@ class PlanificateurPage(QWidget):
             # second poste, la planification installée ailleurs doit se voir.
             self._ssh.run_async("crontab -l", self._on_crontab_etat)
             self._ensure_home(self._fetch_statut)
+            self._ssh.run_async(build_lire_script_cmd(), self._on_script_installe)
+
+    def _on_script_installe(self, result):
+        """Compare le script installé aux réglages actuels (`script_a_jour`)."""
+        if result.exit_code != 0:
+            return
+        comptes = pg_accounts.charger(pg_accounts.pg_accounts_json_path(self._config))
+        sources = backup_sources.charger_pour_config(self._config, comptes)
+        self._planif_perimee = script_a_jour(
+            result.stdout, self._config, self._destination(), sources, comptes
+        ) is False
+        text, color = self._bandeau_texte(self._dernier_statut)
+        self._set_bandeau(text, color)
 
     def _on_crontab_etat(self, result):
         crontab = crontab_actuelle(result.exit_code, result.stdout, result.stderr)
@@ -1490,6 +1546,14 @@ class PlanificateurPage(QWidget):
                 niveau = "danger"
         else:
             texte += " · aucune exécution encore"
+        if getattr(self, "_planif_perimee", False):
+            texte += (
+                " · réglages changés depuis l'installation : cliquez sur "
+                "« Installer / mettre à jour la planification »"
+            )
+            if niveau == "ok":
+                couleur = COLORS["warning"]
+                niveau = "warning"
 
         self._services.set_status_chip("auto_backup", texte, niveau)
         return (texte, couleur)
@@ -1656,6 +1720,7 @@ class PlanificateurPage(QWidget):
             self._config.set(cle, valeur)
         self._enregistrer_cases_auto(self._pending_sources)
         self._config.set("auto_backup_enabled", True)
+        self._planif_perimee = False
         self._console.append_html(
             f"<span style='color:{COLORS['success_log']};'>✔ Planification installée</span>"
         )

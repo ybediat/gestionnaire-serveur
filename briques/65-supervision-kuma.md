@@ -131,8 +131,12 @@ avant** `log "== Fin (code $CODE) =="` :
 
 ```sh
 # --- Battement de cœur vers Uptime Kuma (facultatif) ---
-if [ "$CODE" = 0 ]; then
+if [ "$CODE" = 0 ] && [ "${REPLI:-0}" = 0 ]; then
     curl -fsS -m 10 -o /dev/null "$KUMA_PUSH?status=up&msg=OK" || \
+        log "AVERTISSEMENT : battement de cœur non transmis"
+elif [ "$CODE" = 0 ]; then
+    # Copie vers le second serveur en échec (brique 59, ajout du 11/12/2026)
+    curl -fsS -m 10 -o /dev/null "$KUMA_PUSH?status=down&msg=copie-hors-site-en-echec" || \
         log "AVERTISSEMENT : battement de cœur non transmis"
 else
     curl -fsS -m 10 -o /dev/null "$KUMA_PUSH?status=down&msg=echec" || \

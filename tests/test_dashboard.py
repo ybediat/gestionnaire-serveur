@@ -8,8 +8,11 @@ from modules.applications_v1 import ApplicationVue
 from modules.dashboard import (
     DashboardPage,
     _memoire_en_octets,
+    cartes_a_reconstruire,
+    cartes_a_retirer_et_creer,
     couleur_application,
     resume_ressources,
+    textes_carte,
     web_port_candidates,
     web_scheme,
 )
@@ -238,3 +241,68 @@ def test_callback_ancien_ne_termine_pas_le_cycle_courant():
 
     assert page._refresh_pending == {"stats"}
     assert page._busy is True
+
+
+# --- Cartes d'applications : mise à jour sur place, pas de clignotement ------
+
+def test_cartes_gardees_si_la_liste_des_applications_ne_change_pas():
+    # Mêmes applications dans le même ordre : on met seulement à jour.
+    assert cartes_a_reconstruire(["stack:a", "stack:b"], ["stack:a", "stack:b"]) is False
+
+
+def test_cartes_reconstruites_si_ajout_retrait_ou_nouvel_ordre():
+    assert cartes_a_reconstruire(["stack:a"], ["stack:a", "stack:b"]) is True
+    assert cartes_a_reconstruire(["stack:a", "stack:b"], ["stack:a"]) is True
+    assert cartes_a_reconstruire(["stack:a", "stack:b"], ["stack:b", "stack:a"]) is True
+    assert cartes_a_reconstruire([], ["stack:a"]) is True
+
+
+def test_textes_carte_suivent_les_donnees():
+    application = _application(_conteneur("web"), _conteneur("db", service="db"))
+    sans_stats = textes_carte(application, {})
+    assert sans_stats["titre"] == "Outil"
+    assert sans_stats["statut"].endswith("· 2/2")
+    assert sans_stats["detail"] == "web, db"
+
+    stats = {
+        "web": ContainerStats("web", 1.25, "512MiB", 10.0),
+        "db": ContainerStats("db", 0.75, "1GiB", 20.0),
+    }
+    avec_stats = textes_carte(application, stats)
+    # Les relevés changent les ressources, pas le reste de la carte.
+    assert avec_stats["ressources"] != sans_stats["ressources"]
+    assert avec_stats["statut"] == sans_stats["statut"]
+
+
+def test_textes_carte_conteneur_qui_redemarre():
+    application = _application(_conteneur("web", state="restarting"))
+    assert textes_carte(application, {})["statut"].startswith("Redémarre")
+
+
+def test_carte_deplacee_ni_detruite_ni_recreee():
+    # Une application arrêtée descend dans le tri : sa carte change de place,
+    # elle n'est ni détruite ni recréée (pas de clignotement).
+    assert cartes_a_retirer_et_creer(["stack:a", "stack:b"], ["stack:b", "stack:a"]) == ([], [])
+
+
+def test_cartes_retirees_et_creees_seulement_pour_les_applications_concernees():
+    assert cartes_a_retirer_et_creer(
+        ["stack:a", "stack:b", "stack:c"], ["stack:c", "stack:d", "stack:a"]
+    ) == (["stack:b"], ["stack:d"])
+    # Déconnexion : tout part, rien n'est créé.
+    assert cartes_a_retirer_et_creer(["stack:a"], []) == (["stack:a"], [])
+
+
+def test_textes_carte_couleur_suit_l_etat():
+    active = textes_carte(_application(_conteneur("web")), {})
+    arretee = textes_carte(
+        _application(_conteneur("web", running=False, state="exited")), {}
+    )
+    assert active["couleur"] == COLORS["success"]
+    assert arretee["couleur"] != active["couleur"]
+    assert arretee["statut"] == "Arrêtée · 0/1"
+
+
+def test_textes_carte_conteneur_qui_demarre():
+    application = _application(_conteneur("web", health="starting"))
+    assert textes_carte(application, {})["statut"] == "Démarre · 1/1"

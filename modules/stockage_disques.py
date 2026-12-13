@@ -62,7 +62,7 @@ from common_styles import (
 )
 from core import mediatheque, montages, smart
 from custom_widgets import SafeComboBox
-from core.backup_storage import destination_sauvegarde
+from core.backup_storage import destination_sauvegarde, noms_disque_sauvegarde
 from core.edition_fichier import (
     ErreurEdition,
     analyser_ecriture,
@@ -927,7 +927,11 @@ class SectionDisques(QWidget):
             stacks = str(self._config.get("stacks_dir") or "")
         except KeyError:
             stacks = ""
-        return [stacks, self._docker_root]
+        # Le point de montage du disque de sauvegarde (12/12/2026) : un ancien
+        # disque de sauvegarde, étiqueté « sauvegardes », se voyait proposer
+        # /mnt/sauvegardes comme disque de DONNÉES ; le vrai disque de
+        # sauvegarde ne pouvait alors plus s'y monter.
+        return [stacks, self._docker_root, noms_disque_sauvegarde(self._config).point]
 
     def _explorer(self, point: str, ecriture: bool = False):
         """Ouvre l'explorateur sur `point`.
@@ -2866,7 +2870,7 @@ class SectionDisques(QWidget):
 
     def _mapper_sauvegarde(self) -> str:
         try:
-            return str(self._config.get("crypt_mapper") or "")
+            return noms_disque_sauvegarde(self._config).mapper
         except KeyError:
             return ""
 

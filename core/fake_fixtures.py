@@ -313,6 +313,9 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r'chown -R "\$u:\$g" ', "", 0),
     (r'chown "\$u:\$g" ', "", 0),          # médiathèque préparée par Jellyfin (catalogue)
     (r"docker inspect uptime-kuma >/dev/null", "", 0),
+    # Garde de l'étape Seerr (parcours *arr) : Jellyfin présent, pas d'ancien
+    # Jellyseerr. Aucune sortie, succès.
+    (r"docker inspect jellyfin >/dev/null 2>&1 \|\| \{ echo 'Jellyfin introuvable", "", 0),
     # Branchement d'Uptime Kuma sur `arr` : AVANT le `\buptime\b` générique (brique 06).
     (r"docker network connect arr uptime-kuma", "", 0),
     # Médiathèque ajoutée au compose de SFTPGo (parcours *arr, étape facultative) :
@@ -840,6 +843,9 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r"^chmod ", "", 0),                                     # chmod 700 du script
     (r"tail -n .* .*sauvegarde\.log", "fichier:auto_log.txt", 0),  # « Voir le journal »
     (r"cat .*derniere\.json", "fichier:derniere.json", 0),  # statut de la dernière exécution
+    # Lecture du script installé (bandeau « planification à mettre à jour »,
+    # 11/12/2026) : vide = rien à affirmer. AVANT le motif d'exécution ci-dessous.
+    (r'^cat "\$HOME"/\S*sauvegarde\.sh 2>/dev/null', "", 0),
     (r"sauvegarde\.sh", "fichier:run_auto.txt", 0),         # exécution du script (« Lancer maintenant »)
     # Assistant d'installation — parcours « Base saine » (brique 13). Serveur
     # simulé : Kubuntu neuf, utilisateur `yannis` non-root (sudo → `sudo -S -p ''`,
@@ -955,6 +961,8 @@ FIXTURES: list[tuple[str, object, int]] = [
     # (récupérer, brique 62) AVANT le push (brique 59), car la commande de pull
     # porte elle aussi `--no-perms`. Aucune n'est destructive (jamais `--delete`
     # ni `--remove-source-files`, garde testée dans test_backup_distant.py).
+    # Résultat du dernier envoi automatique (fichier écrit par le cron).
+    (r"^cat \S*\.backup-distant/dernier-envoi", "fichier:etat_envoi_distant.txt", 0),
     (r"rsync -e .*--list-only", "fichier:rsync_list_distant.txt", 0),
     (r"rsync -e .*--ignore-existing", "", 0),
     (r"rsync -e .*--no-perms", "", 0),

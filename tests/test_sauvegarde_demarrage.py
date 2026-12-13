@@ -134,8 +134,108 @@ def test_etat_disque_chiffre():
     e = _etat(CHIFFRE, CONF_CHIFFRE, [], [], True)
     assert e.geste == montages.GESTE_OUVRIR_AUTO
     # crypttab sans fichier-clé (« none » = passphrase demandée) : pas automatique.
+    # Depuis le 12/12/2026, une déclaration existante mais insuffisante se dit
+    # « à réparer » (même geste, qui la remplace au lieu de refuser).
     sans_cle = montages.parse_crypttab("sauvegardes UUID=L-1 none luks,nofail\n")
-    assert _etat(CHIFFRE, CONF_CHIFFRE, FSTAB_CHIFFRE, sans_cle, True).geste == montages.GESTE_OUVRIR_AUTO
+    assert _etat(CHIFFRE, CONF_CHIFFRE, FSTAB_CHIFFRE, sans_cle, True).geste \
+        == montages.GESTE_REPARER_OUVERTURE
+
+
+# ------------------------------- déclaration déjà présente (12/12/2026)
+# Cas vécu : « « sauvegardes » est déjà déclaré (ligne 4 de /etc/crypttab) »
+# sans aucun moyen de corriger depuis l'appli.
+CLE = "/etc/cryptsetup-keys.d/sauvegardes.key"
+PRESENTES = montages.designations_presentes(CHIFFRE)
+
+
+def _declarer(texte):
+    return montages.declarer_ouverture_crypttab(
+        texte, "sauvegardes", "L-1", ["/dev/sdb"], CLE, "12/12/2026", PRESENTES)
+
+
+def test_etat_ligne_d_un_ancien_disque_n_est_pas_ok():
+    ancien = montages.parse_crypttab(f"sauvegardes UUID=VIEUX {CLE} luks,nofail\n")
+    e = _etat(CHIFFRE, CONF_CHIFFRE, FSTAB_CHIFFRE, ancien, True)
+    assert e.niveau == "warning" and e.geste == montages.GESTE_REPARER_OUVERTURE
+    # crypttab juste, fstab absente (essai interrompu avant fstab) : à réparer.
+    e = _etat(CHIFFRE, CONF_CHIFFRE, [], CRYPTTAB_AUTO, True)
+    assert e.geste == montages.GESTE_REPARER_OUVERTURE
+    # fstab d'un ancien disque sur le même point : pas « ok » non plus.
+    vieux_fstab = montages.parse_fstab("UUID=F-VIEUX /mnt/sauvegardes ext4 defaults,nofail 0 2\n")
+    assert _etat(CHIFFRE, CONF_CHIFFRE, vieux_fstab, CRYPTTAB_AUTO, True).niveau == "warning"
+    # fstab par /dev/mapper : juste.
+    mapper = montages.parse_fstab("/dev/mapper/sauvegardes /mnt/sauvegardes ext4 nofail 0 2\n")
+    assert _etat(CHIFFRE, CONF_CHIFFRE, mapper, CRYPTTAB_AUTO, True).niveau == "ok"
+
+
+def test_ligne_deja_juste_gardee_telle_quelle():
+    texte = f"# entête\nsauvegardes UUID=L-1 {CLE} luks,nofail\n"
+    assert _declarer(texte) == texte
+    # Écriture différente mais équivalente (guillemets, majuscules, by-uuid).
+    texte = f'sauvegardes /dev/disk/by-uuid/l-1 {CLE} luks,nofail\n'
+    assert _declarer(texte) == texte
+
+
+def test_ligne_sans_cle_ou_ancien_disque_commentee_puis_remplacee():
+    for ligne in ("sauvegardes UUID=L-1 none luks",              # passphrase au démarrage
+                  f"sauvegardes UUID=VIEUX {CLE} luks,nofail",    # ancien disque, absent
+                  f"autre UUID=L-1 {CLE} luks,nofail",            # ce disque, autre nom
+                  f"sauvegardes /dev/sdb {CLE} luks"):             # sans nofail
+        texte = f"# entête\nracine UUID=R none luks\n{ligne}\n"
+        nouveau = _declarer(texte)
+        lignes = nouveau.splitlines()
+        assert lignes[:2] == ["# entête", "racine UUID=R none luks"]   # rien d'autre ne bouge
+        assert lignes[2] == f"# [remplacé le 12/12/2026 par Gestionnaire Serveur] {ligne}"
+        assert lignes[-1] == f"sauvegardes  UUID=L-1  {CLE}  luks,nofail"
+        actives = [l.nom for l in montages.parse_crypttab(nouveau)]
+        assert actives == ["racine", "sauvegardes"]                     # une seule déclaration
+        assert _declarer(nouveau) == nouveau                            # geste rejoué : rien
+
+
+def test_ligne_d_un_autre_disque_branche_refusee():
+    # /dev/sda2 est branché (et UUID d'une autre partition aussi) : on n'y touche pas.
+    devices = CHIFFRE + [_dev("sdc", fstype="crypto_LUKS", uuid="L-AUTRE")]
+    presentes = montages.designations_presentes(devices)
+    for ligne in ("sauvegardes UUID=L-AUTRE none luks", "sauvegardes /dev/sda2 none luks",
+                  "sauvegardes LABEL=x none luks"):
+        with pytest.raises(montages.ErreurMontage, match="autre disque"):
+            montages.declarer_ouverture_crypttab(
+                ligne + "\n", "sauvegardes", "L-1", ["/dev/sdb"], CLE, "x", presentes)
+    # Une ligne d'un autre volume, sous un autre nom : ignorée, ajout normal.
+    texte = "donnees UUID=L-AUTRE none luks\n"
+    nouveau = montages.declarer_ouverture_crypttab(
+        texte, "sauvegardes", "L-1", ["/dev/sdb"], CLE, "x", presentes)
+    assert nouveau.startswith(texte) and nouveau.endswith("luks,nofail\n")
+
+
+def test_fstab_ancien_disque_remplace_ligne_juste_gardee():
+    ok = "UUID=F-1 /mnt/sauvegardes ext4 defaults,nofail 0 2\n"
+    assert montages.declarer_point_fstab(ok, "F-1", "/mnt/sauvegardes", "ext4",
+                                         "defaults,nofail", "x") == ok
+    par_mapper = "/dev/mapper/sauvegardes /mnt/sauvegardes ext4 defaults,nofail 0 2\n"
+    assert montages.declarer_point_fstab(
+        par_mapper, "F-1", "/mnt/sauvegardes", "ext4", "defaults,nofail", "x",
+        autres=("/dev/mapper/sauvegardes",)) == par_mapper
+    vieux = "UUID=F-VIEUX /mnt/sauvegardes ext4 defaults,nofail 0 2\n"
+    nouveau = montages.declarer_point_fstab(vieux, "F-1", "/mnt/sauvegardes", "ext4",
+                                            "defaults,nofail", "12/12/2026")
+    assert nouveau.startswith("# [remplacé le 12/12/2026 par Gestionnaire Serveur] UUID=F-VIEUX")
+    assert [(l.source, l.point) for l in montages.parse_fstab(nouveau)] \
+        == [("UUID=F-1", "/mnt/sauvegardes")]
+    # Ce volume déclaré sur un autre point : la ligne est remplacée aussi.
+    ailleurs = "UUID=F-1 /mnt/ailleurs ext4 defaults,nofail 0 2\n"
+    nouveau = montages.declarer_point_fstab(ailleurs, "F-1", "/mnt/sauvegardes", "ext4",
+                                            "defaults,nofail", "x")
+    assert [l.point for l in montages.parse_fstab(nouveau)] == ["/mnt/sauvegardes"]
+
+
+def test_resume_remplacements():
+    analyse = montages.analyser_crypttab_ouverture(
+        montages.parse_crypttab("x\nsauvegardes UUID=VIEUX none luks\n"),
+        "sauvegardes", "L-1", ["/dev/sdb"], CLE, PRESENTES)
+    texte = montages.resume_remplacements("/etc/crypttab", analyse)
+    assert "Ligne 2 de /etc/crypttab" in texte and "jamais supprimée" in texte
+    assert montages.resume_remplacements("/etc/crypttab", montages.AnalyseDeclaration()) == ""
 
 
 def test_chiffre_sur_systeme_en_clair_jamais_de_cle():

@@ -270,10 +270,11 @@ LIGNES: list[tuple[str, str]] = [
     ),
     (
         r"^healthcheck:$",
-        "Comment Docker vérifie que ce conteneur va bien (ici : la base répond-elle ?).",
+        "Comment Docker vérifie que ce conteneur va bien (une base qui répond, "
+        "une page web qui s'affiche…).",
     ),
     (r"^test: \[", "La commande de cette vérification de santé."),
-    (r"^(interval|timeout|retries):", "Le rythme de la vérification de santé."),
+    (r"^(interval|timeout|retries|start_period):", "Le rythme de la vérification de santé."),
     (
         r"^condition: service_healthy",
         "Attend que ce service soit en bonne santé avant de démarrer celui-ci.",

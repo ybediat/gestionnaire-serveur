@@ -23,6 +23,8 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from core.backup_storage import MAPPER_SAUVEGARDE_DEFAUT, POINT_SAUVEGARDE_DEFAUT
+
 # ============================================================================
 #                        RÉPARTITION DES CLÉS
 # ============================================================================
@@ -79,8 +81,10 @@ PROFIL_DEFAULTS: dict[str, Any] = {
     "backup_target": "interne",          # "interne" | "disque_externe"
     "backup_target_chiffre": False,      # le disque externe monté est-il chiffré ?
     "backup_target_source": "",          # périphérique réellement attendu à crypt_mount
-    "crypt_mount": "/mnt/sauvegardes",   # point de montage du disque externe
-    "crypt_mapper": "sauvegardes",       # nom du mapper LUKS (/dev/mapper/…)
+    "crypt_mount": POINT_SAUVEGARDE_DEFAUT,   # point de montage du disque externe
+    "crypt_mapper": MAPPER_SAUVEGARDE_DEFAUT,  # nom du mapper LUKS (/dev/mapper/…)
+    # ↑ Lus partout via core.backup_storage.noms_disque_sauvegarde ; peuvent
+    # être repris du serveur (disque déjà ouvert / monté sous d'autres noms).
     "crypt_luks_uuid": "",               # UUID LUKS du disque préparé (retrouvé après rebranchement)
     # Disques de DONNÉES chiffrés par la page Stockage (26/11/2026) : leurs UUID
     # LUKS, pour ne pas les confondre avec le disque de sauvegarde chiffré.

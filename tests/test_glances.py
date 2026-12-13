@@ -3,6 +3,7 @@
 Logique pure, sans Qt : détection, construction de commande, parseurs de
 l'API 5 de Glances, agrégats et historique borné.
 """
+import json
 import os
 
 from core.glances import (
@@ -470,12 +471,34 @@ def test_points_depuis_historique_glances_sur_la_fixture():
     # 20 relevés toutes les 2 s = 40 s → 4 ou 5 tranches de 10 s selon l'alignement.
     assert 4 <= len(points) <= 5
     for point in points:
-        assert point["charge_pct"] == 12.5          # 0,5 / 4 cœurs
+        # Pas de `min5` dans l'historique de Glances 5 : charge estimée depuis
+        # `min1` (0,4 constant) → 0,4 / 4 cœurs.
+        assert point["charge_pct"] == 10.0
         assert point["reseau_rx_kbps"] == 40.0      # docker0 (doublon) ignoré
         assert point["disque_lecture_kbps"] == 20.0  # sda2 (partition) ignorée
         assert point["swap_pct"] == 0.0
         assert "temperature_max" not in point        # Glances ne la garde pas
     assert points[0]["horodatage"] < points[-1]["horodatage"]
+
+
+def test_charge_estimee_depuis_min1_sur_5_minutes():
+    """Glances 5 n'historise que min1/min15 : la charge 5 min d'une tranche
+    est la moyenne de min1 sur les 5 minutes qui la précèdent."""
+    instants = [1000 + 60 * i for i in range(10)]       # une valeur par minute
+    min1 = [0.0] * 5 + [2.0] * 5
+    texte = json.dumps({
+        "load": {"cpucore": 2},
+        "historique": {"load": {"timestamps": instants,
+                                "series": {"min1": min1, "min15": [0.1] * 10}}},
+    })
+    points = points_depuis_historique_glances(texte, pas=60)
+    assert len(points) == 10
+    assert points[0]["charge_min5"] == 0.0
+    # 5e minute de charge : fenêtre (t-300, t] = 5 valeurs à 2,0 → 2,0.
+    assert points[-1]["charge_min5"] == 2.0
+    # Première minute à 2,0 : 1 valeur à 2,0 sur 5 → 0,4 → 20 % de 2 cœurs.
+    assert points[5]["charge_min5"] == 0.4
+    assert points[5]["charge_pct"] == 20.0
 
 
 def test_points_depuis_historique_glances_sans_swap_ni_donnees():

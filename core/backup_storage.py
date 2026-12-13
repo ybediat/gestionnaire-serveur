@@ -6,6 +6,8 @@ Les anciens noms de configuration sont conservés pour une migration sans ruptur
 """
 from __future__ import annotations
 
+import posixpath
+import re
 import shlex
 from dataclasses import dataclass
 
@@ -66,6 +68,61 @@ def build_mounted_source_check_cmd(source: str, mount: str) -> str:
     return f"sh -c {shlex.quote(script)}"
 
 
+# ============================================================================
+#            NOMS DU DISQUE DE SAUVEGARDE : UNE SEULE SOURCE (12/12/2026)
+# ============================================================================
+# Le point de montage, le nom du volume chiffré (/dev/mapper/…) et l'étiquette
+# du système de fichiers du disque de sauvegarde se lisaient chacun à sa façon
+# (clé brute, valeur par défaut recopiée, « sauvegardes » en dur…). Tout passe
+# désormais par `noms_disque_sauvegarde` : un réglage changé (par exemple des
+# noms repris du serveur) vaut alors partout à la fois.
+POINT_SAUVEGARDE_DEFAUT = "/mnt/sauvegardes"
+MAPPER_SAUVEGARDE_DEFAUT = "sauvegardes"
+# ext4 limite l'étiquette à 16 caractères ; mêmes caractères que le mapper.
+_ETIQUETTE_OK = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
+
+
+@dataclass(frozen=True)
+class NomsDisqueSauvegarde:
+    """Les noms du disque de sauvegarde EXTERNE pour le profil actif."""
+
+    point: str        # point de montage, ex. /mnt/sauvegardes
+    mapper: str       # nom du volume chiffré ouvert, ex. sauvegardes
+    etiquette: str    # étiquette ext4 posée au formatage
+
+    @property
+    def chemin_mapper(self) -> str:
+        return mapper_path(self.mapper)
+
+
+def _lire(config, cle: str) -> str:
+    """Valeur texte normalisée d'un réglage, "" s'il manque."""
+    try:
+        return str(config.get(cle) or "").strip()
+    except (KeyError, AttributeError):
+        return ""
+
+
+def noms_disque_sauvegarde(config, avec_defauts: bool = True) -> NomsDisqueSauvegarde:
+    """Point de montage, nom du volume chiffré et étiquette du disque externe.
+
+    Lecture tolérante et normalisée (blancs, « / » final, « /dev/mapper/x »
+    réduit à « x »). `avec_defauts=False` : un réglage absent ou vide reste
+    vide — pour RECONNAÎTRE un disque (on ne prend pas pour le disque de
+    sauvegarde un volume qui porte seulement le nom par défaut).
+    """
+    point = _lire(config, "crypt_mount")
+    if point.startswith("/"):
+        point = posixpath.normpath(point)
+    else:
+        point = POINT_SAUVEGARDE_DEFAUT if avec_defauts else ""
+    mapper = _lire(config, "crypt_mapper").rsplit("/", 1)[-1]
+    if not mapper and avec_defauts:
+        mapper = MAPPER_SAUVEGARDE_DEFAUT
+    etiquette = mapper[:16] if _ETIQUETTE_OK.match(mapper[:16]) else MAPPER_SAUVEGARDE_DEFAUT
+    return NomsDisqueSauvegarde(point, mapper, etiquette)
+
+
 def destination_sauvegarde(config) -> Destination:
     """Retourne l'unique stockage principal effectif pour le profil actif."""
     try:
@@ -73,17 +130,12 @@ def destination_sauvegarde(config) -> Destination:
     except (KeyError, AttributeError):
         target = "interne"
     if target == "disque_externe":
-        mount = str(config.get("crypt_mount"))
-        try:
-            source = str(config.get("backup_target_source") or "")
-        except (KeyError, AttributeError):
-            source = ""
+        mount = noms_disque_sauvegarde(config).point
+        source = _lire(config, "backup_target_source")
         chiffre = bool(config.get("backup_target_chiffre"))
-        if not source and chiffre:
-            try:
-                source = mapper_path(str(config.get("crypt_mapper")))
-            except (KeyError, AttributeError):
-                source = ""
+        mapper = noms_disque_sauvegarde(config, avec_defauts=False).mapper
+        if not source and chiffre and mapper:
+            source = mapper_path(mapper)
         check = (
             build_mounted_source_check_cmd(source, mount)
             if source else build_mountpoint_cmd(mount)

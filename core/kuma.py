@@ -345,10 +345,18 @@ def bloc_heartbeat(url: str | None) -> str:
             f"curl -fsS -m 10 -o /dev/null {shlex.quote(u + suffixe)}" for u in urls
         )
 
+    # `${REPLI:-0}` : code du dernier envoi vers le second serveur (bloc de
+    # réplication, brique 59), 0 s'il n'y en a pas. Une copie hors-site en
+    # échec passe le moniteur en « down » avec son propre message : sans ça,
+    # elle pouvait échouer des semaines sans alerte pendant que le second
+    # serveur purgeait ses anciennes copies.
     return (
         "# --- Battement de cœur vers Uptime Kuma (facultatif) ---\n"
-        'if [ "$CODE" = 0 ]; then\n'
+        'if [ "$CODE" = 0 ] && [ "${REPLI:-0}" = 0 ]; then\n'
         f"    {appel('?status=up&msg=OK')} || \\\n"
+        '        log "AVERTISSEMENT : battement de cœur non transmis"\n'
+        'elif [ "$CODE" = 0 ]; then\n'
+        f"    {appel('?status=down&msg=copie-hors-site-en-echec')} || \\\n"
         '        log "AVERTISSEMENT : battement de cœur non transmis"\n'
         "else\n"
         f"    {appel('?status=down&msg=echec')} || \\\n"

@@ -34,6 +34,8 @@ from modules.planificateur import (
     parser_statut,
     refus_compte_auto,
     retirer_bloc,
+    build_lire_script_cmd,
+    script_a_jour,
 )
 
 
@@ -662,8 +664,11 @@ def test_generer_script_push_ne_cible_que_les_sources_cochees():
         [_source_nextcloud(copie_distante=True), _source_postgres(copie_distante=False)],
         [],
     )
-    assert "/mnt/backup/nextcloud" in script
-    assert "/mnt/backup/postgres" not in script
+    # Le push se place dans la destination et envoie `<id>/…` (brique 60).
+    assert "cd /mnt/backup &&" in script
+    assert "find nextcloud " in script
+    ligne_push = next(l for l in script.splitlines() if "rsync -e" in l)
+    assert "postgres" not in ligne_push
 
 
 # --------------------------------------------- supervision Uptime Kuma (brique 65)
@@ -888,3 +893,47 @@ def test_generer_script_tourne_aussi_les_morceaux_orphelins():
     assert 'retention "$DIR_1" "all_*.sql.gz" 2' in script
     # Après la rétention des paquets, pas avant.
     assert script.index('"nextcloud_*.gsbackup"') < script.index('"nextcloud_*.tar.gz" 2')
+
+
+def test_generer_script_note_le_resultat_de_l_envoi():
+    """11/12/2026 : le résultat de l'envoi est noté à côté de la clé (carte
+    « Copie hors-site ») et `$REPLI` alimente le battement de cœur."""
+    script = generer_script(
+        _FakeConfig(
+            backup_remote_enabled=True, backup_remote_host="192.168.1.60",
+            backup_remote_port=22, backup_remote_user="backupdrop",
+            backup_remote_dir="/srv/sauvegardes-recues",
+            backup_remote_key_path="/home/user/.backup-distant/id_backup",
+        ),
+        _Dest("/mnt/backup"), [_source_nextcloud(copie_distante=True)], [],
+    )
+    assert "REPLI=$?" in script
+    assert "/home/user/.backup-distant/dernier-envoi" in script
+    assert script.index("dernier-envoi") < script.index("== Fin")
+
+
+def test_script_a_jour_detecte_un_script_perime():
+    config = _FakeConfig(
+        backup_remote_enabled=True, backup_remote_host="192.168.1.60",
+        backup_remote_port=22, backup_remote_user="backupdrop",
+        backup_remote_dir="/srv/sauvegardes-recues",
+        backup_remote_key_path="/home/user/.backup-distant/id_backup",
+    )
+    dest, sources = _Dest("/mnt/backup"), [_source_nextcloud(copie_distante=True)]
+    actuel = generer_script(config, dest, sources, [])
+    assert script_a_jour(actuel, config, dest, sources, []) is True
+    # Fins de ligne Windows tolérées (lecture normalisée).
+    assert script_a_jour(actuel.replace("\n", "\r\n"), config, dest, sources, []) is True
+    # Script installé avant l'activation de la copie distante : périmé.
+    ancien = generer_script(_FakeConfig(), dest, [_source_nextcloud()], [])
+    assert script_a_jour(ancien, config, dest, sources, []) is False
+    # Rien d'installé : on n'affirme rien.
+    assert script_a_jour("", config, dest, sources, []) is None
+    assert script_a_jour(None, config, dest, sources, []) is None
+
+
+def test_lecture_du_script_sans_resoudre_home():
+    cmd = build_lire_script_cmd()
+    assert cmd.startswith('cat "$HOME"/')
+    assert "sauvegarde.sh" in cmd
+

@@ -62,6 +62,7 @@ from common_styles import (
     get_table_style,
 )
 from core import apt, deverrouillage, fwupd, redemarrage, smart
+from core.backup_storage import destination_sauvegarde
 from core.fichiers_proteges import dossier_donnees
 from core.profils import CHAMPS_CHEMIN_CLE
 from parcours.base_saine import PORT_DROPBEAR
@@ -1284,7 +1285,9 @@ class SantePage(QWidget):
         self._ssh.run_async(build_free_cmd(), self._on_free)
         self._ssh.run_async(build_df_cmd(), self._on_df)
         self._ssh.run_async(build_docker_df_cmd(), self._on_docker_df)
-        self._ssh.run_async(build_du_cmd(str(self._config.get("backup_dir"))), self._on_du)
+        # Taille du dossier où les sauvegardes partent VRAIMENT (disque externe
+        # compris) : le réglage interne brut donnait une taille fausse (12/12/2026).
+        self._ssh.run_async(build_du_cmd(destination_sauvegarde(self._config).dir), self._on_du)
         self._ssh.run_async(build_ps_exited_cmd(), self._on_exited)
         self._ssh.run_async(build_image_dangling_cmd(), self._on_dangling)
 

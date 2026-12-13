@@ -2053,6 +2053,13 @@ class GraphiqueCourbe(QWidget):
             for points in self._points_serie(valeurs, zone, vmin, echelle, axe_temps,
                                                zone.bottom):
                 painter.setPen(QPen(QColor(couleur), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                # Pinceau vidé à chaque tracé (13/12/2026, constaté par Yannis
+                # sur la courbe mémoire) : le point de fin de la série
+                # PRÉCÉDENTE laisse son pinceau plein actif, et `drawPath`
+                # remplissait alors la série suivante (le swap) en refermant
+                # son chemin du dernier point au premier — une grande zone
+                # violette en diagonale à travers tout le graphique.
+                painter.setBrush(Qt.NoBrush)
                 painter.drawPath(_chemin_lisse(points))
 
             dernier_x = zone.right()

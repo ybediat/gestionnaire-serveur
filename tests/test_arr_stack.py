@@ -332,3 +332,70 @@ def test_seerr_sauvegarde_a_froid_de_sa_config():
 
     arc = SPEC_BACKUP_SEERR.archive
     assert (arc.conteneur, arc.base, arc.mode) == ("seerr", "/app/config", "arret")
+
+
+# ── Relecture de l'étape Seerr et fuseau du PC (12/12/2026) ─────────────────
+def test_fuseau_du_pc_dans_tous_les_composes():
+    """Plus de `TZ=Europe/Paris` en dur : le fuseau du PC, comme Base saine."""
+    composes = [
+        c.contenu_fichier for e in PARCOURS.etapes for c in e.commandes
+        if c.fichier and c.fichier.endswith("compose.yaml")
+    ]
+    assert len(composes) == 6  # 5 applications + Seerr
+    for compose in composes:
+        assert "- TZ=__FUSEAU__\n" in compose
+        assert "Europe/Paris" not in compose
+
+
+def test_seerr_healthcheck_officiel():
+    compose = _contenu_ecrit("seerr", "compose.yaml")
+    assert "healthcheck:" in compose
+    assert "http://localhost:5055/api/v1/settings/public" in compose
+    assert "start_period: 20s" in compose
+
+
+def test_seerr_requiert_radarr_et_sonarr_et_garde_jellyfin_avant_tout():
+    etape = _ETAPES["seerr"]
+    assert {"radarr", "sonarr"} <= set(etape.requiert)
+    shells = _shells("seerr")
+    garde = shells[0]
+    # Lecture seule, sans sudo, avant toute écriture.
+    assert garde.startswith("docker inspect jellyfin ") and "sudo" not in garde
+    assert "docker inspect jellyseerr" in garde
+    assert "Jellyfin" in etape.essentiel and "Relier" in etape.essentiel
+
+
+def test_seerr_garde_refuse_sans_jellyfin_ou_avec_jellyseerr(tmp_path):
+    """La garde, jouée avec un faux `docker` : refuse sans Jellyfin, refuse s'il
+    reste un Jellyseerr, passe sinon."""
+    from parcours.arr_stack import _GARDE_SEERR
+
+    if shutil.which("sh") is None:
+        pytest.skip("sh absent (Windows)")
+    faux = tmp_path / "docker"
+
+    def jouer(presents: str) -> subprocess.CompletedProcess:
+        faux.write_text(
+            "#!/bin/sh\ncase \" $PRESENTS \" in *\" $2 \"*) exit 0;; esac; exit 1\n",
+            encoding="utf-8",
+        )
+        faux.chmod(0o755)
+        env = {"PATH": f"{tmp_path.as_posix()}:/usr/bin:/bin", "PRESENTS": presents}
+        return subprocess.run(["sh", "-c", _GARDE_SEERR], env=env,
+                              capture_output=True, text=True)
+
+    assert jouer("jellyfin").returncode == 0
+    refus = jouer("")
+    assert refus.returncode == 1 and "Jellyfin introuvable" in refus.stderr
+    double = jouer("jellyfin jellyseerr")
+    assert double.returncode == 1 and "Jellyseerr" in double.stderr
+
+
+def test_seerr_publication_sans_sso_et_adresses_publiques():
+    texte = _ETAPES["seerr"].explication
+    assert "External URL" in texte and "Application URL" in texte
+    assert "Enable Proxy Support" in texte
+    assert "SSO" in texte and "Authelia" in texte
+    assert "Enable New Jellyfin Sign-In" in texte and "Email" in texte
+    assert "Jellyseerr" in _ETAPES["seerr"].aide_echec
+    assert "seq 1 30" in _ETAPES["seerr"].verification

@@ -25,6 +25,7 @@ import tempfile
 import webbrowser
 from pathlib import Path
 
+from core.backup_storage import destination_sauvegarde
 from core.fuseau import fuseau_du_pc
 
 from PySide6.QtCore import Qt, QSize, QThreadPool, QTimer, QUrl, Signal
@@ -83,6 +84,8 @@ from core.backup_distant import (
     DOSSIER_DISTANT_DEFAUT,
     UTILISATEUR_DISTANT_DEFAUT,
     CMD_LIRE_CLES_HOTE,
+    DOSSIER_TEST_LIAISON,
+    MARQUEUR_RRSYNC_ANCIEN,
     CibleDistante,
     build_ecrire_known_hosts_cmd,
     build_push_cmd,
@@ -3177,7 +3180,8 @@ class InstallationPage(QWidget):
             "__USER__": user,
             "__HOST__": host or "votre-serveur",
             "__STACKS_DIR__": stacks_dir,
-            "__BACKUP_DIR__": str(self._config.get("backup_dir") or "").rstrip("/"),
+            # Dossier des sauvegardes EFFECTIF (disque externe compris), 12/12/2026.
+            "__BACKUP_DIR__": str(destination_sauvegarde(self._config).dir or "").rstrip("/"),
             "__OPENCLOUD_DATA_DIR__": donnees("opencloud", "data"),
             "__NEXTCLOUD_DATA_DIR__": donnees("nextcloud", "data"),
             "__SFTPGO_DATA_DIR__": donnees("sftpgo", "donnees"),
@@ -4870,8 +4874,9 @@ class InstallationPage(QWidget):
             self._ssh.poser_marqueur("cle_locale_ok")
             service_b = getattr(self, "_ssh_second", None) or self._ssh
             service_b.poser_marqueur("compte_distant_ok")
+            # La clé vit sur le compte SSH du PRIMAIRE (pas sur backupdrop).
             self._config.set(
-                "backup_remote_key_path", "/home/backupdrop/.backup-distant/id_backup"
+                "backup_remote_key_path", "/home/zomb/.backup-distant/id_backup"
             )
             self._config.set(
                 "backup_remote_dir",
@@ -4961,8 +4966,20 @@ class InstallationPage(QWidget):
             engine.emettre_sortie(
                 etape.etape_id,
                 f"Compte « {compte} » créé sur le second serveur, restreint à rsync "
-                f"vers {dossier}. Rétention posée : {jours} jours (indépendante du primaire).",
+                f"vers {dossier}. Rétention posée : {jours} jours (indépendante du primaire), "
+                "les 3 copies les plus récentes de chaque source étant toujours gardées.",
             )
+            if MARQUEUR_RRSYNC_ANCIEN in (res3.stdout or ""):
+                # rrsync trop ancien pour `-no-del` : la liaison marche, mais
+                # une clé volée sur le primaire pourrait effacer ce qui est reçu.
+                engine.emettre_sortie(
+                    etape.etape_id,
+                    "Attention : la version de rsync du second serveur est trop "
+                    "ancienne pour interdire les suppressions. La copie fonctionne, "
+                    "mais une clé volée sur le serveur principal pourrait effacer les "
+                    "sauvegardes reçues. Mettez rsync à jour sur le second serveur, "
+                    "puis rejouez cette étape.",
+                )
             # Le compte est prêt : il reste à faire connaître au primaire
             # l'identité (clé d'hôte) du second serveur.
             self._memoriser_identite_second(engine, etape, chemin_cle)
@@ -5048,6 +5065,7 @@ class InstallationPage(QWidget):
             user=str(self._config.get("backup_remote_user") or UTILISATEUR_DISTANT_DEFAUT),
             dir=str(self._config.get("backup_remote_dir") or DOSSIER_DISTANT_DEFAUT),
             key_path=str(self._config.get("backup_remote_key_path") or ""),
+            retention_jours=int(self._config.get("backup_remote_retention_jours") or 30),
         )
         if not cible.host or not cible.key_path:
             engine.marquer_echouee(
@@ -5060,18 +5078,23 @@ class InstallationPage(QWidget):
         # (non développé entre guillemets, CLAUDE.md) casserait le test. On
         # part donc du chemin de clé, déjà résolu en ABSOLU par `readlink -f`
         # à l'étape précédente, plutôt que d'écrire un nouveau `~/...`.
-        dossier_test = cible.key_path.rsplit("/", 1)[0] + "/test-liaison"
-        # `stricte=True` : le known_hosts dédié vient d'être écrit par l'étape
-        # précédente, il doit suffire — aucune clé apprise à la volée ici.
-        push_cmd = build_push_cmd(cible, [dossier_test], stricte=True)
+        dossier_test = cible.key_path.rsplit("/", 1)[0] + "/" + DOSSIER_TEST_LIAISON
+        # Identité du second serveur vérifiée (StrictHostKeyChecking=yes, comme
+        # tout envoi) : le known_hosts dédié vient d'être écrit à l'étape
+        # précédente, aucune clé n'est apprise à la volée.
+        push_cmd = build_push_cmd(cible, [dossier_test])
         d = shlex.quote(dossier_test)
-        f = shlex.quote(dossier_test + "/test.txt")
+        # Nom horodaté : avec `rrsync -no-overwrite`, un `test.txt` déjà reçu
+        # serait ignoré et l'écriture ne serait plus vraiment testée. Sur le
+        # second serveur, la rétention n'en garde que les 3 plus récents ;
+        # « Voir le contenu » et « Récupérer » ignorent ce dossier.
         # Pas de `rm -r` (interdit, CLAUDE.md) : un seul fichier connu, puis
         # `rmdir` du dossier vide. Le ménage se fait même si l'envoi échoue,
         # et le code de rsync est conservé pour le diagnostic.
         script = (
-            f"mkdir -p {d} && date > {f} && {{ {push_cmd}; code=$?; "
-            f"rm -f {f}; rmdir {d} 2>/dev/null; exit $code; }}"
+            f'mkdir -p {d} && f={d}/"test-$(date +%Y%m%d-%H%M%S).txt" && '
+            f'date > "$f" && {{ {push_cmd}; code=$?; '
+            f'rm -f "$f"; rmdir {d} 2>/dev/null; exit $code; }}'
         )
 
         def apres(res):
@@ -5102,9 +5125,17 @@ class InstallationPage(QWidget):
         self._config.set("backup_remote_enabled", True)
         engine.emettre_sortie(
             etape.etape_id,
-            "Réplication hors-site activée : chaque sauvegarde automatique (et le "
-            "bouton « Pousser maintenant ») répliquera désormais vers le second "
-            "serveur.",
+            "Réplication hors-site activée : le bouton « Pousser maintenant » "
+            "réplique désormais vers le second serveur.",
+        )
+        # Le script de nuit est figé à son installation : il n'enverra rien
+        # tant que la planification n'a pas été réinstallée (page Sauvegardes
+        # auto, qui le signale aussi dans son bandeau).
+        engine.emettre_sortie(
+            etape.etape_id,
+            "Pour que la sauvegarde automatique envoie aussi sa copie, ouvrez la "
+            "page Sauvegardes auto et cliquez sur « Installer / mettre à jour la "
+            "planification ».",
         )
         engine.marquer_reussie(etape.etape_id)
 

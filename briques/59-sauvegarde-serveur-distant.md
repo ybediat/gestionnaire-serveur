@@ -59,16 +59,30 @@ tourne seul.
   selon la version — prévoir un repli `gunzip` si besoin, comme les autres gestes LUKS de
   la brique 10 restent à valider en vrai).
 - **La commande de push ne contient JAMAIS `--delete` ni `--remove-source-files`** (règle
-  testée, au même titre que les commandes interdites de `CLAUDE.md`) : si A est compromis,
-  la clé volée ne permet de créer que de nouveaux fichiers, jamais d'effacer ceux déjà
-  reçus. Ça marche sans effort particulier ici : tous les noms de fichiers produits par
+  testée, au même titre que les commandes interdites de `CLAUDE.md`). Ça ne suffit
+  pas : une clé volée choisit ses propres options. **La garde est côté B** (11/12/2026) :
+  `rrsync -no-del` (rsync ≥ 3.2.4) refuse toute suppression, `-no-overwrite` (versions
+  plus récentes) tout écrasement ; options détectées dans `rrsync -help` (une option
+  inconnue ferait échouer rrsync), rsync trop ancien → l'étape `compte_distant`
+  prévient (marqueur `RRSYNC_SANS_NO_DEL`). Ça marche sans effort particulier ici : tous les noms de fichiers produits par
   l'appli portent déjà un horodatage (`maria-all_*.sql.gz`, `mongo-all_*.archive.gz`,
   l'archive Nextcloud, etc.) donc rien n'est jamais écrasé par une repousse.
 - **La rétention sur B est un job indépendant**, une entrée crontab posée **une fois** à
   l'installation dans le crontab du compte restreint lui-même (`crontab -u <compte> -`,
   même mécanique que la brique 15 note déjà pour A), **jamais accessible via la clé
-  poussée depuis A**. C'est ce qui rend la clé de A sans danger pour l'historique déjà
-  reçu, même volée.
+  poussée depuis A**. Elle garde **toujours** les `GARDER_MIN_DISTANT` (3) fichiers les
+  plus récents de chaque dossier, quel que soit leur âge : un envoi en panne plus long
+  que la rétention, ou un A perdu et reconstruit lentement, ne vide jamais B.
+- **Un envoi raté se voit** (11/12/2026) : le script cron note `<code> <epoch>` dans
+  `~/.backup-distant/dernier-envoi` (carte « Copie hors-site »), et `$REPLI` passe le
+  battement de cœur Kuma en `down` (`msg=copie-hors-site-en-echec`), sans toucher `$CODE`.
+- **Le push n'envoie que les fichiers de moins de `retention_jours`** (`find -mtime -N`
+  + `--files-from`) : sinon un paquet local plus vieux que la rétention de B faisait
+  l'aller-retour chaque nuit (A garde un nombre de paquets, B un nombre de jours).
+- **Script de nuit figé** : la commande de push est écrite dans le script à « Installer /
+  mettre à jour la planification ». La page Sauvegardes auto et la carte « Copie
+  hors-site » comparent le script installé aux réglages (`script_a_jour`) et demandent la
+  mise à jour quand ils diffèrent.
 - **La clé privée n'est PAS root** : le script cron de la brique 15 tourne sous le compte
   SSH normal (pas de sudo possible dans un cron sans terminal — limite déjà actée dans
   `PLAN.md`). La clé dédiée vit donc dans le dossier personnel de ce compte
@@ -122,8 +136,9 @@ def cible_distante(config) -> CibleDistante | None:
     """None si backup_remote_enabled est faux ou host vide (réplication non configurée)."""
 
 def build_push_cmd(cible: CibleDistante, source_dir: str) -> str:
-    """rsync -e "ssh -i <key> -p <port> -o StrictHostKeyChecking=accept-new" \
-       -az --no-perms <source_dir>/ <user>@<host>:<dir>/
+    """( cd <destination> && find <id>… -type f ! -name '.*' -mtime -<jours> -print0 |
+       rsync -e "ssh … -o StrictHostKeyChecking=yes" -az --no-perms --from0
+       --files-from=- . <user>@<host>: )
     JAMAIS --delete ni --remove-source-files (garde testée)."""
 ```
 
@@ -131,8 +146,9 @@ def build_push_cmd(cible: CibleDistante, source_dir: str) -> str:
 (`~/.backup-distant/known_hosts`, à côté de la clé) sous un alias fixe
 (`HostKeyAlias`), jamais le `~/.ssh/known_hosts` du compte. L'étape `compte_distant`
 l'écrit avec les clés d'hôte lues par la connexion de l'appli au second serveur
-(`cat /etc/ssh/ssh_host_*_key.pub`) ; le test `verifier_liaison` tourne en
-`StrictHostKeyChecking=yes`. Les échecs SSH connus sont traduits par
+(`cat /etc/ssh/ssh_host_*_key.pub`) ; tout envoi tourne en
+`StrictHostKeyChecking=yes` (plus d'`accept-new` depuis le 11/12/2026 : sans ce
+fichier, rejouer `compte_distant`). Les échecs SSH connus sont traduits par
 `expliquer_echec_ssh`. Cause : un second serveur réinstallé laissait une ancienne clé
 dans le known_hosts personnel et la liaison échouait sur le message brut d'OpenSSH.
 
@@ -140,7 +156,8 @@ dans le known_hosts personnel et la liaison échouait sur le message brut d'Open
 
 def build_retention_distante_cmd(remote_dir: str, jours: int) -> str:
     """Ligne crontab pour B, posée UNE FOIS par le parcours :
-    find <remote_dir> -maxdepth 2 -type f -mtime +<jours> -delete"""
+    par dossier (racine et <id>/) : au-delà des 3 plus récents, supprime ce qui a
+    plus de <jours> jours ; fichiers cachés trop vieux supprimés aussi"""
 ```
 
 Consommé par le parcours (étape de vérification), par `modules/planificateur.py` (script

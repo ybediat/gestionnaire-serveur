@@ -23,16 +23,19 @@ reconstruction automatique (brique 52) tant que la clé de réplication n'a
 pas été régénérée sur un serveur neuf.
 
 Sécurité (voir la brique 59, §"Sécurité") : `build_push_cmd` ne contient JAMAIS
-`--delete` ni `--remove-source-files` — une clé de A compromise ne permet donc
-de créer que des fichiers neufs sur B, jamais d'effacer l'historique déjà reçu.
-Testé dans `tests/test_backup_distant.py`, au même titre que les commandes
-interdites de `CLAUDE.md`.
+`--delete` ni `--remove-source-files`. Ça ne suffit pas à protéger B : une clé
+de A volée choisit elle-même ses options. C'est donc `rrsync`, CÔTÉ B, qui
+porte la garde (`-no-del`, et `-no-overwrite` quand la version le connaît,
+voir `construire_script_compte_distant`). Testé dans
+`tests/test_backup_distant.py`, au même titre que les commandes interdites de
+`CLAUDE.md`.
 """
 from __future__ import annotations
 
 import ipaddress
 import posixpath
 import shlex
+import unicodedata
 from dataclasses import dataclass
 
 # Défauts partagés avec `core/profils.py` (PROFIL_DEFAULTS) — une seule vérité
@@ -44,6 +47,20 @@ DOSSIER_DISTANT_DEFAUT = "/srv/sauvegardes-recues"
 # généré par le parcours `sauvegarde_distante` (`CHEMIN_CLE` de ce parcours).
 # Utilisé quand le réglage `backup_remote_key_path` est vide.
 CHEMIN_CLE_DISTANTE_DEFAUT = "~/.backup-distant/id_backup"
+
+# Rétention sur B : nombre de fichiers TOUJOURS gardés par dossier, quel que
+# soit leur âge. Sans ce plancher, un envoi en panne pendant N jours (ou une
+# reconstruction du primaire plus longue que N jours) laissait B effacer sa
+# dernière copie — précisément celle qu'on viendrait chercher.
+GARDER_MIN_DISTANT = 3
+
+# Dossier du test de liaison, poussé à la racine de B : jamais rapatrié ni listé.
+DOSSIER_TEST_LIAISON = "test-liaison"
+
+# Résultat du dernier envoi AUTOMATIQUE, écrit par le script cron sur le
+# primaire à côté de la clé (`<code> <epoch>`), lu par la carte « Copie
+# hors-site » : un échec ne passe plus inaperçu.
+NOM_ETAT_ENVOI = "dernier-envoi"
 
 _RACINES_DISTANTES_INTERDITES = (
     "/boot", "/dev", "/etc", "/proc", "/run", "/sys", "/usr",
@@ -57,6 +74,10 @@ class CibleDistante:
     user: str
     dir: str
     key_path: str
+    # Durée de conservation sur B : le push n'envoie que les fichiers plus
+    # récents (voir `build_push_cmd`), sinon B effacerait chaque nuit ce que
+    # le primaire renverrait au push suivant.
+    retention_jours: int = 30
 
 
 def normaliser_dossier_distant(valeur: str | None) -> str:
@@ -111,16 +132,19 @@ def hote_connexion_est_local(valeur: str | None) -> bool:
     hote = str(valeur or "").strip().strip("[]").lower().rstrip(".")
     if not hote:
         return False
+    # Adresse IP d'abord : une IPv6 publique n'a aucun point, elle passait
+    # pour un nom local.
+    try:
+        return not ipaddress.ip_address(hote).is_global
+    except ValueError:
+        pass
     if hote == "localhost" or "." not in hote:
         return True
     if hote.endswith((".local", ".lan", ".home", ".internal")):
         return True
-    try:
-        return not ipaddress.ip_address(hote).is_global
-    except ValueError:
-        # Un nom DNS complet peut avoir une résolution différente selon le réseau
-        # (DNS scindé) : on le conserve sans tenter de le résoudre depuis ce PC.
-        return False
+    # Un nom DNS complet peut avoir une résolution différente selon le réseau
+    # (DNS scindé) : on le conserve sans tenter de le résoudre depuis ce PC.
+    return False
 
 
 # ── Identité (clé d'hôte) du second serveur ─────────────────────────────────
@@ -168,7 +192,7 @@ def chemin_known_hosts(key_path: str) -> str:
     return f"{dossier}/{NOM_KNOWN_HOSTS}"
 
 
-def _commande_ssh(cible: CibleDistante, *, stricte: bool = False) -> str:
+def _commande_ssh(cible: CibleDistante) -> str:
     """Commande `ssh` passée à `rsync -e` — une seule fabrique pour le push,
     le listing et la récupération.
 
@@ -177,20 +201,20 @@ def _commande_ssh(cible: CibleDistante, *, stricte: bool = False) -> str:
     - `HostKeyAlias` : entrée indépendante de l'adresse et du port ;
     - `CheckHostIP=no` : pas d'entrée parasite par adresse IP (défaut des
       OpenSSH récents, explicite pour les plus anciens) ;
-    - `StrictHostKeyChecking` : `accept-new` par défaut — une clé DIFFÉRENTE
-      de celle mémorisée est toujours refusée ; seule une installation
-      antérieure à ce fichier dédié l'apprend à sa première connexion, comme
-      avant. `yes` (`stricte=True`) pour le test du parcours : le fichier
-      vient d'y être écrit, il doit suffire.
+    - `StrictHostKeyChecking=yes` partout : seule l'identité écrite par le
+      parcours (lue par la connexion vérifiée de l'appli) est acceptée.
+      `accept-new` faisait confiance à la première machine venue quand ce
+      fichier manquait (installation antérieure au 11/12/2026) : désormais
+      l'envoi échoue avec un message qui dit de rejouer l'étape « Créer le
+      compte restreint » (`expliquer_echec_ssh`).
     """
     kh = chemin_known_hosts(cible.key_path)
-    verification = "yes" if stricte else "accept-new"
     return (
         f"ssh -i {shlex.quote(cible.key_path)} -p {cible.port} "
         f"-o UserKnownHostsFile={shlex.quote(kh)} "
         f"-o HostKeyAlias={ALIAS_CLE_HOTE} "
         "-o CheckHostIP=no "
-        f"-o StrictHostKeyChecking={verification}"
+        "-o StrictHostKeyChecking=yes"
     )
 
 
@@ -356,13 +380,76 @@ def cible_distante(config) -> CibleDistante | None:
         user=str(config.get("backup_remote_user") or UTILISATEUR_DISTANT_DEFAUT),
         dir=str(config.get("backup_remote_dir") or DOSSIER_DISTANT_DEFAUT),
         key_path=str(config.get("backup_remote_key_path") or ""),
+        retention_jours=_retention(config),
     )
 
 
-def build_push_cmd(
-    cible: CibleDistante, chemins: list[str], *, stricte: bool = False
-) -> str:
-    """Commande `rsync` qui pousse chaque dossier de `chemins` vers la cible.
+def _retention(config) -> int:
+    """`backup_remote_retention_jours`, 30 par défaut, au moins 1."""
+    try:
+        return max(1, int(config.get("backup_remote_retention_jours") or 30))
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return 30
+
+
+def chemin_etat_envoi(key_path: str) -> str:
+    """Fichier d'état du dernier envoi automatique, à côté de la clé."""
+    cle = str(key_path or "").strip() or CHEMIN_CLE_DISTANTE_DEFAUT
+    return f"{posixpath.dirname(cle) or '.'}/{NOM_ETAT_ENVOI}"
+
+
+def build_lire_etat_envoi_cmd(key_path: str) -> str:
+    """Lecture seule du fichier d'état ; absent → sortie vide, code 0."""
+    return f"cat {_chemin_shell(chemin_etat_envoi(key_path))} 2>/dev/null || true"
+
+
+def ligne_ecrire_etat_envoi(key_path: str, variable: str = "REPLI") -> str:
+    """Ligne shell (script cron) qui note `<code> <epoch>` du dernier envoi.
+    Un échec d'écriture est ignoré : il ne doit jamais toucher la sauvegarde."""
+    fichier = _chemin_shell(chemin_etat_envoi(key_path))
+    return f'echo "${variable} $(date +%s)" > {fichier} 2>/dev/null || true'
+
+
+def lire_etat_envoi(sortie: str | None) -> tuple[bool, int] | None:
+    """(réussi ?, epoch) d'après le fichier d'état, `None` si absent/illisible.
+    Lecture normalisée (CRLF, espaces insécables, blancs multiples)."""
+    texte = str(sortie or "").replace("\r", "").replace("\u00a0", " ").strip()
+    morceaux = texte.split()
+    if len(morceaux) < 2:
+        return None
+    try:
+        code, epoch = int(morceaux[0]), int(morceaux[1])
+    except ValueError:
+        return None
+    return code == 0, epoch
+
+
+def libelle_etat_envoi(etat: tuple[bool, int] | None) -> tuple[str, bool]:
+    """(phrase pour la carte « Copie hors-site », en échec ?) d'après
+    `lire_etat_envoi`. Date JJ/MM/AAAA à l'heure de ce PC (Europe/Paris)."""
+    from datetime import datetime
+
+    if etat is None:
+        return "Aucun envoi automatique enregistré pour l'instant.", False
+    reussi, epoch = etat
+    try:
+        quand = datetime.fromtimestamp(epoch).strftime("%d/%m/%Y à %H:%M")
+    except (OverflowError, OSError, ValueError):
+        return "Dernier envoi automatique : date illisible.", not reussi
+    if reussi:
+        return f"Dernier envoi automatique : réussi le {quand}.", False
+    return (
+        f"Dernier envoi automatique : ÉCHEC le {quand}. Les copies déjà "
+        "présentes sur le second serveur restent gardées (au moins les "
+        f"{GARDER_MIN_DISTANT} plus récentes de chaque source) ; « Pousser "
+        "maintenant » affiche la cause.",
+        True,
+    )
+
+
+def build_push_cmd(cible: CibleDistante, chemins: list[str]) -> str:
+    """Commande qui pousse vers la cible les fichiers RÉCENTS de chaque dossier
+    de `chemins`.
 
     JAMAIS `--delete` ni `--remove-source-files` (garde testée) : tous les
     fichiers produits par l'appli portent déjà un horodatage, donc rien n'a
@@ -370,14 +457,23 @@ def build_push_cmd(
     les droits Unix de A n'ont aucun sens à reproduire sur le compte restreint
     de B (dont c'est justement le `umask` qui doit trancher).
 
-    Chaque chemin doit être un dossier ABSOLU, jamais un `~` littéral : il
-    passe par `shlex.quote`, qui l'entourerait de guillemets simples et
-    empêcherait ainsi son développement par le shell (piège déjà noté dans
-    CLAUDE.md pour la clé privée de cette même brique). Chaque chemin est
-    passé SANS `/` final : rsync copie alors le dossier lui-même (pas
-    seulement son contenu), ce qui préserve sur B le même sous-dossier par
-    source qu'en local (brique 60, `<destination>/<id>/`) — y compris quand
-    plusieurs sources sont poussées dans la même commande.
+    Seuls les fichiers de moins de `cible.retention_jours` jours partent
+    (`find -mtime -N`, liste passée par `--files-from`). Sans ce filtre, un
+    paquet local plus vieux que la rétention de B (le primaire garde un
+    NOMBRE de paquets, B un nombre de JOURS) était renvoyé à chaque push puis
+    effacé à 4 h par B : un aller-retour quotidien, parfois de plusieurs Go.
+    rsync conserve la date d'origine (`-a`), B purge à `+N` : un fichier
+    n'est donc plus jamais à la fois envoyé et purgé. Fichiers cachés exclus
+    (`.….part` d'une écriture interrompue).
+
+    Tous les dossiers doivent avoir le même parent (`<destination>/<id>`,
+    `dossiers_a_repliquer`) : on se place dans ce parent (`cd`, dans un
+    sous-shell pour ne pas déplacer le script cron), et les chemins relatifs
+    `<id>/<fichier>` recréent sur B le même sous-dossier par source qu'en
+    local (brique 60). Chaque chemin doit être ABSOLU, jamais un `~`
+    littéral : `shlex.quote` empêcherait son développement. Aucun des
+    dossiers présent → échec (disque de sauvegarde absent, par exemple),
+    plutôt qu'un envoi vide affiché comme réussi.
 
     Destination SANS `cible.dir` (juste `user@host:`) — quatrième bug réel,
     constaté le 27/08/2026 : `rrsync <dir>` (voir `construire_script_compte_
@@ -387,16 +483,24 @@ def build_push_cmd(
     sauvegardes-recues" failed`). `cible.dir` reste utile ailleurs (construire
     `command="rrsync <dir>"`, afficher l'état) mais n'a plus sa place ici :
     c'est `rrsync`, côté serveur, qui SAIT déjà où écrire.
-
-    `stricte=True` (test de liaison du parcours) : refuse aussi un second
-    serveur dont l'identité n'a pas encore été mémorisée, voir `_commande_ssh`.
     """
-    ssh_cmd = _commande_ssh(cible, stricte=stricte)
-    sources = " ".join(shlex.quote(chemin.rstrip("/")) for chemin in chemins)
+    propres = [chemin.rstrip("/") for chemin in chemins]
+    if not propres:
+        raise ValueError("Aucun dossier à envoyer.")
+    parents = {posixpath.dirname(chemin) for chemin in propres}
+    if len(parents) != 1 or not all(chemin.startswith("/") for chemin in propres):
+        raise ValueError("Les dossiers envoyés doivent être absolus et voisins.")
+    parent = parents.pop() or "/"
+    noms = [shlex.quote(posixpath.basename(chemin)) for chemin in propres]
+    present = " || ".join(f"[ -d {nom} ]" for nom in noms)
+    ssh_cmd = _commande_ssh(cible)
     destination = _destination_rsync(cible)
+    jours = max(1, int(cible.retention_jours))
     return (
-        f"rsync -e {shlex.quote(ssh_cmd)} -az --no-perms "
-        f"{sources} {shlex.quote(destination)}"
+        f"( cd {shlex.quote(parent)} && {{ {present}; }} && "
+        f"find {' '.join(noms)} -type f ! -name '.*' -mtime -{jours} -print0 | "
+        f"rsync -e {shlex.quote(ssh_cmd)} -az --no-perms --from0 --files-from=- "
+        f". {shlex.quote(destination)} )"
     )
 
 
@@ -415,7 +519,10 @@ def build_list_cmd(cible: CibleDistante) -> str:
     """
     ssh_cmd = _commande_ssh(cible)
     destination = _destination_rsync(cible)
-    return f"rsync -e {shlex.quote(ssh_cmd)} -r --list-only {shlex.quote(destination)}"
+    return (
+        f"rsync -e {shlex.quote(ssh_cmd)} -r --list-only "
+        f"--exclude=/{DOSSIER_TEST_LIAISON}/ {shlex.quote(destination)}"
+    )
 
 
 def build_pull_cmd(
@@ -454,7 +561,7 @@ def build_pull_cmd(
         local = f"{base}/"
     return (
         f"rsync -e {shlex.quote(ssh_cmd)} -az --no-perms --ignore-existing "
-        f"{shlex.quote(distant)} {shlex.quote(local)}"
+        f"--exclude=/{DOSSIER_TEST_LIAISON}/ {shlex.quote(distant)} {shlex.quote(local)}"
     )
 
 
@@ -467,6 +574,28 @@ def dossiers_a_repliquer(dest_dir: str, sources) -> list[str]:
     return [f"{base}/{source.id}" for source in sources if source.copie_distante]
 
 
+def resume_sources_repliquees(sources) -> tuple[list[str], list[str]]:
+    """Libellés des sources (envoyées, gardées seulement en local), pour la
+    carte « Copie hors-site » : voir d'un coup d'œil ce qui part vers le
+    second serveur sans ouvrir chaque source une par une.
+
+    Même critère que `dossiers_a_repliquer` (`copie_distante`), pour que la
+    carte affiche exactement ce que le push enverra. Libellé vide → repli sur
+    l'identifiant ; tri insensible à la casse et aux accents.
+    """
+    def nom(source) -> str:
+        return (source.libelle or "").strip() or source.id
+
+    def cle_tri(texte: str) -> str:
+        # Normalisation : « Écrits » se range avec « ecrits », pas après « z ».
+        decompose = unicodedata.normalize("NFKD", texte.replace(" ", " "))
+        return "".join(c for c in decompose if not unicodedata.combining(c)).casefold()
+
+    envoyees = sorted((nom(s) for s in sources if s.copie_distante), key=cle_tri)
+    locales = sorted((nom(s) for s in sources if not s.copie_distante), key=cle_tri)
+    return envoyees, locales
+
+
 def build_retention_distante_cmd(remote_dir: str, jours: int) -> str:
     """Ligne crontab COMPLÈTE (planification + commande), posée UNE FOIS sur B,
     dans le crontab du compte restreint.
@@ -477,13 +606,33 @@ def build_retention_distante_cmd(remote_dir: str, jours: int) -> str:
     `crontab -` refuse la ligne (`"-":0: bad minute` — constaté le 27/08/2026 :
     seule la commande était écrite, cron lisait `find` comme le champ minute).
 
+    Par dossier (la racine et chaque `<source_id>/`) : les
+    `GARDER_MIN_DISTANT` fichiers les plus récents sont TOUJOURS gardés, les
+    autres partent après `jours` jours. Sans ce plancher, un envoi en panne
+    plus longtemps que la rétention (ou un primaire perdu et reconstruit
+    lentement) vidait B. Les fichiers cachés (reste d'un envoi interrompu)
+    ne comptent pas dans le plancher et partent à l'âge limite. Pas de `%`
+    dans la ligne : cron le lirait comme une fin de ligne.
+
     Indépendante de tout ce que la clé poussée depuis A peut faire (§"Sécurité"
     de la brique) : même une clé volée ne peut pas purger l'historique reçu.
     """
-    # Les archives vivent dans ``<remote_dir>/<source_id>/``. Deux niveaux
-    # couvrent ce format et les anciens fichiers éventuellement posés à la racine.
-    find_cmd = f"find {shlex.quote(remote_dir)} -maxdepth 2 -type f -mtime +{int(jours)} -delete"
-    return f"0 4 * * * {find_cmd}"
+    d = shlex.quote(remote_dir)
+    n = int(jours)
+    garder = GARDER_MIN_DISTANT + 1
+    purge = (
+        f'for d in {d} {d}/*/; do [ -d "$d" ] || continue; '
+        f'ls -1tp "$d" | grep -v / | tail -n +{garder} | '
+        f'while IFS= read -r f; do '
+        f'find "$d/$f" -maxdepth 0 -type f -mtime +{n} -delete; done; done; '
+        f"find {d} -maxdepth 2 -type f -name '.*' -mtime +{n} -delete"
+    )
+    return f"0 4 * * * {purge}"
+
+
+# Écrit sur la sortie du script de création du compte quand `rrsync` est trop
+# ancien pour `-no-del` : l'appli avertit alors que B n'est pas protégé.
+MARQUEUR_RRSYNC_ANCIEN = "RRSYNC_SANS_NO_DEL"
 
 
 def construire_script_compte_distant(
@@ -497,6 +646,9 @@ def construire_script_compte_distant(
     `<type> <blob> <commentaire>` d'une clé publique, SANS options : celles-ci
     sont ajoutées ici, forcées sur `rrsync <remote_dir>` — la clé ne permet
     donc ni shell, ni lecture/écriture hors de ce seul dossier.
+
+    `rrsync` est lancé avec `-no-del` (et `-no-overwrite` si connu) : voir
+    le commentaire dans le script.
 
     `rrsync` (fourni par le paquet `rsync`) est un **exécutable normal sur le
     `PATH`** depuis un moment — `/usr/bin/rrsync` (confirmé le 27/08/2026 sur
@@ -605,8 +757,18 @@ def construire_script_compte_distant(
         'esac\n'
         '[ -x "$RRSYNC" ] || chmod +x "$RRSYNC" 2>/dev/null\n'
         '[ -f "$RRSYNC" ] || { echo "rrsync introuvable apres decompression" >&2; exit 1; }\n'
+        # Garde CÔTÉ B : une clé volée choisit ses options, `--delete`
+        # compris. `-no-del` (rrsync >= 3.2.4) refuse toute suppression,
+        # `-no-overwrite` (versions plus récentes) tout écrasement. Options
+        # détectées dans l'aide : une option inconnue fait échouer rrsync, donc
+        # toute la liaison. Version trop ancienne : marqueur lu par l'appli.
+        'AIDE="$("$RRSYNC" -help </dev/null 2>&1)"\n'
+        'RRCMD="$RRSYNC"\n'
+        'case "$AIDE" in *-no-del*) RRCMD="$RRCMD -no-del" ;; '
+        f'*) echo {MARQUEUR_RRSYNC_ANCIEN} ;; esac\n'
+        'case "$AIDE" in *-no-overwrite*) RRCMD="$RRCMD -no-overwrite" ;; esac\n'
         f'printf \'command="%s %s",no-pty,no-agent-forwarding,no-X11-forwarding,'
-        f'no-port-forwarding %s\\n\' "$RRSYNC" {d} {cle} '
+        f'no-port-forwarding %s\\n\' "$RRCMD" {d} {cle} '
         f'> {shlex.quote(home + "/.ssh/authorized_keys")}\n'
         f'chown {u}:{u} {shlex.quote(home + "/.ssh/authorized_keys")}\n'
         f'chmod 600 {shlex.quote(home + "/.ssh/authorized_keys")}\n'

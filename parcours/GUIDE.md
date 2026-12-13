@@ -229,7 +229,7 @@ Choisis en `__X__` pour ne jamais entrer en collision avec les templates Docker
 | `__PORT__` | port SSH de la connexion cible (celui saisi dans la méthode de connexion : `install_port` pour le primaire, `install_second_port` pour un second serveur). **À mettre dans toute commande `ssh` montrée à l'utilisateur** — sans lui elle viserait le port 22. |
 | `__HOST_LAN__` | IP LAN réelle du serveur, détectée à la connexion (`core.ssh._detecter_ip_lan`). Retombe sur `__HOST__` si la détection échoue. **À utiliser pour toute adresse de service LAN-only** (ex. Glances en `network_mode: host`, ou tout port publié non passé derrière NPM) — `__HOST__` y donnerait une adresse fausse ou injoignable pour qui se connecte via VPN/DDNS. |
 | `__STACKS_DIR__` | `stacks_dir` de la config |
-| `__BACKUP_DIR__` | `backup_dir` de la config |
+| `__BACKUP_DIR__` | dossier où les sauvegardes partent vraiment : `backup_dir`, ou le point de montage du disque de sauvegarde externe. **Sur un disque externe, le point existe même disque débranché** : une étape qui ÉCRIT dedans vérifie d'abord `mountpoint -q __BACKUP_DIR__`, sinon elle remplirait le disque système. |
 | `__ALEA__` | aléa hexadécimal de 16 car., **stable par étape** (mots de passe de BDD) |
 | `__ALEA_2__` | second aléa de l'étape, **distinct** du premier : quand une recette demande deux secrets (mot de passe root et applicatif, mot de passe et jeton) |
 | `__CLE_PC__` | « type corps-base64 » de la clé publique de CE PC (posée par la page) ; sans clé, une valeur qui ne correspond à aucune ligne. Sert au check « clé déjà posée » : ne jamais tester le commentaire `gestionnaire-serveur`, commun à toutes les clés de l'appli |

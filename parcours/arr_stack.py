@@ -72,6 +72,12 @@ AUTRES DÉCISIONS
   automatiquement). Risque assumé : un saut de version majeure (migration de
   base SQLite) — couvert par la sauvegarde à froid de `/config`. Les
   installations déjà faites gardent leur tag : le compose n'est jamais réécrit.
+• **Fuseau horaire = celui du PC** (12/12/2026, avant : `TZ=Europe/Paris` en
+  dur). Chaque compose reçoit `TZ=__FUSEAU__`, le même fuseau que l'étape
+  « Régler le fuseau horaire » de Base saine donne au serveur (`core/fuseau.py`,
+  nom IANA contrôlé, Europe/Paris à défaut) : heures des journaux et des
+  planifications cohérentes avec celles du serveur. Les composes déjà écrits ne
+  sont jamais réécrits.
 • **Réseau Docker interne dédié `arr`** (créé une fois, idempotent, comme les familles
   dans le catalogue) : ces quatre stacks vivent chacune dans leur propre compose
   et doivent pourtant se joindre par nom de conteneur (`qbittorrent:8080`,
@@ -127,6 +133,18 @@ l'outil standard, dans son propre conteneur.
 • **Conteneur non root (compte `node`, 1000)** : le dossier `config` lui est
   donné (`chown -R 1000:1000`, comme le demande la documentation). Pas de
   PUID/PGID : Seerr ne touche jamais à la médiathèque.
+• **Prérequis** (12/12/2026) : l'assistant de Seerr ne se termine pas sans
+  Jellyfin (catalogue), ni sans Radarr/Sonarr et leurs dossiers racine. D'où
+  `requiert` Radarr et Sonarr, et une première commande en lecture seule qui
+  refuse proprement si le conteneur `jellyfin` manque (Jellyfin vient d'un
+  autre parcours : pas de `requiert` possible).
+• **Healthcheck officiel** (12/12/2026) : celui du compose de docs.seerr.dev
+  (`wget` sur `/api/v1/settings/public`, présent dans l'image) ; Docker et
+  l'appli voient ainsi un Seerr qui tourne mais ne répond plus.
+• **Publication** : sans authentification du reverse proxy devant (SSO
+  Pangolin, Authelia) — Seerr filtre lui-même par les comptes Jellyfin, et une
+  connexion de plus contredirait « pas de nouveau compte ». External URL de
+  Jellyfin et « Enable Proxy Support » sont rappelés dans le texte.
 • **Jellyfin n'est jamais modifié** : le lien « Demander un film » dans son
   menu (fichier `config.json` de son interface web) reste un geste manuel,
   expliqué dans « Pour aller plus loin ».
@@ -160,6 +178,9 @@ _ANNOTATIONS = (
     (":/data",
      "Le dossier partagé, monté au **même** chemin `/data` dans les trois "
      "applications : c'est ce qui permet de ranger un fichier sans le recopier."),
+    ("TZ=__FUSEAU__",
+     "Celui de ce PC (`__FUSEAU__`), que Base saine donne aussi au serveur : les "
+     "heures affichées par l'application sont les vôtres."),
     ("WEBUI_PORT=8080", "Le port de l'interface web de qBittorrent."),
     ("TORRENTING_PORT=6881", "Le port d'échange avec les autres pairs."),
     ("- 6881:6881",
@@ -184,6 +205,10 @@ _ANNOTATIONS = (
      "fournit pas elle-même."),
     ("- ./config:/app/config",
      "Les réglages et la base de Seerr (demandes, comptes), dans le dossier de la stack."),
+    ("/api/v1/settings/public",
+     "Docker interroge Seerr toutes les 15 secondes (vérification fournie par "
+     "Seerr) : un Seerr qui tourne mais ne répond plus apparaît en mauvaise santé."),
+    ("start_period: 20s", "Laisse 20 secondes à Seerr pour démarrer avant de juger."),
     ("- no-new-privileges", "Aucun programme du conteneur ne peut s'octroyer plus de droits."),
     ("cap_drop:", "Retire au conteneur des droits spéciaux du système…"),
     ("- ALL", "… tous : Seerr n'en a besoin d'aucun."),
@@ -201,10 +226,10 @@ def _ecrire(chemin: str, contenu: str, *, legende: str = "", ecraser: bool = Tru
     )
 
 
-def _verif_http(port: int) -> str:
-    """Vérification HTTP avec nouvelle tentative (15 x 1 s) — voir catalogue.py."""
+def _verif_http(port: int, essais: int = 15) -> str:
+    """Vérification HTTP avec nouvelle tentative (`essais` x 1 s) — voir catalogue.py."""
     return (
-        f"for i in $(seq 1 15); do "
+        f"for i in $(seq 1 {essais}); do "
         f"curl -fsS -o /dev/null http://localhost:{port} && exit 0; "
         f"sleep 1; done; exit 1"
     )
@@ -244,7 +269,7 @@ services:
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
-      - TZ=Europe/Paris
+      - TZ=__FUSEAU__
     volumes:
       - ./config:/config
     ports:
@@ -270,7 +295,7 @@ services:
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
-      - TZ=Europe/Paris
+      - TZ=__FUSEAU__
       - WEBUI_PORT=8080
       - TORRENTING_PORT=6881
     volumes:
@@ -314,7 +339,7 @@ services:
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
-      - TZ=Europe/Paris
+      - TZ=__FUSEAU__
     volumes:
       - ./config:/config
       - __MEDIATHEQUE_DIR__:/data
@@ -337,7 +362,7 @@ services:
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
-      - TZ=Europe/Paris
+      - TZ=__FUSEAU__
     volumes:
       - ./config:/config
       - __MEDIATHEQUE_DIR__:/data
@@ -364,7 +389,7 @@ services:
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
-      - TZ=Europe/Paris
+      - TZ=__FUSEAU__
     volumes:
       - ./config:/config
       - __MEDIATHEQUE_DIR__:/data
@@ -380,7 +405,7 @@ networks:
 
 
 # Seerr (demandes des proches, étape facultative du 06/12/2026) : compose
-# recommandé par docs.seerr.dev, ramené à l'essentiel. Pas de PUID/PGID (le
+# recommandé par docs.seerr.dev (healthcheck compris), sans LOG_LEVEL=debug. Pas de PUID/PGID (le
 # conteneur tourne sous son compte `node`, 1000) ni de médiathèque. Port sur
 # 127.0.0.1 pour l'assistant de premier lancement ; vos proches passent par le
 # reverse proxy, via la famille `medias` (voir le docstring du module).
@@ -392,11 +417,17 @@ services:
     container_name: seerr
     restart: unless-stopped
     environment:
-      - TZ=Europe/Paris
+      - TZ=__FUSEAU__
     volumes:
       - ./config:/app/config
     ports:
       - 127.0.0.1:5055:5055
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:5055/api/v1/settings/public || exit 1
+      start_period: 20s
+      timeout: 3s
+      interval: 15s
+      retries: 3
     security_opt:
       - no-new-privileges
     cap_drop:
@@ -411,6 +442,21 @@ networks:
   arr:
     external: true
 """
+
+
+# Garde de l'étape Seerr (12/12/2026), en lecture seule et sans sudo :
+#   * Jellyfin (catalogue, autre parcours) doit exister, sinon l'assistant de
+#     Seerr ne peut pas se terminer ;
+#   * un ancien Jellyseerr se met à niveau sur place (migration automatique de
+#     Seerr) : en installer un second échouerait sur le port 5055, ou laisserait
+#     une instance vide à côté de l'ancienne.
+_GARDE_SEERR = (
+    "docker inspect jellyfin >/dev/null 2>&1 "
+    "|| { echo 'Jellyfin introuvable : installez-le depuis le catalogue.' >&2; exit 1; }; "
+    "if docker inspect jellyseerr >/dev/null 2>&1; then "
+    "echo 'Jellyseerr est déjà installé : mettez-le à niveau au lieu d’en installer un second.' >&2; "
+    "exit 1; fi"
+)
 
 
 # ── Sources de sauvegarde pour la brique 53 (couverture), PAS pour la 47 ────
@@ -1246,13 +1292,19 @@ def get_parcours() -> Parcours:
                 titre="Installer Seerr (demandes de films et séries)",
                 sous_titre="Vos proches demandent, vous validez",
                 optionnelle=True,
-                requiert=("dockge", "dossiers_partages"),
+                # Radarr et Sonarr : l'assistant de Seerr les demande (12/12/2026).
+                # Jellyfin vient du catalogue : vérifié par la première commande.
+                requiert=("dockge", "dossiers_partages", "radarr", "sonarr"),
                 section="Laisser vos proches demander un film",
                 essentiel=(
                     "Facultatif : on installe **Seerr**. Vos proches s'y connectent avec "
                     "**leur compte Jellyfin**, cherchent un film ou une série et le "
                     "demandent ; vous validez, et Seerr le transmet à Radarr ou Sonarr. "
-                    "Quand c'est prêt, ils le voient dans Jellyfin."
+                    "Quand c'est prêt, ils le voient dans Jellyfin.\n\n"
+                    "**Avant de commencer** : il faut **Jellyfin** (catalogue), "
+                    "**Radarr** et **Sonarr**, avec leurs dossiers racine déclarés "
+                    "(étape « Relier les applications entre elles »). Sinon, "
+                    "l'assistant de Seerr bloque à mi-chemin."
                 ),
                 explication=(
                     "**Pourquoi une adresse à part, et pas un bouton dans Jellyfin ?** "
@@ -1270,7 +1322,10 @@ def get_parcours() -> Parcours:
                     "**Seerr, l'ancien Jellyseerr.** Jellyseerr et Overseerr ont "
                     "fusionné en 2026 sous le nom Seerr : c'est le même outil, "
                     "toujours maintenu. Les guides qui parlent de Jellyseerr "
-                    "s'appliquent.\n\n"
+                    "s'appliquent. **Vous aviez déjà Jellyseerr ?** L'étape refuse "
+                    "d'en installer un second : mettez plutôt l'ancien à niveau "
+                    "(voir « En cas d'échec »), vos demandes et comptes sont "
+                    "repris automatiquement.\n\n"
                     "**Deux réseaux.** Seerr rejoint la famille `medias`, celle de "
                     "Jellyfin, pour y lire les comptes et la bibliothèque ; c'est "
                     "aussi par elle que le reverse proxy le publiera. Il rejoint "
@@ -1280,10 +1335,12 @@ def get_parcours() -> Parcours:
                     "**Ouvrez Seerr par le tunnel SSH (lien ci-dessous) et terminez "
                     "l'assistant tout de suite** : le premier compte qui le termine "
                     "devient administrateur. Ne le publiez qu'ensuite.\n\n"
-                    "1. **Serveur multimédia** : choisissez Jellyfin. `Hostname` = "
-                    "`jellyfin`, `Port` = `8096`, sans SSL. Connectez-vous avec "
-                    "**votre** compte administrateur Jellyfin : ce compte devient "
-                    "aussi l'administrateur de Seerr.\n"
+                    "1. **Serveur multimédia** : choisissez Jellyfin. `Jellyfin URL` = "
+                    "`jellyfin`, `Port` = `8096`, « Use SSL » décoché. `Email "
+                    "Address` : une adresse à vous (elle sert aux notifications, "
+                    "pas besoin qu'elle soit connue de Jellyfin). Puis **votre** "
+                    "identifiant et mot de passe administrateur Jellyfin : ce compte "
+                    "devient aussi l'administrateur de Seerr.\n"
                     "2. **Bibliothèques** : synchronisez-les, cochez Films et "
                     "Séries.\n"
                     "3. **Radarr** : `Hostname` = `radarr`, `Port` = `7878`, avec sa "
@@ -1294,9 +1351,11 @@ def get_parcours() -> Parcours:
                     "`/data/series`, « Default Server ».\n\n"
                     "### 2. Vos proches, et vous\n\n"
                     "- **Qui peut entrer** : Settings > Users, gardez « Enable "
-                    "Jellyfin Sign-In » activé. Tout compte Jellyfin peut alors se "
-                    "connecter ; vous pouvez aussi importer vos comptes Jellyfin "
-                    "d'un coup (Users > Import Jellyfin Users).\n"
+                    "Jellyfin Sign-In » activé. Avec « Enable New Jellyfin Sign-In » "
+                    "(activé d'origine), **tout** compte Jellyfin peut se connecter "
+                    "dès sa première visite. Pour choisir qui entre, décochez-le et "
+                    "importez seulement les comptes voulus (Users > Import Jellyfin "
+                    "Users).\n"
                     "- **Vous validez** : par défaut, un compte peut demander, pas "
                     "approuver (Settings > Users > Default Permissions : laissez "
                     "« Auto-Approve » décoché). Les demandes attendent dans "
@@ -1311,9 +1370,21 @@ def get_parcours() -> Parcours:
                     "visant `seerr` sur le port `5055`. L'un ou l'autre, pas besoin "
                     "des deux. Sans publication, vos proches peuvent y accéder par "
                     "le [VPN](lexique:vpn) du parcours [**Accéder à ses "
-                    "services**](fiche:acces_services). Indiquez ensuite cette adresse "
-                    "dans Seerr (Settings > General > Application URL) : les liens "
-                    "de ses notifications y mèneront.\n\n"
+                    "services**](fiche:acces_services).\n\n"
+                    "- **Sans connexion supplémentaire devant** : pas de SSO "
+                    "Pangolin sur cette ressource, pas d'Authelia sur cet hôte NPM. "
+                    "Seerr ne laisse entrer que les comptes Jellyfin ; une "
+                    "connexion de plus obligerait vos proches à avoir un second "
+                    "compte.\n"
+                    "- **Settings > General > Application URL** : l'adresse publique "
+                    "de Seerr. Les liens de ses notifications y mèneront.\n"
+                    "- **Settings > Jellyfin > External URL** : l'adresse publique "
+                    "de **Jellyfin**. Sans elle, le bouton « Lire dans Jellyfin » "
+                    "mène à `jellyfin:8096`, une adresse qui n'existe qu'à "
+                    "l'intérieur du serveur.\n"
+                    "- **Settings > Network > Enable Proxy Support** : à cocher "
+                    "derrière NPM ou Pangolin, pour que Seerr voie la vraie adresse "
+                    "de chaque visiteur au lieu de celle du reverse proxy.\n\n"
                     + bloc_ouvrir_par_l_appli("seerr", 5055, "Seerr")
                 ),
                 aller_plus_loin=(
@@ -1342,6 +1413,16 @@ def get_parcours() -> Parcours:
                     "depuis la nouvelle version et remettez votre lien."
                 ),
                 aide_echec=(
+                    "« Jellyfin introuvable » ? Installez-le d'abord depuis le "
+                    "catalogue, puis relancez l'étape.\n\n"
+                    "« Jellyseerr est déjà installé » ? Mettez-le à niveau au lieu "
+                    "d'en installer un second : sauvegardez d'abord sa stack "
+                    "(page Sauvegardes), puis, dans Dockge, remplacez son image par "
+                    "`ghcr.io/seerr-team/seerr:latest`, ajoutez `init: true` sous "
+                    "son nom de service, donnez son dossier de réglages au compte "
+                    "1000 (`sudo chown -R 1000:1000` sur ce dossier) et "
+                    "redéployez. Au premier démarrage, Seerr reprend lui-même "
+                    "demandes, comptes et réglages.\n\n"
                     "Page blanche à l'ouverture ? Seerr met quelques secondes à "
                     "démarrer : réessayez. Le conteneur redémarre en boucle avec "
                     "une erreur d'écriture ? Son dossier `config` doit appartenir "
@@ -1356,11 +1437,20 @@ def get_parcours() -> Parcours:
                     "terminez son assistant **avant** de le publier : relié à "
                     "Jellyfin (`jellyfin:8096`), Radarr (`radarr:7878`, "
                     "`/data/films`) et Sonarr (`sonarr:8989`, `/data/series`). "
-                    "Publiez-le ensuite en visant `seerr:5055`, puis donnez "
+                    "Publiez-le ensuite en visant `seerr:5055`, sans connexion "
+                    "supplémentaire devant, renseignez les adresses publiques "
+                    "(Application URL, External URL de Jellyfin), puis donnez "
                     "l'adresse à vos proches."
                 ),
                 check=stack_en_marche_confinee("seerr", "seerr", 5055),
                 commandes=(
+                    Commande(
+                        _GARDE_SEERR,
+                        legende=(
+                            "Vérifie, sans rien changer, que Jellyfin est installé et "
+                            "qu'aucun ancien Jellyseerr n'est déjà en place."
+                        ),
+                    ),
                     Commande(
                         "sudo mkdir -p __STACKS_DIR__/seerr/config",
                         legende="Crée le dossier dédié à la stack Seerr.",
@@ -1391,7 +1481,9 @@ def get_parcours() -> Parcours:
                         legende="Télécharge l'image et démarre Seerr.",
                     ),
                 ),
-                verification=_verif_http(5055),
+                # 30 s : premier démarrage (migrations de la base), la doc
+                # compte 20 s de démarrage.
+                verification=_verif_http(5055, essais=30),
             ),
         ),
     )

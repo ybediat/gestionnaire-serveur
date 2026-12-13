@@ -10,6 +10,14 @@ automatique (`garde_cle_distante_reconstruction`).
 """
 from __future__ import annotations
 
+import os
+import re
+import shutil
+import subprocess
+import time
+
+import pytest
+
 from core.backup_distant import (
     CHEMIN_CLE_DISTANTE_DEFAUT,
     CibleDistante,
@@ -27,6 +35,14 @@ from core.backup_distant import (
     cible_distante,
     construire_script_compte_distant,
     dossiers_a_repliquer,
+    resume_sources_repliquees,
+    GARDER_MIN_DISTANT,
+    MARQUEUR_RRSYNC_ANCIEN,
+    build_lire_etat_envoi_cmd,
+    chemin_etat_envoi,
+    libelle_etat_envoi,
+    ligne_ecrire_etat_envoi,
+    lire_etat_envoi,
     garde_cle_distante_reconstruction,
     hote_connexion_est_local,
     normaliser_dossier_distant,
@@ -153,7 +169,7 @@ def test_build_push_cmd_destination_sans_le_dossier_distant():
     # 27/08/2026 sur le vrai serveur.
     cmd = build_push_cmd(_cible(), ["/srv/backups/nextcloud"])
     assert "sauvegardes-recues" not in cmd
-    assert cmd.rstrip().endswith("backupdrop@192.168.1.60:")
+    assert cmd.rstrip().endswith(". backupdrop@192.168.1.60: )")
 
 
 def test_build_push_cmd_cle_chemin_resolu_sans_tilde():
@@ -162,31 +178,43 @@ def test_build_push_cmd_cle_chemin_resolu_sans_tilde():
     assert "~" not in cmd
 
 
-def test_build_push_cmd_source_avec_tilde_est_quotee():
-    # Documente le piège : un `~` dans un chemin serait quoté par shlex (donc
-    # PAS développé par le shell) — les appelants doivent toujours passer un
-    # chemin déjà résolu en absolu (voir modules/installation.py).
-    cmd = build_push_cmd(_cible(), ["~/test"])
-    assert "'~/test'" in cmd
+def test_build_push_cmd_refuse_tilde_et_dossiers_non_voisins():
+    # Un `~` serait quoté par shlex (donc PAS développé) : chemins absolus
+    # seulement (voir modules/installation.py). Tous les dossiers partagent
+    # le même parent (`<destination>/<id>`), dans lequel le push se place.
+    with pytest.raises(ValueError):
+        build_push_cmd(_cible(), ["~/test"])
+    with pytest.raises(ValueError):
+        build_push_cmd(_cible(), ["/srv/a/nextcloud", "/srv/b/metier"])
+    with pytest.raises(ValueError):
+        build_push_cmd(_cible(), [])
 
 
 def test_build_push_cmd_source_sans_double_slash():
-    # Qu'un chemin porte déjà un '/' final ou non, il est passé sans slash
-    # final (le dossier lui-même est répliqué, pas seulement son contenu).
+    # Qu'un chemin porte déjà un '/' final ou non, le résultat est le même.
     cmd_sans = build_push_cmd(_cible(), ["/srv/backups/nextcloud"])
     cmd_avec = build_push_cmd(_cible(), ["/srv/backups/nextcloud/"])
-    assert "/srv/backups/nextcloud " in cmd_sans
-    assert "/srv/backups/nextcloud/" not in cmd_sans
     assert cmd_sans == cmd_avec
+    assert "cd /srv/backups &&" in cmd_sans
 
 
 def test_build_push_cmd_plusieurs_dossiers_sources():
     cmd = build_push_cmd(_cible(), ["/srv/backups/nextcloud", "/srv/backups/metier"])
-    assert "/srv/backups/nextcloud" in cmd
-    assert "/srv/backups/metier" in cmd
-    # Un seul appel rsync, les deux sources avant la destination.
-    assert cmd.index("/srv/backups/nextcloud") < cmd.index("backupdrop@")
-    assert cmd.index("/srv/backups/metier") < cmd.index("backupdrop@")
+    # Un seul appel rsync, les deux sources listées par `find` avant lui.
+    assert "find nextcloud metier " in cmd
+    assert cmd.count("rsync ") == 1
+    assert "[ -d nextcloud ] || [ -d metier ]" in cmd
+
+
+def test_build_push_cmd_seulement_les_fichiers_recents():
+    # Moyen 4 de la relecture du 11/12/2026 : un paquet plus vieux que la
+    # rétention de B était renvoyé à chaque push puis purgé à 4 h.
+    cmd = build_push_cmd(_cible(retention_jours=7), ["/srv/backups/nextcloud"])
+    assert "-mtime -7" in cmd
+    assert "! -name '.*'" in cmd
+    assert "--files-from=-" in cmd and "--from0" in cmd
+    # Sous-shell : le `cd` ne déplace jamais le script cron.
+    assert cmd.startswith("( cd ") and cmd.endswith(" )")
 
 
 # --------------------------------------------------------- build_list_cmd (62)
@@ -311,7 +339,12 @@ def test_dossiers_a_repliquer_slash_final_tolere():
 # ------------------------------------------------ build_retention_distante_cmd
 def test_build_retention_distante_cmd():
     cmd = build_retention_distante_cmd("/srv/sauvegardes-recues", 30)
-    assert cmd == "0 4 * * * find /srv/sauvegardes-recues -maxdepth 2 -type f -mtime +30 -delete"
+    assert "-mtime +30 -delete" in cmd
+    # Plancher : les GARDER_MIN_DISTANT plus récents de chaque dossier restent.
+    assert f"tail -n +{GARDER_MIN_DISTANT + 1}" in cmd
+    assert "/srv/sauvegardes-recues/*/" in cmd
+    # Pas de `%` : cron le lirait comme une fin de ligne.
+    assert "%" not in cmd
 
 
 def test_retention_atteint_les_archives_rangees_par_source():
@@ -325,7 +358,7 @@ def test_build_retention_distante_cmd_a_cinq_champs_de_planification():
     cmd = build_retention_distante_cmd("/srv/sauvegardes-recues", 30)
     champs = cmd.split()
     assert champs[:5] == ["0", "4", "*", "*", "*"]
-    assert champs[5] == "find"
+    assert champs[5] == "for"
 
 
 # ------------------------------------------------ construire_script_compte_distant
@@ -454,12 +487,17 @@ def test_commandes_rsync_utilisent_le_known_hosts_dedie():
         assert "/dev/null" not in cmd
 
 
-def test_push_par_defaut_accept_new_et_test_strict():
+def test_identite_toujours_verifiee_strictement():
+    # Faible 9 de la relecture du 11/12/2026 : `accept-new` faisait confiance
+    # à la première machine venue quand le known_hosts dédié manquait.
     cible = _cible()
-    assert "StrictHostKeyChecking=accept-new" in build_push_cmd(cible, ["/a"])
-    stricte = build_push_cmd(cible, ["/a"], stricte=True)
-    assert "StrictHostKeyChecking=yes" in stricte
-    assert "accept-new" not in stricte
+    for cmd in (
+        build_push_cmd(cible, ["/a/b"]),
+        build_list_cmd(cible),
+        build_pull_cmd(cible, "/srv/backups"),
+    ):
+        assert "StrictHostKeyChecking=yes" in cmd
+        assert "accept-new" not in cmd
 
 
 def test_chemin_known_hosts_a_cote_de_la_cle():
@@ -536,3 +574,142 @@ def test_expliquer_autres_cas_et_inconnu():
     )
     assert expliquer_echec_ssh("rsync: mkdir failed: Permission denied (13)", cible) is None
     assert expliquer_echec_ssh("", cible) is None
+
+
+# --------------------------------------------------- resume_sources_repliquees
+def test_resume_sources_repliquees_separe_envoyees_et_locales():
+    # Cas réel : petits services envoyés, gros cloud gardé seulement en local.
+    sources = [
+        SourceSauvegarde(id="opencloud", libelle="OpenCloud", copie_distante=False),
+        SourceSauvegarde(id="vaultwarden", libelle="Vaultwarden", copie_distante=True),
+        SourceSauvegarde(id="listmonk", libelle="Listmonk", copie_distante=True),
+    ]
+    assert resume_sources_repliquees(sources) == (["Listmonk", "Vaultwarden"], ["OpenCloud"])
+
+
+def test_resume_sources_repliquees_tri_normalise_et_repli_sur_id():
+    # Accent et casse ne dérangent pas le tri ; libellé vide → identifiant.
+    sources = [
+        SourceSauvegarde(id="z", libelle="zèbre", copie_distante=True),
+        SourceSauvegarde(id="e", libelle="Écrits", copie_distante=True),
+        SourceSauvegarde(id="metier", libelle="  ", copie_distante=True),
+    ]
+    assert resume_sources_repliquees(sources) == (["Écrits", "metier", "zèbre"], [])
+
+
+# ------------------------------------------------ relecture du 11/12/2026
+def test_hote_ipv6_publique_n_est_pas_locale():
+    assert hote_connexion_est_local("2a01:e0a:1:2::3") is False
+    assert hote_connexion_est_local("fe80::1") is True
+    assert hote_connexion_est_local("fd00::5") is True
+    assert hote_connexion_est_local("serveur") is True
+
+
+def test_script_compte_distant_rrsync_sans_suppression():
+    script = construire_script_compte_distant(
+        "backupdrop", "/srv/sauvegardes-recues", _CLE_TEST, 30
+    )
+    # Options détectées dans l'aide : une option inconnue casserait rrsync.
+    assert '-help </dev/null' in script
+    assert 'RRCMD="$RRCMD -no-del"' in script
+    assert 'RRCMD="$RRCMD -no-overwrite"' in script
+    assert MARQUEUR_RRSYNC_ANCIEN in script
+    assert '"$RRCMD"' in script
+
+
+def test_list_et_pull_ignorent_le_test_de_liaison():
+    assert "--exclude=/test-liaison/" in build_list_cmd(_cible())
+    assert "--exclude=/test-liaison/" in build_pull_cmd(_cible(), "/srv/backups")
+
+
+def test_etat_envoi_chemin_et_lecture():
+    cle = "/home/user/.backup-distant/id_backup"
+    assert chemin_etat_envoi(cle) == "/home/user/.backup-distant/dernier-envoi"
+    assert build_lire_etat_envoi_cmd(cle).startswith(
+        "cat /home/user/.backup-distant/dernier-envoi"
+    )
+    assert "$REPLI" in ligne_ecrire_etat_envoi(cle)
+    assert lire_etat_envoi("0 1797019200\r\n") == (True, 1797019200)
+    assert lire_etat_envoi("\u00a012  1797019200") == (False, 1797019200)
+    assert lire_etat_envoi("") is None
+    assert lire_etat_envoi("abc def") is None
+
+
+def test_libelle_etat_envoi():
+    phrase, echec = libelle_etat_envoi(None)
+    assert not echec and "Aucun envoi" in phrase
+    phrase, echec = libelle_etat_envoi((False, 1797019200))
+    assert echec and "ÉCHEC" in phrase
+    assert re.search(r"\d{2}/\d{2}/\d{4}", phrase)
+    phrase, echec = libelle_etat_envoi((True, 1797019200))
+    assert not echec and "réussi" in phrase
+
+
+_SH = shutil.which("sh")
+_RSYNC = shutil.which("rsync")
+_RRSYNC = shutil.which("rrsync")
+
+
+def _executer(cmd: str, **kwargs) -> int:
+    return subprocess.run([_SH, "-c", cmd], capture_output=True, text=True, **kwargs).returncode
+
+
+@pytest.mark.skipif(not _SH, reason="sh absent (Windows)")
+def test_retention_garde_les_plus_recents(tmp_path):
+    # Vraie exécution de la ligne cron sur un dossier jetable.
+    recu = tmp_path / "recu"
+    (recu / "nextcloud").mkdir(parents=True)
+    maintenant = time.time()
+    for i in range(1, 6):
+        f = recu / "nextcloud" / f"p{i}"
+        f.write_text("x")
+        os.utime(f, (maintenant - i * 10 * 86400,) * 2)
+    seul = recu / "racine"
+    seul.write_text("z")
+    os.utime(seul, (maintenant - 90 * 86400,) * 2)
+    cachee = recu / "nextcloud" / ".reste.part"
+    cachee.write_text("h")
+    os.utime(cachee, (maintenant - 90 * 86400,) * 2)
+    ligne = build_retention_distante_cmd(recu.as_posix(), 30)
+    assert _executer(ligne.split(" ", 5)[5]) == 0
+    restants = sorted(p.name for p in (recu / "nextcloud").iterdir())
+    # p1..p3 (les 3 plus récents) gardés, p4/p5 (40 et 50 jours) supprimés,
+    # le fichier caché trop vieux aussi ; le seul fichier de la racine reste.
+    assert restants == ["p1", "p2", "p3"]
+    assert seul.exists()
+
+
+@pytest.mark.skipif(not (_SH and _RSYNC and _RRSYNC), reason="rsync/rrsync absents")
+def test_push_reel_avec_rrsync_no_del(tmp_path):
+    """Chaîne complète sans réseau : un faux `ssh` lance `rrsync` comme le
+    ferait `command=` dans authorized_keys. Vérifie l'envoi des seuls
+    fichiers récents et le refus de `--delete` côté B."""
+    src = tmp_path / "src"
+    (src / "nextcloud").mkdir(parents=True)
+    (src / "nextcloud" / "recent").write_text("1")
+    vieux = src / "nextcloud" / "vieux"
+    vieux.write_text("2")
+    os.utime(vieux, (time.time() - 40 * 86400,) * 2)
+    (src / "nextcloud" / ".partiel").write_text("3")
+    dst = tmp_path / "dst"
+    dst.mkdir()
+    faux_ssh = tmp_path / "faux_ssh"
+    faux_ssh.write_text(
+        "#!/bin/sh\n"
+        'while [ "$1" != "hote" ]; do shift; done; shift\n'
+        'SSH_ORIGINAL_COMMAND="$*"; export SSH_ORIGINAL_COMMAND\n'
+        f'exec {_RRSYNC} -no-del {dst.as_posix()}\n'
+    )
+    faux_ssh.chmod(0o755)
+    cible = _cible(host="hote", retention_jours=30)
+    cmd = build_push_cmd(cible, [(src / "nextcloud").as_posix()])
+    cmd = cmd.replace("rsync -e 'ssh ", f"rsync -e '{faux_ssh.as_posix()} ", 1)
+    assert _executer(cmd) == 0
+    assert sorted(p.name for p in (dst / "nextcloud").iterdir()) == ["recent"]
+    vide = tmp_path / "vide"
+    vide.mkdir()
+    effacer = (
+        f"rsync -e {faux_ssh.as_posix()} -a --delete {vide.as_posix()}/ hote:nextcloud/"
+    )
+    assert _executer(effacer) != 0
+    assert (dst / "nextcloud" / "recent").exists()

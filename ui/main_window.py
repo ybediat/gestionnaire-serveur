@@ -85,6 +85,7 @@ from core.fichiers_proteges import (
     protection_disponible,
     renommages_illisibles,
 )
+from core.backup_storage import destination_sauvegarde
 from core.journal import journal
 from core.redemarrage import DESTINATION_REDEMARRAGE
 from ui.helpers import (
@@ -365,16 +366,20 @@ _PAGES_SANS_CONNEXION = {"accueil", "installation", "securite", "stockage"}
 # ============================================================================
 #              DIAGNOSTIC « TESTER LA CONNEXION » (pur, testable)
 # ============================================================================
-def build_diagnostic_cmd(stacks_dir: str, backup_dir: str) -> str:
+def build_diagnostic_cmd(stacks_dir: str, backup_dir: str, backup_check: str = "") -> str:
     """Commande unique de diagnostic : uname, docker, existence des dossiers.
 
     Chaque résultat est préfixé (`CLÉ|valeur`) pour un parsing sans ambiguïté.
+    `backup_check` : garde de la destination (disque externe). Le point de
+    montage existe même disque débranché : seul le test de montage dit vrai
+    (relecture du 12/12/2026).
     """
+    test_backup = backup_check or f"test -d {shlex.quote(backup_dir)}"
     return (
         'echo "UNAME|$(uname -a)"; '
         'echo "DOCKER|$(docker --version 2>&1)"; '
         f"if test -d {shlex.quote(stacks_dir)}; then echo 'STACKS|1'; else echo 'STACKS|0'; fi; "
-        f"if test -d {shlex.quote(backup_dir)}; then echo 'BACKUP|1'; else echo 'BACKUP|0'; fi"
+        f"if {test_backup} >/dev/null 2>&1; then echo 'BACKUP|1'; else echo 'BACKUP|0'; fi"
     )
 
 
@@ -400,18 +405,22 @@ def parse_diagnostic(output: str) -> dict:
     return result
 
 
-def format_diagnostic(diag: dict, stacks_dir: str, backup_dir: str) -> str:
-    """Met en forme le diagnostic avec une coche/croix par élément."""
+def format_diagnostic(diag: dict, stacks_dir: str, backup_dir: str,
+                      libelle_backup: str = "Dossier des sauvegardes",
+                      etats_backup: tuple[str, str] = ("présent", "absent")) -> str:
+    """Met en forme le diagnostic avec une coche/croix par élément.
+
+    Libellés en français, sans nom de réglage interne (12/12/2026)."""
     ok, ko = "✔", "✖"
     docker_ok = "version" in (diag["docker"] or "").lower()
     return "\n".join(
         [
             f"{ok if diag['uname'] else ko} uname : {diag['uname'] or '(indisponible)'}",
             f"{ok if docker_ok else ko} docker : {diag['docker'] or '(indisponible)'}",
-            f"{ok if diag['stacks'] else ko} stacks_dir {stacks_dir} : "
+            f"{ok if diag['stacks'] else ko} Dossier des applications {stacks_dir} : "
             f"{'présent' if diag['stacks'] else 'absent'}",
-            f"{ok if diag['backup'] else ko} backup_dir {backup_dir} : "
-            f"{'présent' if diag['backup'] else 'absent'}",
+            f"{ok if diag['backup'] else ko} {libelle_backup} {backup_dir} : "
+            f"{etats_backup[0] if diag['backup'] else etats_backup[1]}",
         ]
     )
 
@@ -1063,9 +1072,21 @@ class SettingsDialog(QDialog):
         """Lance le diagnostic (uname, docker, dossiers) avec les valeurs du formulaire."""
         stacks = self._stacks_dir.text().strip()
         backup = self._backup_dir.text().strip()
-        self._diag_dirs = (stacks, backup)
+        libelle = "Dossier des sauvegardes"
+        etats = ("présent", "absent")
+        verif = ""
+        # Sauvegardes sur un disque externe : c'est LUI que les sauvegardes
+        # utilisent, pas le dossier interne du formulaire (12/12/2026). On
+        # vérifie qu'il est MONTÉ, pas seulement que le dossier existe.
+        destination = destination_sauvegarde(self._services.config)
+        if destination.kind != "interne":
+            backup = destination.dir
+            libelle = "Disque de sauvegarde"
+            etats = ("monté", "non monté")
+            verif = destination.check_cmd or ""
+        self._diag_dirs = (stacks, backup, libelle, etats)
         self._services.ssh.run_async(
-            build_diagnostic_cmd(stacks, backup), self._on_diagnostic
+            build_diagnostic_cmd(stacks, backup, verif), self._on_diagnostic
         )
 
     def _cleanup_hook(self):
@@ -1083,9 +1104,10 @@ class SettingsDialog(QDialog):
                 f"Échec (code {result.exit_code})\n{result.stderr.strip()}"
             )
             return
-        stacks, backup = self._diag_dirs
+        stacks, backup, libelle, etats = self._diag_dirs
         diag = parse_diagnostic(result.stdout)
-        self._test_output.setPlainText(format_diagnostic(diag, stacks, backup))
+        self._test_output.setPlainText(
+            format_diagnostic(diag, stacks, backup, libelle, etats))
 
     def closeEvent(self, event):
         self._cleanup_hook()

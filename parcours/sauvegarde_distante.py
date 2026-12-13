@@ -155,9 +155,14 @@ def get_parcours() -> Parcours:
                     "Sauvegardes → Destination) : un petit conteneur sauvegardé "
                     "quotidiennement peut vite devenir ingérable à 30 jours si chaque "
                     "sauvegarde pèse plusieurs gigaoctets. Réduisez-la si besoin.\n\n"
+                    "Les **3 sauvegardes les plus récentes** de chaque service sont "
+                    "toujours gardées, quel que soit leur âge : si les envois s'arrêtent "
+                    "(panne, serveur principal perdu), le second serveur ne se vide pas.\n\n"
+                    "Seules les sauvegardes plus récentes que cette durée sont envoyées : "
+                    "une ancienne sauvegarde gardée sur le serveur principal ne fait donc "
+                    "pas l'aller-retour chaque nuit.\n\n"
                     "La suppression des sauvegardes trop anciennes est programmée sur le "
-                    "second serveur lui-même (étape suivante) : le serveur principal n'a "
-                    "aucun moyen de l'effacer lui-même, même avec la clé compromise.\n\n"
+                    "second serveur lui-même (étape « Créer le compte restreint »).\n\n"
                     "Vous pouvez revenir modifier ce réglage plus tard en rejouant cette "
                     "étape puis « Créer le compte restreint »."
                 ),
@@ -249,7 +254,8 @@ def get_parcours() -> Parcours:
                     "2. crée le compte de réception sur le second serveur et désactive son "
                     "mot de passe ;\n"
                     "3. crée le dossier choisi et autorise ce compte à y écrire ;\n"
-                    "4. limite la clé à `rrsync` et à ce seul dossier ;\n"
+                    "4. limite la clé à `rrsync` et à ce seul dossier, sans droit de "
+                    "supprimer (ni, avec un rsync récent, d'écraser) un fichier reçu ;\n"
                     "5. programme sur le second serveur la suppression des sauvegardes "
                     "ayant dépassé la durée de conservation ;\n"
                     "6. lit l'identité SSH du second serveur par la connexion de "
@@ -261,7 +267,9 @@ def get_parcours() -> Parcours:
                     "serveur, rejouez simplement cette étape.\n\n"
                     "La suppression des anciennes sauvegardes est exécutée localement par "
                     "le second serveur. La clé présente sur le serveur principal ne peut "
-                    "donc ni la modifier ni effacer elle-même les sauvegardes déjà reçues."
+                    "ni la modifier ni effacer les sauvegardes déjà reçues : `rrsync` "
+                    "refuse toute suppression. Si la version de rsync du second serveur "
+                    "est trop ancienne pour ça, l'étape vous prévient."
                 ),
                 aide_echec=(
                     "Si le message indique « rrsync introuvable », installez le paquet "
@@ -335,14 +343,21 @@ def get_parcours() -> Parcours:
                     "- si cet envoi échoue, la sauvegarde locale reste valide et l'erreur "
                     "est inscrite dans l'historique ;\n"
                     "- la page **Sauvegardes → Destination** affiche l'état de la copie "
-                    "distante et propose le bouton « Pousser maintenant ».\n\n"
+                    "distante, le résultat du dernier envoi automatique et propose le "
+                    "bouton « Pousser maintenant » ;\n"
+                    "- un envoi en échec passe le moniteur Uptime Kuma de la sauvegarde "
+                    "en panne, s'il est configuré.\n\n"
+                    "**À faire ensuite** : la sauvegarde automatique n'envoie sa copie "
+                    "qu'une fois sa planification réinstallée (page **Sauvegardes auto** "
+                    "→ « Installer / mettre à jour la planification »). Son bandeau le "
+                    "rappelle tant que ce n'est pas fait.\n\n"
                     "Vous pourrez désactiver la copie distante depuis cette page sans "
                     "supprimer les sauvegardes déjà reçues."
                 ),
                 bilan=(
-                    "La copie vers le second serveur est active. Relancez une sauvegarde (ou "
-                    "attendez la prochaine planifiée) pour voir la première copie arriver "
-                    "sur le second serveur."
+                    "La copie vers le second serveur est active. Mettez à jour la "
+                    "planification (page Sauvegardes auto) pour que la sauvegarde "
+                    "automatique l'envoie aussi, ou utilisez « Pousser maintenant »."
                 ),
             ),
         ),

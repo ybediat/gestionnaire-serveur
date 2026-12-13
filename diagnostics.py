@@ -31,6 +31,7 @@ import re
 import shlex
 
 from core import diagnostic
+from core.backup_storage import destination_sauvegarde
 
 # Jetons substitués par `core.parcours.substituer_jetons` avant exécution.
 # `__STACKS_DIR__` et `__BACKUP_DIR__` viennent de la configuration (brique 12) ;
@@ -1005,7 +1006,8 @@ def jetons(config=None, conteneur: str = "", stack: str = "", domaine: str = "",
     backup_dir = "/srv/backups"
     if config is not None:
         stacks_dir = str(config.get("stacks_dir") or stacks_dir)
-        backup_dir = str(config.get("backup_dir") or backup_dir)
+        # Dossier des sauvegardes EFFECTIF (disque externe compris), 12/12/2026.
+        backup_dir = str(destination_sauvegarde(config).dir or backup_dir)
     return {
         JETON_STACKS: stacks_dir,
         JETON_BACKUP: backup_dir,

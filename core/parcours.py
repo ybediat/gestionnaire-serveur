@@ -35,6 +35,8 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from core.backup_storage import destination_sauvegarde
+
 
 _CHEMIN_DONNEES_HOTE = re.compile(r"^/[A-Za-z0-9._/-]+$")
 
@@ -1062,7 +1064,9 @@ class DeroulementParcours(QObject):
             "__REPLICA_USER__": r_user,
             "__REPLICA_PASSWORD__": self._replica_password,
             "__STACKS_DIR__": stacks_dir,
-            "__BACKUP_DIR__": _sans_slash_final(self._config.get("backup_dir")),
+            # Dossier des sauvegardes EFFECTIF (disque externe compris), pas le
+            # réglage interne brut (12/12/2026).
+            "__BACKUP_DIR__": _sans_slash_final(destination_sauvegarde(self._config).dir),
             "__OPENCLOUD_DATA_DIR__": donnees("opencloud", "data"),
             "__NEXTCLOUD_DATA_DIR__": donnees("nextcloud", "data"),
             "__SFTPGO_DATA_DIR__": donnees("sftpgo", "donnees"),

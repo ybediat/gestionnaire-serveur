@@ -208,8 +208,69 @@ def applications_a_signaler(applications: list[ApplicationVue]) -> list[tuple[st
     return graves + moyennes
 
 
+def textes_carte(application: ApplicationVue, stats: dict) -> dict:
+    """Textes et couleur d'une carte d'application, sans Qt.
+
+    Sert à la construction ET à la mise à jour sur place de la carte : la
+    carte n'est jamais recréée pour un simple changement de données."""
+    etat, niveau = etat_application(application)
+    actifs = sum(1 for c in application.conteneurs if c.running)
+    total = len(application.conteneurs)
+    # « partiellement active (1/2) » porte déjà son compte : pas de doublon.
+    libelle = etat.split(" (")[0].capitalize()
+    # Pastille orange d'un conteneur qui (re)démarre : le dire, plutôt
+    # qu'un « Active » orange qui se contredit.
+    if any(c.state == "restarting" for c in application.conteneurs):
+        libelle = "Redémarre"
+    elif niveau == "ok" and any(c.health == "starting" for c in application.conteneurs):
+        libelle = "Démarre"
+
+    cpu, memoire = resume_ressources(application, stats)
+
+    services = [c.service for c in application.conteneurs if c.service]
+    detail = ", ".join(services[:3])
+    if len(services) > 3:
+        detail += f" +{len(services) - 3}"
+    if not detail:
+        detail = application.conteneurs[0].name if application.conteneurs else "—"
+
+    return {
+        "titre": application.nom,
+        "statut": f"{libelle} · {actifs}/{total}",
+        "couleur": couleur_application(application),
+        "ressources": f"CPU  {cpu}     Mémoire  {memoire}",
+        "detail": detail,
+    }
+
+
+def cartes_a_reconstruire(ids_affiches: list[str], ids_nouveaux: list[str]) -> bool:
+    """Vrai seulement si la liste des applications a changé (ajout, retrait
+    ou nouvel ordre) : il faut alors replacer les cartes dans la grille. Sinon
+    les cartes existantes sont seulement mises à jour sur place, ce qui évite
+    qu'elles disparaissent puis réapparaissent à chaque rafraîchissement."""
+    return list(ids_affiches) != list(ids_nouveaux)
+
+
+def cartes_a_retirer_et_creer(
+    ids_affiches: list[str], ids_nouveaux: list[str]
+) -> tuple[list[str], list[str]]:
+    """(cartes à détruire, cartes à créer) quand la liste change.
+
+    Une application qui change seulement de place (démarrée ou arrêtée, elle
+    remonte ou descend dans le tri) garde sa carte : elle est déplacée, pas
+    recréée, donc rien ne clignote."""
+    nouveaux = set(ids_nouveaux)
+    affiches = set(ids_affiches)
+    a_retirer = [i for i in ids_affiches if i not in nouveaux]
+    a_creer = [i for i in ids_nouveaux if i not in affiches]
+    return a_retirer, a_creer
+
+
 class CarteApplication(QFrame):
-    """Carte sélectionnable d'une application Docker."""
+    """Carte sélectionnable d'une application Docker.
+
+    Construite une fois ; `mettre_a_jour` change ensuite ses textes sans
+    toucher aux widgets (pas de clignotement)."""
 
     clicked = Signal(str)
     double_clicked = Signal(str)
@@ -217,7 +278,7 @@ class CarteApplication(QFrame):
     def __init__(self, application: ApplicationVue, stats: dict, parent=None):
         super().__init__(parent)
         self.application_id = application.identifiant
-        self._couleur = couleur_application(application)
+        self._couleur = ""
         self._selectionnee = False
         self.setObjectName("carteApplication")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -236,62 +297,68 @@ class CarteApplication(QFrame):
         # ne vit plus que dans cette pastille (plus de bordure colorée).
         entete = QHBoxLayout()
         entete.setSpacing(common_styles.PAD_V + 2)
-        titre = QLabel(application.nom)
-        titre.setWordWrap(True)
-        titre.setStyleSheet(
+        self._titre = QLabel()
+        self._titre.setWordWrap(True)
+        self._titre.setStyleSheet(
             f"color:{COLORS['text_primary']}; font-size:{common_styles.FONT_PT}px; "
             "font-weight:600; border:none; background:transparent;"
         )
-        entete.addWidget(titre, 1)
+        entete.addWidget(self._titre, 1)
 
-        etat, _niveau = etat_application(application)
-        actifs = sum(1 for c in application.conteneurs if c.running)
-        total = len(application.conteneurs)
-        # « partiellement active (1/2) » porte déjà son compte : pas de doublon.
-        libelle = etat.split(" (")[0].capitalize()
-        # Pastille orange d'un conteneur qui (re)démarre : le dire, plutôt
-        # qu'un « Active » orange qui se contredit.
-        if any(c.state == "restarting" for c in application.conteneurs):
-            libelle = "Redémarre"
-        elif _niveau == "ok" and any(c.health == "starting" for c in application.conteneurs):
-            libelle = "Démarre"
-        statut = QLabel(f"{libelle} · {actifs}/{total}")
-        statut.setStyleSheet(
-            f"color:{self._couleur}; background:{fond_pastille(self._couleur)}; "
-            f"font-size:{common_styles.FONT_PT_SM - 2}px; font-weight:600; border:none; "
-            f"border-radius:{common_styles.RADIUS_PILL}px; padding:2px 8px;"
-        )
-        entete.addWidget(statut, 0, Qt.AlignTop)
+        # Pastille d'état : son style dépend de la couleur, posé dans mettre_a_jour.
+        self._statut = QLabel()
+        entete.addWidget(self._statut, 0, Qt.AlignTop)
         boite.addLayout(entete)
 
-        cpu, memoire = resume_ressources(application, stats)
-        ressources = QLabel(f"CPU  {cpu}     Mémoire  {memoire}")
-        ressources.setStyleSheet(
+        self._ressources = QLabel()
+        self._ressources.setStyleSheet(
             f"color:{COLORS['text_secondary']}; border:none; background:transparent;"
         )
-        boite.addWidget(ressources)
+        boite.addWidget(self._ressources)
 
-        services = [c.service for c in application.conteneurs if c.service]
-        detail = ", ".join(services[:3])
-        if len(services) > 3:
-            detail += f" +{len(services) - 3}"
-        if not detail:
-            detail = application.conteneurs[0].name if application.conteneurs else "—"
-        sous_titre = QLabel(detail)
-        sous_titre.setWordWrap(True)
-        sous_titre.setStyleSheet(
+        self._sous_titre = QLabel()
+        self._sous_titre.setWordWrap(True)
+        self._sous_titre.setStyleSheet(
             f"color:{COLORS['text_light']}; font-size:11px; "
             "border:none; background:transparent;"
         )
-        boite.addWidget(sous_titre)
+        boite.addWidget(self._sous_titre)
         boite.addStretch(1)
 
         for enfant in self.findChildren(QLabel):
             enfant.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setToolTip("Double-cliquer pour ouvrir la fiche de l'application")
+        self.mettre_a_jour(application, stats)
         self.set_selectionnee(False)
 
+    @staticmethod
+    def _poser_texte(label: QLabel, texte: str) -> None:
+        # Ne touche au label que si le texte change : pas de relayout inutile.
+        if label.text() != texte:
+            label.setText(texte)
+
+    def mettre_a_jour(self, application: ApplicationVue, stats: dict) -> None:
+        """Met à jour les textes de la carte sans la reconstruire."""
+        textes = textes_carte(application, stats)
+        self._poser_texte(self._titre, textes["titre"])
+        self._poser_texte(self._statut, textes["statut"])
+        self._poser_texte(self._ressources, textes["ressources"])
+        self._poser_texte(self._sous_titre, textes["detail"])
+        # La feuille de style de la pastille n'est reposée que si la couleur
+        # change (un setStyleSheet force un nouveau calcul du style).
+        if textes["couleur"] != self._couleur:
+            self._couleur = textes["couleur"]
+            self._statut.setStyleSheet(
+                f"color:{self._couleur}; background:{fond_pastille(self._couleur)}; "
+                f"font-size:{common_styles.FONT_PT_SM - 2}px; font-weight:600; border:none; "
+                f"border-radius:{common_styles.RADIUS_PILL}px; padding:2px 8px;"
+            )
+
     def set_selectionnee(self, selectionnee: bool):
+        # Rien à faire si l'état ne change pas (sauf au premier passage, où le
+        # style n'a pas encore été posé).
+        if selectionnee == self._selectionnee and self.styleSheet():
+            return
         self._selectionnee = selectionnee
         # Carte neutre ; la sélection se voit par un trait d'accent plus épais.
         bordure = COLORS["primary"] if selectionnee else COLORS["border"]
@@ -1071,27 +1138,59 @@ class DashboardPage(QWidget):
 
     # ------------------------------------------------------------- cartes
     def _rebuild_cards(self):
-        """Reconstruit les cartes en conservant l'application sélectionnée."""
-        while self._cartes_layout.count():
-            item = self._cartes_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        self._cartes.clear()
+        """Met les cartes à jour, en conservant l'application sélectionnée.
 
-        ids = {application.identifiant for application in self._applications}
+        Les cartes ne sont reconstruites que si la liste des applications a
+        changé ; sinon chacune met seulement ses textes à jour (avant, tout
+        était détruit puis recréé à chaque relevé `ps` ET `stats`, d'où le
+        clignotement)."""
+        ids = [application.identifiant for application in self._applications]
         if self._application_selectionnee_id not in ids:
             self._application_selectionnee_id = ""
 
+        if not cartes_a_reconstruire(list(self._cartes), ids):
+            for application in self._applications:
+                carte = self._cartes[application.identifiant]
+                carte.mettre_a_jour(application, self._stats)
+                carte.set_selectionnee(
+                    application.identifiant == self._application_selectionnee_id
+                )
+            self._maj_bandeau_alerte()
+            self._update_actions_enabled()
+            return
+
+        # La liste a changé : les cartes des applications toujours présentes
+        # sont GARDÉES et seulement replacées dans le nouvel ordre (une
+        # application démarrée ou arrêtée change de place dans le tri) ; seules
+        # les cartes des applications disparues sont détruites.
+        a_retirer, _a_creer = cartes_a_retirer_et_creer(list(self._cartes), ids)
+        # On vide la grille sans détruire les widgets : ils y sont remis juste après.
+        while self._cartes_layout.count():
+            self._cartes_layout.takeAt(0)
+        for identifiant in a_retirer:
+            carte = self._cartes.pop(identifiant)
+            # Cachée tout de suite : sinon elle resterait peinte à son ancienne
+            # place, par-dessus les autres, jusqu'à sa destruction différée.
+            carte.hide()
+            carte.deleteLater()
+
+        cartes: dict[str, CarteApplication] = {}
         for application in self._applications:
-            carte = CarteApplication(application, self._stats, self._cartes_widget)
-            carte.clicked.connect(self._selectionner_application)
-            carte.double_clicked.connect(self._ouvrir_fiche_application)
+            carte = self._cartes.get(application.identifiant)
+            if carte is None:
+                # Parent posé dès la construction (règle de parentage).
+                carte = CarteApplication(application, self._stats, self._cartes_widget)
+                carte.clicked.connect(self._selectionner_application)
+                carte.double_clicked.connect(self._ouvrir_fiche_application)
+            else:
+                carte.mettre_a_jour(application, self._stats)
             carte.set_selectionnee(
                 application.identifiant == self._application_selectionnee_id
             )
-            self._cartes[application.identifiant] = carte
+            cartes[application.identifiant] = carte
             self._cartes_layout.addWidget(carte)
+        # Même ordre que la grille : c'est lui que compare `cartes_a_reconstruire`.
+        self._cartes = cartes
         self._ajuster_largeur_cartes()
         self._cartes_widget.adjustSize()
         self._maj_bandeau_alerte()
@@ -1205,12 +1304,16 @@ class DashboardPage(QWidget):
         return [v for v in self._vignettes if v[0] not in self._VIGNETTES_DEJA_DITES]
 
     def _style_bandeau(self, couleur: str):
-        self._bandeau_alerte.setStyleSheet(
+        style = (
             f"color:{COLORS['text_primary']}; background:{fond_pastille(couleur)}; "
             f"border:1px solid {COLORS['border']}; border-left:4px solid {couleur}; "
             f"border-radius:{common_styles.RADIUS}px; "
             f"padding:{common_styles.PAD_V + 2}px {common_styles.PAD_H - 2}px;"
         )
+        # Appelé à chaque relevé `ps` et `stats` : Qt ignore un texte identique
+        # mais recalcule TOUJOURS une feuille de style reposée.
+        if self._bandeau_alerte.styleSheet() != style:
+            self._bandeau_alerte.setStyleSheet(style)
 
     def _lien_bandeau(self, cible: str):
         """Lien du verdict : sélectionne l'application, ou ouvre l'onglet concerné."""
@@ -1616,10 +1719,13 @@ class DashboardPage(QWidget):
         label = getattr(self, "_label_selection", None)
         if label is not None:
             label.setText(application.nom if application else "Choisissez une application")
-            label.setStyleSheet(
+            style = (
                 f"color:{COLORS['text_primary' if application else 'text_light']}; "
                 f"font-weight:600; padding:{common_styles.PAD_V}px {common_styles.PAD_V}px;"
             )
+            # Appelé à chaque relevé : style reposé seulement s'il change.
+            if label.styleSheet() != style:
+                label.setStyleSheet(style)
         self._start_btn.setEnabled(disponible and len(actifs) < len(membres))
         self._stop_btn.setEnabled(disponible and bool(actifs))
         self._restart_btn.setEnabled(disponible and bool(actifs))

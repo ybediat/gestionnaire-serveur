@@ -43,6 +43,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterable
 
+from core.backup_storage import noms_disque_sauvegarde
+
 if TYPE_CHECKING:  # pragma: no cover - annotations seulement
     from modules.disque import Device
 
@@ -286,7 +288,7 @@ def disques_sauvegarde(config, devices: list["Device"]) -> set[str]:
 
     noms: set[str] = set()
     if _cfg(config, "backup_target") == "disque_externe":
-        point = str(_cfg(config, "crypt_mount"))
+        point = noms_disque_sauvegarde(config, avec_defauts=False).point
         source = str(_cfg(config, "backup_target_source"))
         for d in devices:
             if point and d.mountpoint == point:
@@ -296,7 +298,7 @@ def disques_sauvegarde(config, devices: list["Device"]) -> set[str]:
                     noms.add(disk_of(devices, d.name) or "")
             elif source and d.path == source:
                 noms.add(disk_of(devices, d.name) or "")
-    mapper = str(_cfg(config, "crypt_mapper"))
+    mapper = noms_disque_sauvegarde(config, avec_defauts=False).mapper
     uuid_luks = str(_cfg(config, "crypt_luks_uuid"))
     for d in devices:
         if mapper and d.dtype == "crypt" and d.name == mapper:
@@ -1323,14 +1325,116 @@ def recommander_chiffrement(racine_chiffree: bool | None, externe: bool) -> tupl
     )
 
 
+@dataclass(frozen=True)
+class NomsRepris:
+    """Noms sous lesquels le disque de sauvegarde est DÉJÀ en service sur le
+    serveur, quand ils diffèrent de ceux que l'appli a retenus (12/12/2026)."""
+
+    mapper: str   # nom du volume chiffré ouvert ("" : même nom, ou disque en clair)
+    point: str    # point de montage actuel ("" : même point, ou pas monté)
+    motif: str    # refus motivé ("" : les noms peuvent être repris tels quels)
+
+
+def noms_a_reprendre(config, devices: list["Device"], nom_disque: str,
+                     reserves: Iterable[str] = (), disque_systeme: str | None = None,
+                     points_donnees: Iterable[str] = ()) -> NomsRepris | None:
+    """Le disque `nom_disque` est-il déjà ouvert ou monté sous d'AUTRES noms ?
+
+    Choix de Yannis (12/12/2026) : quand le serveur a déjà ses propres noms
+    (crypttab écrit à la main, `luks-<uuid>` ouvert par systemd, point de
+    montage /mnt/backup…), l'appli les REPREND au lieu d'imposer
+    « sauvegardes » / /mnt/sauvegardes : sinon `luksOpen` échoue (« déjà
+    utilisé ») ou le disque passe pour absent. Lecture seule : rien n'est
+    changé sur le serveur.
+
+    None : rien à reprendre (disque fermé / non monté, ou mêmes noms, ou
+    plusieurs volumes montés : impossible de savoir lequel est le bon), ou
+    disque de DONNÉES connu de l'appli (relecture du 12/12/2026) : chiffré par
+    l'onglet Disques, ou monté sur un point que /etc/fstab déclare « Disque de
+    données » (`points_donnees`, voir `points_donnees_declares`). Sinon une
+    réponse « Oui » enverrait les sauvegardes sur un disque de données.
+
+    `disque_systeme` : les points de montage des AUTRES disques (hors disque
+    système) sont aussi réservés — un point repris ne doit ni les recouvrir
+    ni s'y loger.
+    """
+    from modules.disque import descendants, disk_mounted_sources, is_disk_encrypted
+
+    if est_donnees_chiffre(config, devices, nom_disque):
+        return None
+    noms = noms_disque_sauvegarde(config)
+    mapper = ""
+    if is_disk_encrypted(devices, nom_disque):
+        ouvert = volume_chiffre_ouvert(devices, nom_disque)
+        if ouvert is None:
+            return None
+        if ouvert.name != noms.mapper:
+            mapper = ouvert.name
+        monte = (ouvert.mountpoint or "").strip()
+    else:
+        montes = disk_mounted_sources(devices, nom_disque)
+        if len(montes) != 1:
+            return None
+        monte = (montes[0].mountpoint or "").strip()
+    point = ""
+    if monte and posixpath.normpath(monte) != noms.point:
+        point = posixpath.normpath(monte)
+    if not mapper and not point:
+        return None
+    if monte and posixpath.normpath(monte) in {
+            posixpath.normpath(p) for p in points_donnees if p}:
+        return None
+    # Points des autres disques (données, transport…) : réservés eux aussi.
+    reserves = list(reserves)
+    for d in devices:
+        if d.dtype != "disk" or d.name in (nom_disque, disque_systeme):
+            continue
+        for v in [d, *descendants(devices, d.name)]:
+            mp = (v.mountpoint or "").strip()
+            if mp.startswith(("/mnt/", "/srv/")):
+                reserves.append(mp)
+    motif = ""
+    if mapper and not _MAPPER_RE.match(mapper):
+        motif = (f"Ce disque est ouvert sous le nom « {mapper} », que l'application "
+                 "ne sait pas manipuler sans risque. Refermez-le, puis montez-le "
+                 "depuis cette page.")
+    elif point:
+        try:
+            valider_point_montage(point, reserves)
+        except ErreurMontage as exc:
+            motif = (f"Ce disque est déjà monté sur {point}, qui ne peut pas servir "
+                     f"de destination : {exc} Démontez-le, puis montez-le depuis "
+                     "cette page.")
+    return NomsRepris(mapper, point, motif)
+
+
+def points_donnees_declares(texte_fstab: str) -> set[str]:
+    """Points de montage que l'appli a déclarés comme « Disque de données »
+    dans /etc/fstab (commentaire posé par `ajouter_ligne` juste au-dessus de
+    la ligne). Sert à ne pas proposer un disque de données comme destination
+    des sauvegardes (relecture du 12/12/2026)."""
+    points: set[str] = set()
+    precedente = ""
+    for brute in (texte_fstab or "").splitlines():
+        ligne = brute.strip()
+        if ligne and not ligne.startswith("#") and precedente.startswith(
+                "# Disque de données — ajouté par"):
+            champs = ligne.split()
+            if len(champs) >= 2:
+                points.add(posixpath.normpath(_decoder_fstab(champs[1])))
+        if ligne:
+            precedente = ligne
+    return points
+
+
 def disque_sauvegarde_configure(config, devices: list["Device"]) -> str | None:
     """LE disque configuré comme destination (pas « tout disque chiffré »)."""
     from modules.disque import disk_of
 
     uuid_luks = str(_cfg(config, "crypt_luks_uuid"))
     source = str(_cfg(config, "backup_target_source"))
-    mapper = str(_cfg(config, "crypt_mapper"))
-    point = str(_cfg(config, "crypt_mount"))
+    mapper = noms_disque_sauvegarde(config, avec_defauts=False).mapper
+    point = noms_disque_sauvegarde(config, avec_defauts=False).point
     for d in devices:
         if uuid_luks and d.uuid == uuid_luks:
             return disk_of(devices, d.name)
@@ -1420,10 +1524,205 @@ def ajouter_ligne_crypttab(texte: str, mapper: str, uuid_luks: str, cle: str,
     return base + ("\n" if base and not base.endswith("\n\n") else "") + ajout
 
 
+
+# --- réparer une déclaration déjà présente (12/12/2026) ----------------------
+# Cas vécu : « « sauvegardes » est déjà déclaré (ligne 4 de /etc/crypttab) » —
+# une ligne au nom du volume existait (essai interrompu avant fstab, ligne sans
+# fichier-clé, ou ligne d'un ancien disque reformaté/remplacé) et l'appli ne
+# proposait aucun moyen d'en sortir. Désormais la ligne est lue : gardée si elle
+# est déjà juste, sinon commentée (jamais supprimée) et remplacée ; refus
+# seulement si elle désigne un AUTRE disque encore branché.
+def _norme_source(source: str) -> str:
+    """Désignation comparable : guillemets ôtés, préfixes UUID/LABEL en
+    minuscules, UUID en minuscules (lsblk et blkid n'écrivent pas pareil)."""
+    source = (source or "").replace('"', "").strip()
+    bas = source.lower()
+    if bas.startswith("uuid="):
+        return "uuid=" + bas[5:]
+    if bas.startswith("/dev/disk/by-uuid/"):
+        return "uuid=" + bas.rsplit("/", 1)[-1]
+    if bas.startswith("label="):
+        return "label=" + source[6:]
+    if bas.startswith("/dev/disk/by-label/"):
+        return "label=" + source.rsplit("/", 1)[-1]
+    return source
+
+
+def _source_inverifiable(source_normee: str) -> bool:
+    """Désignation que l'appli ne peut pas rapprocher d'un disque visible :
+    étiquette, PARTUUID, PARTLABEL, /dev/disk/by-id|by-path|by-partuuid…
+    (lsblk tel qu'il est lu ne donne que l'UUID et le chemin /dev/sdX).
+    Relecture du 12/12/2026 : on ne peut pas dire qu'un tel disque est absent,
+    donc sa ligne n'est jamais commentée d'office."""
+    bas = (source_normee or "").lower()
+    return (bas.startswith(("label=", "partuuid=", "partlabel="))
+            or (bas.startswith("/dev/disk/by-") and not bas.startswith("/dev/disk/by-uuid/")))
+
+
+def designations_presentes(devices: list["Device"]) -> set[str]:
+    """Toutes les désignations (normées) des périphériques visibles : sert à
+    savoir si une ligne vise un disque encore branché."""
+    presentes = set()
+    for d in devices:
+        if d.uuid:
+            presentes.add("uuid=" + d.uuid.lower())
+        if d.path:
+            presentes.add(d.path)
+    return presentes
+
+
+@dataclass(frozen=True)
+class AnalyseDeclaration:
+    """Lignes déjà présentes pour un disque, et ce qu'il faut en faire."""
+    garder: object | None = None          # ligne déjà correcte, laissée telle quelle
+    remplacer: tuple = ()                 # lignes à commenter puis remplacer
+    refus: str = ""                       # non vide : on ne touche à rien
+
+
+def analyser_crypttab_ouverture(
+    lignes: list[LigneCrypttab], mapper: str, uuid_luks: str, chemins_luks: Iterable[str],
+    cle: str, presentes: set[str],
+) -> AnalyseDeclaration:
+    """Que faire des lignes de crypttab au nom de `mapper` ou qui visent ce
+    conteneur LUKS (`uuid_luks`, ou son chemin `/dev/sdX…`) ?
+
+    • nom, disque, fichier-clé et « nofail » justes → gardée ;
+    • elle vise ce disque, mais de travers (nom, clé `none`, sans nofail) → remplacée ;
+    • elle porte le nom mais vise un disque absent (ancien disque) → remplacée ;
+    • elle porte le nom et vise un AUTRE disque branché, ou une étiquette
+      (invérifiable depuis l'appli) → refus.
+    """
+    cible = {"uuid=" + (uuid_luks or "").lower(), *(c for c in chemins_luks if c)}
+    garder, remplacer = None, []
+    for ligne in lignes:
+        source = _norme_source(ligne.source)
+        vise = source in cible
+        if not vise and ligne.nom != mapper:
+            continue                                   # une autre déclaration
+        if not vise:
+            if _source_inverifiable(source) or source in presentes:
+                return AnalyseDeclaration(refus=(
+                    f"« {mapper} » est déjà déclaré pour un autre disque (ligne "
+                    f"{ligne.index + 1} de /etc/crypttab : {ligne.source}), qui est "
+                    "encore branché ou que l'application ne peut pas identifier. "
+                    "Elle n'y touche pas : vérifiez cette ligne, et si ce disque "
+                    "n'est plus utilisé, mettez un « # » devant pour la désactiver."
+                ))
+            remplacer.append(ligne)                    # ancien disque, absent
+            continue
+        juste = (ligne.nom == mapper and ligne.cle == cle and "nofail" in ligne.options)
+        if juste and garder is None:
+            garder = ligne
+        else:
+            remplacer.append(ligne)
+    return AnalyseDeclaration(garder, tuple(remplacer))
+
+
+def _commenter_lignes(texte: str, index: Iterable[int], date: str) -> list[str]:
+    """Commente les lignes données (jamais supprimées : retirer le « # » de tête
+    les réactive)."""
+    lignes = (texte or "").splitlines()
+    for i in index:
+        lignes[i] = f"# [remplacé le {date} par {SIGNATURE}] {lignes[i]}"
+    return lignes
+
+
+def declarer_ouverture_crypttab(
+    texte: str, mapper: str, uuid_luks: str, chemins_luks: Iterable[str], cle: str,
+    date: str, presentes: set[str],
+) -> str:
+    """Comme `ajouter_ligne_crypttab`, mais répare une déclaration existante au
+    lieu de la refuser (voir `analyser_crypttab_ouverture`). Rend le texte
+    inchangé si la bonne ligne est déjà là."""
+    if not uuid_luks:
+        raise ErreurMontage("UUID du conteneur chiffré inconnu : relisez les disques.")
+    analyse = analyser_crypttab_ouverture(
+        parse_crypttab(texte), mapper, uuid_luks, list(chemins_luks), cle, presentes)
+    if analyse.refus:
+        raise ErreurMontage(analyse.refus)
+    if not analyse.remplacer:
+        if analyse.garder is not None:
+            return texte                               # déjà juste
+        return ajouter_ligne_crypttab(texte, mapper, uuid_luks, cle, date)
+    lignes = _commenter_lignes(texte, (l.index for l in analyse.remplacer), date)
+    base = _avec_saut_final("\n".join(lignes))
+    if analyse.garder is not None:
+        return base
+    ajout = (
+        f"# Disque de sauvegarde — ajouté par {SIGNATURE} le {date}\n"
+        f"{ligne_crypttab(mapper, uuid_luks, cle)}\n"
+    )
+    return base + ("\n" if not base.endswith("\n\n") else "") + ajout
+
+
+def _fstab_vise(ligne: LigneFstab, uuid: str, autres: Iterable[str]) -> bool:
+    """Cette ligne de fstab désigne-t-elle ce système de fichiers (par son UUID,
+    ou par l'un des chemins donnés, ex. `/dev/mapper/sauvegardes`) ?"""
+    source = _norme_source(ligne.source)
+    return (bool(uuid) and source == "uuid=" + uuid.lower()) or source in set(autres)
+
+
+def analyser_fstab_point(
+    lignes: list[LigneFstab], uuid: str, point: str, autres: Iterable[str] = (),
+) -> AnalyseDeclaration:
+    """Lignes de fstab pour ce point de montage ou ce système de fichiers.
+
+    Gardée : celle qui monte CE volume sur CE point avec « nofail ». Toute autre
+    (ancien disque sur ce point, ce volume déclaré ailleurs, ligne sans nofail)
+    est à remplacer : le volume est monté sur ce point en ce moment, c'est donc
+    lui que le démarrage doit y remettre.
+    """
+    autres = [a for a in autres if a]
+    garder, remplacer = None, []
+    for ligne in lignes:
+        vise = _fstab_vise(ligne, uuid, autres)
+        if not vise and ligne.point != point:
+            continue
+        if vise and ligne.point == point and "nofail" in ligne.options and garder is None:
+            garder = ligne
+        else:
+            remplacer.append(ligne)
+    return AnalyseDeclaration(garder, tuple(remplacer))
+
+
+def declarer_point_fstab(
+    texte: str, uuid: str, point: str, fstype: str, options: str, date: str,
+    libelle: str = "Disque de données", autres: Iterable[str] = (),
+) -> str:
+    """Comme `ajouter_ligne`, mais une déclaration déjà présente est gardée si
+    elle est juste, sinon commentée et remplacée. Texte inchangé si rien à faire."""
+    if not uuid:
+        raise ErreurMontage("Ce volume n'a pas d'UUID : impossible de le désigner de façon stable.")
+    analyse = analyser_fstab_point(parse_fstab(texte), uuid, point, autres)
+    if not analyse.remplacer:
+        if analyse.garder is not None:
+            return texte
+        return ajouter_ligne(texte, uuid, point, fstype, options, date, libelle)
+    lignes = _commenter_lignes(texte, (l.index for l in analyse.remplacer), date)
+    base = _avec_saut_final("\n".join(lignes))
+    if analyse.garder is not None:
+        return base
+    return ajouter_ligne(base, uuid, point, fstype, options, date, libelle)
+
+
+def resume_remplacements(fichier: str, analyse: AnalyseDeclaration) -> str:
+    """Phrase pour la confirmation : quelles lignes seront commentées."""
+    if not analyse.remplacer:
+        return ""
+    numeros = ", ".join(str(l.index + 1) for l in analyse.remplacer)
+    pluriel = "s" if len(analyse.remplacer) > 1 else ""
+    return (f"Ligne{pluriel} {numeros} de {fichier} : déjà présente{pluriel} mais "
+            "incomplète ou visant un autre disque (ancien disque ?). Elle"
+            f"{'s seront commentées' if pluriel else ' sera commentée'} — jamais "
+            "supprimée" + pluriel + " — et remplacée" + pluriel + " par la bonne "
+            "déclaration.")
+
 # --- état « au démarrage » ---------------------------------------------------
 GESTE_RENDRE_AUTOMATIQUE = "rendre_automatique"
 GESTE_OUVRIR_AUTO = "ouvrir_automatiquement"
 GESTE_CORRIGER_DEMARRAGE = "corriger"
+# Même geste qu'« ouvrir automatiquement », sur une déclaration existante.
+GESTE_REPARER_OUVERTURE = "reparer_ouverture"
 GESTE_AUCUN = "aucun"
 
 
@@ -1449,7 +1748,7 @@ def etat_demarrage_sauvegarde(
     if _cfg(config, "backup_target") != "disque_externe":
         return None
     nom = disque_sauvegarde_configure(config, devices)
-    point = str(_cfg(config, "crypt_mount"))
+    point = noms_disque_sauvegarde(config, avec_defauts=False).point
     if nom is None:
         return EtatDemarrage(
             "danger",
@@ -1472,24 +1771,62 @@ def etat_demarrage_sauvegarde(
                                  GESTE_CORRIGER_DEMARRAGE, ligne_fstab)
         return EtatDemarrage("ok", "Remonté automatiquement au démarrage.")
 
-    mapper = str(_cfg(config, "crypt_mapper"))
+    mapper = noms_disque_sauvegarde(config, avec_defauts=False).mapper
     luks = luks_source(devices, nom)
     uuid_luks = luks.uuid if luks is not None else ""
+    cible = {"uuid=" + uuid_luks.lower()} if uuid_luks else set()
+    if luks is not None and luks.path:
+        cible.add(luks.path)
+    # 12/12/2026 : la ligne doit viser CE conteneur LUKS (avant, le nom seul
+    # suffisait : une ligne d'un ancien disque passait pour « ok »).
     entree = None
-    if crypttab is not None:
-        entree = next(
-            (l for l in crypttab
-             if l.nom == mapper
-             or (uuid_luks and l.source.replace('"', "").lower() == f"uuid={uuid_luks}".lower())),
-            None,
-        )
-    if entree is not None and entree.cle not in ("none", "-", "") and ligne_fstab is not None:
+    a_reparer = None
+    for l in crypttab or []:
+        vise = _norme_source(l.source) in cible
+        # « nofail » exigé comme dans `analyser_crypttab_ouverture` (relecture
+        # du 12/12/2026) : sans lui, un disque absent bloque le démarrage.
+        if (l.nom == mapper and vise and l.cle not in ("none", "-", "")
+                and "nofail" in l.options and entree is None):
+            entree = l
+        elif (l.nom == mapper or vise) and a_reparer is None:
+            a_reparer = l
+    # La ligne fstab doit monter le volume ouvert (s'il l'est : fermé, son
+    # système de fichiers est invisible et on s'en tient à la présence).
+    ouvert = next((d for d in devices if d.dtype == "crypt" and d.name == mapper), None)
+    fstab_juste = ligne_fstab is not None and ligne_fstab.a_nofail and (
+        ouvert is None or not ouvert.uuid
+        or _fstab_vise(ligne_fstab, ouvert.uuid, (f"/dev/mapper/{mapper}",))
+    )
+    if entree is not None and fstab_juste:
         return EtatDemarrage(
             "ok",
             "S'ouvre et se remonte seul après le déverrouillage du système "
             f"(fichier-clé {entree.cle}).",
         )
     if racine_chiffree:
+        if entree is not None or a_reparer is not None or ligne_fstab is not None:
+            # Une déclaration existe mais ne suffit pas : on le dit, et le même
+            # geste la répare (ligne commentée puis remplacée)… sauf si le geste
+            # refuserait (ligne d'un autre disque branché ou non identifiable) :
+            # alors on n'offre pas de bouton voué à l'échec (relecture 12/12/2026).
+            refus = ""
+            if crypttab is not None and uuid_luks:
+                try:
+                    cle = chemin_cle(mapper)
+                except ErreurMontage:
+                    cle = ""
+                refus = analyser_crypttab_ouverture(
+                    crypttab, mapper, uuid_luks, [luks.path] if luks else [], cle,
+                    designations_presentes(devices)).refus
+            if refus:
+                return EtatDemarrage("warning", "Ne s'ouvre pas seul au démarrage. " + refus)
+            return EtatDemarrage(
+                "warning",
+                "Ne s'ouvre pas seul au démarrage : une déclaration existe mais elle "
+                "est incomplète ou vise un autre disque (ancien disque ?). L'appli "
+                "peut la réparer, sans nouvelle passphrase à taper au démarrage.",
+                GESTE_REPARER_OUVERTURE,
+            )
         return EtatDemarrage(
             "warning",
             "Ne s'ouvre pas seul au démarrage : il faut le déverrouiller à la main "
@@ -1568,6 +1905,8 @@ def build_preuve_ouverture_auto_cmd(mapper: str, point: str) -> str:
 
 
 def build_preparer_clair_cmd(chemin_disque: str, etiquette: str = "sauvegardes") -> str:
+    # `etiquette` : passer `noms_disque_sauvegarde(config).etiquette` (12/12/2026),
+    # « sauvegardes » n'est que le repli des appels sans configuration.
     """Disque de sauvegarde EN CLAIR (brique 10, révision du 27/09/2026).
 
     `wipefs -a` d'abord : il efface toutes les signatures, y compris la copie de

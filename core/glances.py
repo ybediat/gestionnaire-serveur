@@ -220,6 +220,22 @@ def _par_tranche(instants: list[float], valeur_a, pas: int) -> dict[int, float]:
     return {tranche: sum(v) / len(v) for tranche, v in sommes.items()}
 
 
+def _moyenne_glissante(tranches: dict[int, float], duree: int) -> dict[int, float]:
+    """{tranche: valeur} → {tranche: moyenne des valeurs des `duree` secondes
+    qui précèdent (tranche comprise)}. Les tranches manquantes ne comptent pas."""
+    cles = sorted(tranches)
+    resultat = {}
+    debut = 0
+    somme = 0.0
+    for fin, cle in enumerate(cles):
+        somme += tranches[cle]
+        while cles[debut] <= cle - duree:
+            somme -= tranches[cles[debut]]
+            debut += 1
+        resultat[cle] = somme / (fin - debut + 1)
+    return resultat
+
+
 def _somme_items(series: dict, champ: str, garder) -> tuple[list, callable]:
     """Pour un plugin « collection » : somme, à chaque relevé, du `champ` des
     éléments retenus par `garder` (mêmes filtres anti-doublons que les totaux)."""
@@ -261,7 +277,18 @@ def points_depuis_historique_glances(texte: str, pas: int = PAS_HISTORIQUE_GLANC
     mesures: dict[str, dict[int, float]] = {}
 
     instants, series = _colonnes(historique.get("load"))
-    mesures["charge_min5"] = _par_tranche(instants, lambda i: _valeur(series.get("min5"), i), pas)
+    if isinstance(series.get("min5"), list):
+        mesures["charge_min5"] = _par_tranche(instants, lambda i: _valeur(series.get("min5"), i), pas)
+    else:
+        # Glances 5 n'historise PAS `min5`, seulement `min1` et `min15`
+        # (constaté le 13/12/2026 sur le serveur de Yannis : sans `min5`,
+        # aucun point importé n'avait de charge et la courbe restait à 0).
+        # La charge 5 min est estimée par la moyenne de `min1` sur les 5
+        # minutes qui précèdent chaque tranche : même ordre de grandeur que
+        # le `min5` des relevés en direct, sans saut à la jonction.
+        mesures["charge_min5"] = _moyenne_glissante(
+            _par_tranche(instants, lambda i: _valeur(series.get("min1"), i), pas), 300
+        )
     instants, series = _colonnes(historique.get("mem"))
     mesures["memoire_pct"] = _par_tranche(instants, lambda i: _valeur(series.get("percent"), i), pas)
     if swap_present:

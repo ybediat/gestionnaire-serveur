@@ -95,6 +95,7 @@ from ui.helpers import (
     preparer_sudo,
     show_error,
 )
+from ui.recharge_differee import RechargeDiffereeMixin
 
 # La case « maintenance pendant l'archive » n'existe que si la brique 03 est là.
 try:
@@ -1105,7 +1106,7 @@ _ROLE_PATH = Qt.UserRole
 _ROLE_CATEGORY = Qt.UserRole + 1
 
 
-class BackupsPage(QWidget):
+class BackupsPage(RechargeDiffereeMixin, QWidget):
     """Page Sauvegardes : historique, dumps Postgres, archive Nextcloud, ménage."""
 
     def __init__(self, services):
@@ -1461,6 +1462,8 @@ class BackupsPage(QWidget):
         relu à la connexion, 14/12/2026) : sinon le prochain enregistrement
         de cette page réécrirait l'ancienne version. Aucune lecture réseau."""
         if self._busy:
+            # Relue à la fin de l'opération (RechargeDiffereeMixin).
+            self._noter_recharge_differee()
             return  # une opération en cours s'appuie sur la liste actuelle
         self._accounts = pg_accounts.charger(
             pg_accounts.pg_accounts_json_path(self._config)

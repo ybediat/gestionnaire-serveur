@@ -19,6 +19,13 @@ juste après un réglage, réglage fait hors connexion) n'est plus perdu : le PC
 garde une « base » (ce que portait le serveur à la dernière synchronisation),
 et une valeur changée ici depuis cette base l'emporte à la lecture suivante
 (`es.fusionner_trois`).
+
+Garde-fous (relecture du commit 08af354) : pour un FICHIER, « changé ici » exige
+une écriture réelle de ce PC (`FICHIER_ECRITS`), jamais une simple différence. Un
+fichier illisible, mis de côté ou recréé par défaut au chargement d'une page
+n'efface donc jamais la version du serveur : c'est elle qui le répare. Une
+section n'est envoyée vide (`null`) que pour un retrait voulu (« Repartir de
+zéro », « Oublier ce serveur »).
 """
 from __future__ import annotations
 
@@ -50,7 +57,7 @@ class EtatServeurControleur(QObject):
     """Possédé par la fenêtre principale (comme le contrôleur de redémarrage)."""
 
     # Posté depuis n'importe quel thread par l'abonné de `ecrire_json`.
-    _ecriture_locale = Signal(str)
+    _ecriture_locale = Signal(str, bool)
 
     def __init__(self, config, ssh, parent_widget, evenement, rafraichir_pages):
         """`rafraichir_pages(reseau: bool)` : les pages relisent leurs données
@@ -82,6 +89,15 @@ class EtatServeurControleur(QObject):
         self._question_ouverte = False
         self._relire_apres_question = False
         self._reponse_memo: tuple[str, bool] | None = None
+        # Sections à envoyer vides (`null`) : retrait VOULU seulement. Un fichier
+        # simplement absent ou illisible garde la valeur du serveur.
+        self._retraits_voulus: set[str] = set()
+        # Nombre d'écritures locales par section depuis le lancement : à la fin
+        # d'un envoi, une section réécrite PENDANT l'envoi reste « écrite ici ».
+        self._compteurs_ecriture: dict[str, int] = {}
+        # Vrai pendant que le contrôleur écrit/relit lui-même les fichiers du
+        # profil : ces écritures ne sont pas des choix de l'utilisateur.
+        self._ignorer_ecritures = False
         self._minuterie = QTimer(self)
         self._minuterie.setSingleShot(True)
         self._minuterie.setInterval(DELAI_ENVOI_MS)
@@ -104,7 +120,69 @@ class EtatServeurControleur(QObject):
             return None
 
     def _instantane_local(self) -> es.Instantane:
-        return es.instantane_local(self._config, self._lire_fichier)
+        """Copie locale. Une section dont le fichier existe mais ne se lit pas
+        (JSON abîmé, fichier verrouillé, enveloppe illisible mise de côté) est
+        ABSENTE de l'instantané : ni « retirée », ni envoyée, ni gagnante."""
+        illisibles: set[str] = set()
+
+        def lire(nom):
+            existait = os.path.exists(self._chemin_fichier(nom))
+            contenu = self._lire_fichier(nom)
+            if contenu is None and existait:
+                illisibles.add(nom)
+            return contenu
+
+        # `lire_json` peut réécrire un fichier (migration de protection) : ce
+        # n'est pas une modification de l'utilisateur.
+        ancien, self._ignorer_ecritures = self._ignorer_ecritures, True
+        try:
+            instantane = es.instantane_local(self._config, lire)
+        finally:
+            self._ignorer_ecritures = ancien
+        for nom in illisibles:
+            instantane.fichiers.pop(nom, None)
+        return instantane
+
+    def _section_de(self, chemin: str) -> str:
+        """Nom de section si `chemin` est un fichier rangé du profil actif."""
+        try:
+            dossier = os.path.abspath(self._config.chemin_donnees_profil())
+        except Exception:  # noqa: BLE001 - pas de profil : rien à suivre
+            return ""
+        chemin = os.path.abspath(str(chemin or ""))
+        if os.path.normcase(os.path.dirname(chemin)) != os.path.normcase(dossier):
+            return ""
+        nom_fichier = os.path.basename(chemin)
+        for nom, fichier in es.FICHIERS_SERVEUR.items():
+            if fichier == nom_fichier:
+                return nom
+        return ""
+
+    def _chemin_ecrits(self) -> str:
+        return os.path.join(self._config.chemin_donnees_profil(), es.FICHIER_ECRITS)
+
+    def _lire_ecrits(self) -> set[str]:
+        """Sections écrites par ce PC depuis la dernière synchronisation."""
+        try:
+            donnees = lire_json(self._chemin_ecrits())
+        except Exception:  # noqa: BLE001 - illisible = aucune (le serveur gagne)
+            return set()
+        if not isinstance(donnees, list):
+            return set()
+        return {nom for nom in donnees if nom in es.FICHIERS_SERVEUR}
+
+    def _ecrire_ecrits(self, noms: set[str]) -> None:
+        try:
+            ecrire_json(self._chemin_ecrits(), sorted(noms))
+        except OSError as exc:
+            journal.err(f"État du serveur : liste des fichiers modifiés non enregistrée ({exc}).")
+
+    def _recree_apres_perte(self, nom: str) -> bool:
+        """Le serveur portait cette section à la dernière synchronisation : un
+        fichier qui RENAÎT ici (créé par une page qui ne le trouvait plus) est
+        une perte locale réparée par défaut, pas un choix de l'utilisateur."""
+        base = self._lire_base(str(self._config.get("id_serveur") or ""))
+        return base is not None and base.fichiers.get(nom) is not None
 
     def _chemin_base(self) -> str:
         return os.path.join(self._config.chemin_donnees_profil(), es.FICHIER_BASE)
@@ -120,7 +198,8 @@ class EtatServeurControleur(QObject):
         if instantane is None or not self._id_serveur:
             return
         try:
-            ecrire_json(self._chemin_base(), es.base_vers_json(self._id_serveur, instantane))
+            ecrire_json(self._chemin_base(),
+                        es.base_vers_json(self._id_serveur, instantane, self._revision))
         except OSError as exc:
             journal.err(f"État du serveur : base locale non enregistrée ({exc}).")
 
@@ -144,6 +223,7 @@ class EtatServeurControleur(QObject):
 
     def _lire(self) -> None:
         self._pret = False
+        self._retraits_voulus = set()
         self._profil_id = self._config.profil_actif_id()
         generation = self._generation
         cmd = es.build_lire_cmd(chemin_cle_distante(self._config))
@@ -254,17 +334,31 @@ class EtatServeurControleur(QObject):
         id_lu = es.identifiant(contenu)
         id_local = str(self._config.get("id_serveur") or "")
         # Après « Oublier ce serveur » : si c'est le même fichier qu'avant
-        # l'oubli, l'état remis à zéro de ce PC l'emporte (choix du 14/12/2026).
-        id_oubli = str(self._config.get("oubli_id_serveur") or "")
-        apres_oubli = bool(id_oubli) and id_oubli == id_lu
+        # l'oubli, À LA MÊME RÉVISION, l'état remis à zéro de ce PC l'emporte
+        # (choix du 14/12/2026) ; seulement sur ce que l'oubli a remis à zéro.
+        id_oubli, rev_oubli = es.analyser_oubli(self._config.get("oubli_id_serveur"))
+        meme_fichier = bool(id_oubli) and id_oubli == id_lu
+        apres_oubli = (meme_fichier and rev_oubli is not None
+                       and rev_oubli == es.revision(contenu))
         if id_oubli and not apres_oubli:
-            # Autre fichier (serveur recréé puis enregistré ailleurs) : repris
-            # normalement, l'oubli n'a plus rien à défaire.
+            # Autre fichier (serveur recréé puis enregistré ailleurs) ou fichier
+            # modifié depuis l'oubli (autre PC) : repris normalement.
             self._config.set("oubli_id_serveur", "")
+            if meme_fichier:
+                self._evenement(
+                    "accueil", "Serveur oublié : état du serveur repris", "info",
+                    "Il a été modifié depuis l'oubli, sans doute depuis un autre PC : "
+                    "il est repris tel quel plutôt que remis à zéro.")
+        local = self._instantane_local()
         base = self._lire_base(id_lu) if id_lu else None
-        cible, gardees = es.fusionner_trois(self._instantane_local(), base,
-                                            reglages, fichiers,
-                                            local_prioritaire=apres_oubli)
+        cible, gardees = es.fusionner_trois(
+            local, base, reglages, fichiers,
+            prioritaires=es.prioritaires_apres_oubli() if apres_oubli else frozenset(),
+            fichiers_ecrits=self._lire_ecrits())
+        if apres_oubli:
+            # Fichiers vidés par l'oubli : leur retrait est voulu, il part.
+            self._retraits_voulus = {nom for nom, valeur in local.fichiers.items()
+                                     if valeur is None}
         self._id_serveur = id_lu or es.nouvel_identifiant()
         self._revision = es.revision(contenu)
         # Ce que porte le serveur, tel quel : s'il manque une clé ou si une
@@ -283,9 +377,7 @@ class EtatServeurControleur(QObject):
             {k: v for k, v in brut_reglages.items() if k not in es.CLES_SERVEUR},
             {k: v for k, v in brut_fichiers.items() if k not in es.FICHIERS_SERVEUR},
         )
-        if id_lu:
-            self._memoriser_base(self._dernier)
-        else:
+        if not id_lu:
             # Fichier sans identifiant (refait à la main) : on le réécrit.
             self._dernier = None
         if apres_oubli:
@@ -298,7 +390,13 @@ class EtatServeurControleur(QObject):
                             f"{len(gardees)} réglage(s) modifié(s) sur ce PC n'avaient "
                             "pas encore été enregistrés sur le serveur : ils l'emportent "
                             "et y sont recopiés.")
-        change, reseau = self._appliquer(cible)
+        change, reseau, echecs = self._appliquer(cible, local)
+        if id_lu:
+            # Base mémorisée APRÈS l'application : une valeur qui n'a pas pu
+            # être écrite ici y est notée telle que ce PC l'a encore, sinon elle
+            # passerait au prochain tour pour une modification locale et
+            # écraserait la version du serveur.
+            self._memoriser_base(self._base_apres_application(local, echecs))
         if id_lu and id_lu != id_local:
             # Identifiant connu par le fichier : on le retient (sans relancer de page).
             self._config.set("id_serveur", id_lu)
@@ -310,30 +408,62 @@ class EtatServeurControleur(QObject):
             journal.info("État du serveur : réglages mis à jour depuis le serveur.")
         return change, reseau
 
-    def _appliquer(self, cible: es.Instantane) -> tuple[bool, bool]:
-        """(quelque chose a changé, des réglages ont changé)."""
+    def _appliquer(self, cible: es.Instantane,
+                   local: es.Instantane) -> tuple[bool, bool, set[str]]:
+        """(quelque chose a changé, des réglages ont changé, noms NON appliqués)."""
         changement = reglages = False
+        echecs: set[str] = set()
         valeurs = {cle: valeur for cle, valeur in cible.reglages.items()
                    if self._config.get(cle) != valeur}
         if valeurs:
-            self._config.regler_profil(self._profil_id, valeurs)
-            changement = reglages = True
-        for nom, contenu in cible.fichiers.items():
-            if self._lire_fichier(nom) == contenu:
-                continue
-            chemin = self._chemin_fichier(nom)
             try:
-                if contenu is None:
-                    # Section retirée sur le serveur : le fichier local aussi.
-                    if os.path.exists(chemin):
-                        os.remove(chemin)
-                else:
-                    ecrire_json(chemin, contenu)
-                changement = True
+                self._config.regler_profil(self._profil_id, valeurs)
+                changement = reglages = True
             except OSError as exc:
-                journal.err(f"État du serveur : {os.path.basename(chemin)} non mis à "
-                            f"jour ({exc}).")
-        return changement, reglages
+                echecs.update(valeurs)
+                journal.err(f"État du serveur : réglages non mis à jour ({exc}).")
+        # Ces écritures recopient le serveur : pas des choix de l'utilisateur.
+        ancien, self._ignorer_ecritures = self._ignorer_ecritures, True
+        try:
+            for nom, contenu in cible.fichiers.items():
+                if nom in local.fichiers and local.fichiers[nom] == contenu:
+                    continue
+                chemin = self._chemin_fichier(nom)
+                try:
+                    if contenu is None:
+                        if nom not in local.fichiers:
+                            # Fichier illisible ici : jamais supprimé (il peut
+                            # encore servir à le récupérer à la main).
+                            continue
+                        # Section retirée sur le serveur : le fichier local aussi.
+                        if os.path.exists(chemin):
+                            os.remove(chemin)
+                    else:
+                        ecrire_json(chemin, contenu)
+                    changement = True
+                except OSError as exc:
+                    echecs.add(nom)
+                    journal.err(f"État du serveur : {os.path.basename(chemin)} non mis à "
+                                f"jour ({exc}).")
+        finally:
+            self._ignorer_ecritures = ancien
+        return changement, reglages, echecs
+
+    def _base_apres_application(self, local: es.Instantane,
+                                echecs: set[str]) -> es.Instantane | None:
+        """Ce que porte le serveur, sauf pour ce qui n'a pas pu être appliqué
+        ici : la valeur encore présente sur ce PC (elle ne compte donc pas comme
+        « modifiée ici » au prochain tour, et le serveur sera réappliqué)."""
+        if self._dernier is None:
+            return None
+        reglages = dict(self._dernier.reglages)
+        fichiers = dict(self._dernier.fichiers)
+        for nom in echecs:
+            if nom in local.reglages:
+                reglages[nom] = local.reglages[nom]
+            elif nom in local.fichiers:
+                fichiers[nom] = local.fichiers[nom]
+        return es.Instantane(reglages, fichiers)
 
     def _deduire(self, lecture: es.Lecture) -> bool:
         """Copie hors-site : en place seulement si la clé d'envoi existe."""
@@ -374,6 +504,8 @@ class EtatServeurControleur(QObject):
         return boite.clickedButton() is zero
 
     def _repartir_de_zero(self) -> bool:
+        # Retrait voulu : les sections vides partent telles quelles.
+        self._retraits_voulus = set(es.FICHIERS_SERVEUR)
         self._config.regler_profil(self._profil_id, es.reglages_remis_a_zero())
         for nom in es.FICHIERS_SERVEUR:
             chemin = self._chemin_fichier(nom)
@@ -387,7 +519,18 @@ class EtatServeurControleur(QObject):
         return True
 
     # ---------------------------------------------------------- écriture
-    def _sur_ecriture_locale(self, chemin: str) -> None:
+    def _sur_ecriture_locale(self, chemin: str, cree: bool = False) -> None:
+        section = self._section_de(chemin)
+        if section and not self._ignorer_ecritures:
+            # Écriture de ce PC : notée (même hors connexion) pour qu'elle
+            # l'emporte à la prochaine lecture. Sauf un fichier qui renaît après
+            # une perte (page qui recrée ses défauts) : le serveur le répare.
+            self._compteurs_ecriture[section] = self._compteurs_ecriture.get(section, 0) + 1
+            if not (cree and self._recree_apres_perte(section)):
+                ecrits = self._lire_ecrits()
+                if section not in ecrits:
+                    ecrits.add(section)
+                    self._ecrire_ecrits(ecrits)
         if not self._pret:
             return
         nom = os.path.basename(str(chemin or ""))
@@ -410,7 +553,7 @@ class EtatServeurControleur(QObject):
         if self._ecriture_en_cours:
             self._a_repousser = True
             return
-        instantane = self._instantane_local()
+        instantane = self._instantane_a_envoyer()
         if instantane == self._dernier:
             return
         if _FUSEAU is not None:
@@ -423,16 +566,33 @@ class EtatServeurControleur(QObject):
                                       self._revision + 1, horodatage)
         premiere_fois = self._revision == 0
         self._ecriture_en_cours = True
+        compteurs = dict(self._compteurs_ecriture)
         self._ssh.run_async(
             es.build_ecrire_cmd(self._revision),
-            lambda res, g=generation, i=instantane, p=premiere_fois:
-                self._apres_ecriture(res, g, i, p),
+            lambda res, g=generation, i=instantane, p=premiere_fois, c=compteurs:
+                self._apres_ecriture(res, g, i, p, c),
             timeout=30,
             input_data=contenu,
             resume="Enregistrer l'état du serveur (~/.config/gestionnaire-serveur/etat.json)",
         )
 
-    def _apres_ecriture(self, res, generation: int, instantane, premiere_fois: bool) -> None:
+    def _instantane_a_envoyer(self) -> es.Instantane:
+        """Copie locale prête à partir. Une section illisible ici, ou vide sans
+        retrait voulu (fichier perdu, mis de côté), garde la valeur que porte
+        le serveur : une panne locale ne s'envoie jamais aux autres PC."""
+        local = self._instantane_local()
+        fichiers = dict(local.fichiers)
+        for nom in es.FICHIERS_SERVEUR:
+            perdu = nom not in fichiers or (fichiers[nom] is None
+                                            and nom not in self._retraits_voulus)
+            if not perdu:
+                continue
+            if self._dernier is not None and nom in self._dernier.fichiers:
+                fichiers[nom] = self._dernier.fichiers[nom]
+        return es.Instantane(local.reglages, fichiers)
+
+    def _apres_ecriture(self, res, generation: int, instantane, premiere_fois: bool,
+                        compteurs: dict | None = None) -> None:
         if not self._toujours_valable(generation):
             return
         self._ecriture_en_cours = False
@@ -443,6 +603,15 @@ class EtatServeurControleur(QObject):
             if str(self._config.get("id_serveur") or "") != self._id_serveur:
                 self._config.set("id_serveur", self._id_serveur)
             self._memoriser_base(instantane)
+            self._retraits_voulus = set()
+            # Sections envoyées : plus « écrites ici », sauf celles réécrites
+            # pendant l'envoi (elles partiront au prochain).
+            compteurs = compteurs or {}
+            ecrits = self._lire_ecrits()
+            restants = {nom for nom in ecrits
+                        if self._compteurs_ecriture.get(nom, 0) != compteurs.get(nom, 0)}
+            if restants != ecrits:
+                self._ecrire_ecrits(restants)
             if self._config.get("oubli_id_serveur"):
                 # L'état remis à zéro est arrivé sur le serveur.
                 self._config.set("oubli_id_serveur", "")

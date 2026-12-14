@@ -87,6 +87,7 @@ from ui.helpers import (
     preparer_sudo,
     show_error,
 )
+from ui.recharge_differee import RechargeDiffereeMixin
 
 _CMD_PS = "docker ps -a --no-trunc --format '{{json .}}'"
 
@@ -122,7 +123,7 @@ def _slug(text: str) -> str:
 # ============================================================================
 #                                  PAGE
 # ============================================================================
-class ServicesPage(QWidget):
+class ServicesPage(RechargeDiffereeMixin, QWidget):
     """Page Mes services : liste à gauche, panneau du service à droite, console."""
 
     def __init__(self, services):
@@ -271,6 +272,8 @@ class ServicesPage(QWidget):
         relu à la connexion, 14/12/2026) : sinon le prochain enregistrement
         de cette page réécrirait l'ancienne version. Aucune lecture réseau."""
         if self._busy:
+            # Relue à la fin de l'opération (RechargeDiffereeMixin).
+            self._noter_recharge_differee()
             return  # une routine en cours s'appuie sur la liste actuelle
         self._items = charger(self._path)
         self._refresh_service_list()

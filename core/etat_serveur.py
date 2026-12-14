@@ -452,7 +452,8 @@ def fusionner(local: Instantane, reglages_serveur: dict, fichiers_serveur: dict)
 
 def fusionner_trois(local: Instantane, base: Instantane | None,
                     reglages_serveur: dict, fichiers_serveur: dict,
-                    local_prioritaire: bool = False) -> tuple[Instantane, list[str]]:
+                    prioritaires=frozenset(),
+                    fichiers_ecrits=frozenset()) -> tuple[Instantane, list[str]]:
     """Fusion à trois : (cible, valeurs de CE PC gardées contre le serveur).
 
     `base` = ce que le serveur portait à la dernière synchronisation réussie
@@ -461,18 +462,29 @@ def fusionner_trois(local: Instantane, base: Instantane | None,
     - ce PC l'a modifiée depuis la base : locale (pas encore envoyée, elle
       l'emporte : choix de Yannis du 14/12/2026) ;
     - sinon : celle du serveur.
-    `local_prioritaire` : tout le local l'emporte (après « Oublier ce serveur »).
+
+    Pour une SECTION de fichier, « modifiée ici » exige en plus que ce PC ait
+    réellement écrit le fichier depuis la base (`fichiers_ecrits`, relecture
+    du 14/12/2026) : un fichier illisible, mis de côté ou recréé par défaut au
+    chargement d'une page diffère aussi de la base, mais ce n'est pas un choix
+    de l'utilisateur ; il ne doit jamais effacer la version du serveur. Une
+    section absente de `local.fichiers` (fichier présent mais illisible) prend
+    toujours la valeur du serveur.
+
+    `prioritaires` : noms (clés ou sections) où le local l'emporte d'office
+    (après « Oublier ce serveur » : seulement ce que l'oubli a remis à zéro).
     """
     gardees: list[str] = []
 
-    def choisir(nom, valeur_locale, serveur: dict, base_dict: dict | None):
+    def choisir(nom, valeur_locale, serveur: dict, base_dict: dict | None,
+                ecrit_ici: bool):
         if nom not in serveur:
             return valeur_locale
         valeur_serveur = serveur[nom]
         if valeur_serveur == valeur_locale:
             return valeur_locale
-        modifiee_ici = local_prioritaire or (
-            base_dict is not None and nom in base_dict
+        modifiee_ici = nom in prioritaires or (
+            ecrit_ici and base_dict is not None and nom in base_dict
             and base_dict[nom] != valeur_locale)
         if modifiee_ici:
             gardees.append(nom)
@@ -481,11 +493,25 @@ def fusionner_trois(local: Instantane, base: Instantane | None,
 
     base_reglages = base.reglages if base is not None else None
     base_fichiers = base.fichiers if base is not None else None
-    reglages = {cle: choisir(cle, valeur, reglages_serveur, base_reglages)
+    reglages = {cle: choisir(cle, valeur, reglages_serveur, base_reglages, True)
                 for cle, valeur in local.reglages.items()}
-    fichiers = {nom: choisir(nom, valeur, fichiers_serveur, base_fichiers)
+    fichiers = {nom: choisir(nom, valeur, fichiers_serveur, base_fichiers,
+                             nom in fichiers_ecrits)
                 for nom, valeur in local.fichiers.items()}
+    # Section illisible sur ce PC : la copie du serveur la remplace (réparation).
+    for nom, valeur in fichiers_serveur.items():
+        if nom in FICHIERS_SERVEUR and nom not in fichiers:
+            fichiers[nom] = valeur
     return Instantane(reglages, fichiers), sorted(gardees)
+
+
+def prioritaires_apres_oubli() -> frozenset:
+    """Ce que « Oublier ce serveur » remet à zéro, côté fichier d'état : les clés
+    oubliées rangées sur le serveur et toutes les sections de fichiers (le
+    dossier du profil est vidé). Les clés conservées (dossiers, horaire…) ne
+    sont pas forcées : un autre PC a pu les changer depuis."""
+    return frozenset({c for c in CHAMPS_OUBLIES if c in CLES_SERVEUR}
+                     | set(FICHIERS_SERVEUR))
 
 
 # ============================================================================
@@ -493,11 +519,13 @@ def fusionner_trois(local: Instantane, base: Instantane | None,
 # ============================================================================
 # Gardée sur le PC, dans le dossier du profil (protégée comme les autres).
 FICHIER_BASE = "etat_serveur_base.json"
+# Sections écrites par CE PC depuis la dernière synchronisation (liste de noms).
+FICHIER_ECRITS = "etat_serveur_ecrits.json"
 
 
-def base_vers_json(id_serveur: str, instantane: Instantane) -> dict:
-    return {"id": id_serveur, "reglages": instantane.reglages,
-            "fichiers": instantane.fichiers}
+def base_vers_json(id_serveur: str, instantane: Instantane, revision: int = 0) -> dict:
+    return {"id": id_serveur, "revision": int(revision),
+            "reglages": instantane.reglages, "fichiers": instantane.fichiers}
 
 
 def base_depuis_json(donnees: Any, id_serveur: str) -> Instantane | None:
@@ -511,6 +539,29 @@ def base_depuis_json(donnees: Any, id_serveur: str) -> Instantane | None:
     if not isinstance(reglages, dict) or not isinstance(fichiers, dict):
         return None
     return Instantane(dict(reglages), dict(fichiers))
+
+
+def revision_base(donnees: Any, id_serveur: str) -> int | None:
+    """Révision du fichier serveur notée avec la base (None si inconnue)."""
+    if base_depuis_json(donnees, id_serveur) is None:
+        return None
+    rev = donnees.get("revision")
+    return rev if isinstance(rev, int) and not isinstance(rev, bool) and rev > 0 else None
+
+
+# « Oublier ce serveur » note `id@revision` du fichier d'état : à la connexion
+# suivante, l'état remis à zéro ne l'emporte que si le serveur porte encore CE
+# fichier, à CETTE révision (personne n'y a touché depuis l'oubli).
+def valeur_oubli(id_serveur: str, revision: int | None) -> str:
+    if not id_serveur:
+        return ""
+    return f"{id_serveur}@{revision}" if revision else id_serveur
+
+
+def analyser_oubli(valeur: Any) -> tuple[str, int | None]:
+    texte = str(valeur or "").strip()
+    ident, _sep, rev = texte.partition("@")
+    return ident, (int(rev) if rev.isdigit() and int(rev) > 0 else None)
 
 
 def contenu_a_ecrire(instantane: Instantane, id_serveur: str, rev: int,

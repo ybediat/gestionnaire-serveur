@@ -20,6 +20,7 @@ import shutil
 import unicodedata
 from dataclasses import dataclass, field
 
+from core import etat_serveur as es
 from core.fichiers_proteges import ecrire_json, lire_json
 
 
@@ -139,6 +140,18 @@ def vider_dossier_profil(config) -> bool:
     return avait_du_contenu
 
 
+def _revision_synchronisee(config, id_serveur: str) -> int | None:
+    """Révision du fichier d'état du serveur à la dernière synchronisation de
+    ce PC (base gardée dans le dossier du profil) ; None si inconnue."""
+    if not id_serveur:
+        return None
+    try:
+        chemin = os.path.join(config.chemin_donnees_profil(), es.FICHIER_BASE)
+        return es.revision_base(lire_json(chemin), id_serveur)
+    except Exception:  # noqa: BLE001 - base illisible : révision inconnue
+        return None
+
+
 # ============================================================================
 #                              ORCHESTRATION
 # ============================================================================
@@ -195,6 +208,14 @@ def oublier_serveur_actif(config, vault, magasin_ssh: str | None = None,
         except Exception as exc:  # noqa: BLE001 — on continue les autres étapes
             resultat.erreurs.append(f"secrets du coffre : {exc}")
 
+    # Révision du fichier d'état notée à la dernière synchronisation : lue AVANT
+    # que le dossier du profil (qui la garde) soit vidé. Voir l'étape 4.
+    try:
+        ancien_id = str(config.get("id_serveur") or "")
+    except KeyError:
+        ancien_id = ""
+    revision_oubli = _revision_synchronisee(config, ancien_id)
+
     # 3. Données locales du profil (historique, services, comptes Postgres…).
     try:
         resultat.donnees_locales = vider_dossier_profil(config)
@@ -206,15 +227,12 @@ def oublier_serveur_actif(config, vault, magasin_ssh: str | None = None,
     # à la prochaine connexion, si le serveur porte encore CE fichier, l'état
     # remis à zéro de ce PC l'emporte et y est recopié (choix de Yannis du
     # 14/12/2026). Un fichier d'un autre id (serveur recréé puis enregistré
-    # par un autre PC) est repris normalement.
-    try:
-        ancien_id = str(config.get("id_serveur") or "")
-    except KeyError:
-        ancien_id = ""
+    # par un autre PC), ou modifié depuis (révision différente), est repris
+    # normalement : l'oubli ne défait pas le travail fait ailleurs entre-temps.
     try:
         resultat.reglages = config.oublier_reglages_appris()
         if ancien_id:
-            config.set("oubli_id_serveur", ancien_id)
+            config.set("oubli_id_serveur", es.valeur_oubli(ancien_id, revision_oubli))
     except OSError as exc:
         resultat.erreurs.append(f"réglages : {exc}")
 

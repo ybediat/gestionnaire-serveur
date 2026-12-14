@@ -81,6 +81,7 @@ from ui.helpers import (
     preparer_sudo,
     show_error,
 )
+from ui.recharge_differee import RechargeDiffereeMixin
 from modules.backups import (
     BackupEntry,
     build_autre_base_dump_cmd,
@@ -1194,7 +1195,7 @@ _COL_FILE, _COL_TYPE, _COL_DATE, _COL_SIZE = range(4)
 _ROLE_CATEGORY = Qt.UserRole + 1
 
 
-class RestaurationPage(QWidget):
+class RestaurationPage(RechargeDiffereeMixin, QWidget):
     """Page Restauration : test isolé + restauration réelle très gardée."""
 
     _jeu_local_verifie = Signal(object, object, str)
@@ -1413,6 +1414,8 @@ class RestaurationPage(QWidget):
         relu à la connexion, 14/12/2026) : sinon le prochain enregistrement
         de cette page réécrirait l'ancienne version. Aucune lecture réseau."""
         if self._busy:
+            # Relue à la fin de l'opération (RechargeDiffereeMixin).
+            self._noter_recharge_differee()
             return  # une restauration ou un import en cours garde sa liste
         self._accounts = pg_accounts.charger(pg_accounts.pg_accounts_json_path(self._config))
         self._sources = backup_sources.charger_pour_config(self._config, self._accounts)

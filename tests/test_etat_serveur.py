@@ -219,13 +219,19 @@ def test_fixtures_du_mode_simulation():
 def test_abonne_prevenu_apres_ecriture(tmp_path):
     from core import fichiers_proteges as fp
     vus = []
-    fp.abonner_ecriture(vus.append)
+
+    def rappel(chemin, cree):
+        vus.append((chemin, cree))
+
+    fp.abonner_ecriture(rappel)
     try:
         chemin = str(tmp_path / "audit.json")
         fp.ecrire_json(chemin, {"a": 1})
+        fp.ecrire_json(chemin, {"a": 2})
     finally:
-        fp.desabonner_ecriture(vus.append)
-    assert vus == [chemin]
+        fp.desabonner_ecriture(rappel)
+    # Première écriture = création, la suivante non.
+    assert vus == [(chemin, True), (chemin, False)]
 
 
 # ---------------------------------- enveloppe chiffrée dans une enveloppe (PC réel)
@@ -313,21 +319,69 @@ def test_section_retiree_se_propage():
     local = _inst(fichiers={"services": [{"nom": "x"}]})
     cible, gardees = es.fusionner_trois(local, base, {}, {"services": None})
     assert cible.fichiers["services"] is None and gardees == []
-    # Et un retrait fait ICI l'emporte sur le serveur.
-    local = _inst()
-    cible, gardees = es.fusionner_trois(local, base, {}, {"services": [{"nom": "x"}]})
-    assert cible.fichiers["services"] is None and gardees == ["services"]
 
 
-def test_apres_oubli_tout_le_local_l_emporte():
-    """M3 : l'état remis à zéro remplace celui du serveur."""
+def test_fichier_ecrit_ici_l_emporte():
+    """Une section que CE PC a réellement écrite depuis la base l'emporte."""
+    base = _inst(fichiers={"services": [{"nom": "x"}]})
+    local = _inst(fichiers={"services": [{"nom": "x"}, {"nom": "y"}]})
+    cible, gardees = es.fusionner_trois(local, base, {}, {"services": [{"nom": "x"}]},
+                                        fichiers_ecrits={"services"})
+    assert cible.fichiers["services"] == [{"nom": "x"}, {"nom": "y"}]
+    assert gardees == ["services"]
+
+
+def test_fichier_perdu_ou_recree_ne_gagne_pas():
+    """Relecture 08af354 (G1) : un fichier illisible (absent de l'instantané),
+    disparu (None) ou recréé par défaut sans écriture notée ne remplace JAMAIS
+    la version du serveur : c'est elle qui le répare."""
+    liste = [{"id": "configuration"}, {"id": "nextcloud"}, {"id": "immich"}]
+    base = _inst(fichiers={"backup_sources": liste})
+    serveur = {"backup_sources": liste}
+    # Disparu (mis de côté) : None, pas d'écriture notée.
+    cible, gardees = es.fusionner_trois(_inst(), base, {}, serveur)
+    assert cible.fichiers["backup_sources"] == liste and gardees == []
+    # Recréé par défaut (création non notée car le serveur le portait).
+    local = _inst(fichiers={"backup_sources": [{"id": "configuration"}]})
+    cible, gardees = es.fusionner_trois(local, base, {}, serveur)
+    assert cible.fichiers["backup_sources"] == liste and gardees == []
+    # Illisible : section absente de l'instantané local → prise du serveur.
     local = _inst()
+    del local.fichiers["backup_sources"]
+    cible, gardees = es.fusionner_trois(local, base, {}, serveur,
+                                        fichiers_ecrits={"backup_sources"})
+    assert cible.fichiers["backup_sources"] == liste and gardees == []
+
+
+def test_apres_oubli_seul_l_oublie_l_emporte():
+    """L'état remis à zéro remplace celui du serveur, mais seulement sur ce
+    que l'oubli remet à zéro (relecture 08af354, M2) : un dossier changé
+    depuis un autre PC est repris."""
+    local = _inst({"stacks_dir": "/opt/stacks"})
     cible, gardees = es.fusionner_trois(
-        local, None, {"backup_target": "disque_externe"}, {"audit": {"a": 1}},
-        local_prioritaire=True)
+        local, None, {"backup_target": "disque_externe", "stacks_dir": "/opt/autre"},
+        {"audit": {"a": 1}}, prioritaires=es.prioritaires_apres_oubli())
     assert cible.reglages["backup_target"] == "interne"
+    assert cible.reglages["stacks_dir"] == "/opt/autre"
     assert cible.fichiers["audit"] is None
     assert gardees == ["audit", "backup_target"]
+
+
+def test_valeur_d_oubli_porte_la_revision():
+    assert es.valeur_oubli("0123456789abcdef", 7) == "0123456789abcdef@7"
+    assert es.analyser_oubli("0123456789abcdef@7") == ("0123456789abcdef", 7)
+    # Ancien format (sans révision) ou révision inconnue : pas de priorité.
+    assert es.analyser_oubli("0123456789abcdef") == ("0123456789abcdef", None)
+    assert es.valeur_oubli("0123456789abcdef", None) == "0123456789abcdef"
+    assert es.valeur_oubli("", 3) == ""
+
+
+def test_revision_de_la_base():
+    inst = _inst()
+    donnees = es.base_vers_json("0123456789abcdef", inst, 4)
+    assert es.revision_base(donnees, "0123456789abcdef") == 4
+    assert es.revision_base(donnees, "fedcba9876543210") is None
+    assert es.revision_base(es.base_vers_json("0123456789abcdef", inst), "0123456789abcdef") is None
 
 
 def test_valider_fichiers_accepte_null():
@@ -405,3 +459,21 @@ def test_ecriture_avec_verrou(tmp_path):
     """Le verrou flock (s'il existe) ne gêne pas une écriture normale."""
     assert _lancer(es.build_ecrire_cmd(0), tmp_path, "{}\n").returncode == 0
     assert (tmp_path / es.DOSSIER_SERVEUR / es.FICHIER_SERVEUR).read_text() == "{}\n"
+
+
+def test_ecriture_json_atomique_garde_l_ancien_fichier(tmp_path, monkeypatch):
+    """Relecture 08af354 : un échec en cours d'écriture laisse l'ancien
+    fichier intact (fichier temporaire puis remplacement), sans reste."""
+    from core import fichiers_proteges as fp
+    chemin = tmp_path / "audit.json"
+    fp.ecrire_json(str(chemin), {"a": 1})
+
+    def remplacement_rate(*_a, **_k):
+        raise OSError("disque plein")
+
+    monkeypatch.setattr(fp.os, "replace", remplacement_rate)
+    with pytest.raises(OSError):
+        fp.ecrire_json(str(chemin), {"a": 2})
+    monkeypatch.undo()
+    assert fp.lire_json(str(chemin)) == {"a": 1}
+    assert [p.name for p in tmp_path.iterdir()] == ["audit.json"]

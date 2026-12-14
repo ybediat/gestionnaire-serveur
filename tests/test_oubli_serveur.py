@@ -271,7 +271,22 @@ def test_oubli_note_l_identifiant_du_fichier_d_etat(tmp_path):
     unlock = _magasin(tmp_path, "u.json", {})
     oublier_serveur_actif(config, None, ssh, unlock)
     assert config.get("id_serveur") == ""
+    # Pas de base synchronisée : révision inconnue, l'oubli ne forcera rien.
     assert Config(config.path).get("oubli_id_serveur") == "0123456789abcdef"
+
+
+def test_oubli_note_la_revision_de_la_derniere_synchronisation(tmp_path):
+    """Relecture 08af354 (M2) : la révision est lue dans la base AVANT que le
+    dossier du profil soit vidé."""
+    import os
+    from core import etat_serveur as es
+    from core.fichiers_proteges import ecrire_json
+    config = _config(tmp_path, host="10.0.0.5", id_serveur="0123456789abcdef")
+    ecrire_json(os.path.join(config.chemin_donnees_profil(), es.FICHIER_BASE),
+                es.base_vers_json("0123456789abcdef", es.Instantane(), 9))
+    oublier_serveur_actif(config, None, _magasin(tmp_path, "k.json", {}),
+                          _magasin(tmp_path, "u.json", {}))
+    assert Config(config.path).get("oubli_id_serveur") == "0123456789abcdef@9"
 
 
 def test_oubli_sans_identifiant_ne_note_rien(tmp_path):

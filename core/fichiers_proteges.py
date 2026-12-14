@@ -66,6 +66,7 @@ import io
 import json
 import os
 import sys
+import threading
 import zipfile
 from datetime import datetime
 from typing import Any
@@ -470,9 +471,22 @@ def ecrire_json(chemin: str, donnees: Any) -> None:
     dossier = os.path.dirname(os.path.abspath(chemin))
     if dossier:
         os.makedirs(dossier, exist_ok=True)
-    with open(chemin, "w", encoding="utf-8") as fh:
-        fh.write(contenu)
-    _signaler_ecriture(chemin)
+    cree = not os.path.exists(chemin)
+    # Écriture atomique (relecture du 14/12/2026) : fichier temporaire voisin
+    # puis `os.replace`. Un arrêt brutal au milieu laisse l'ancien fichier
+    # intact au lieu d'un demi-JSON illisible.
+    temporaire = f"{chemin}.ecriture-{os.getpid()}-{threading.get_ident()}"
+    try:
+        with open(temporaire, "w", encoding="utf-8") as fh:
+            fh.write(contenu)
+        os.replace(temporaire, chemin)
+    except OSError:
+        try:
+            os.remove(temporaire)
+        except OSError:
+            pass
+        raise
+    _signaler_ecriture(chemin, cree)
 
 
 # Abonnés aux écritures (14/12/2026) : le contrôleur de l'état du serveur
@@ -484,7 +498,8 @@ _ABONNES_ECRITURE: list = []
 
 
 def abonner_ecriture(rappel) -> None:
-    """`rappel(chemin)` après chaque `ecrire_json` réussi."""
+    """`rappel(chemin, cree)` après chaque `ecrire_json` réussi ; `cree` vrai si
+    le fichier n'existait pas avant (création ou re-création après une perte)."""
     if rappel not in _ABONNES_ECRITURE:
         _ABONNES_ECRITURE.append(rappel)
 
@@ -494,10 +509,10 @@ def desabonner_ecriture(rappel) -> None:
         _ABONNES_ECRITURE.remove(rappel)
 
 
-def _signaler_ecriture(chemin: str) -> None:
+def _signaler_ecriture(chemin: str, cree: bool = False) -> None:
     for rappel in list(_ABONNES_ECRITURE):
         try:
-            rappel(chemin)
+            rappel(chemin, cree)
         except Exception:  # noqa: BLE001 - voir le commentaire ci-dessus
             pass
 

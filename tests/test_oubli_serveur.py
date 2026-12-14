@@ -261,3 +261,21 @@ def test_coffre_bloque():
     assert coffre_bloque(_CoffreFactice(actif=False, ouvert=False)) is False   # pas de coffre
     assert coffre_bloque(_CoffreFactice(actif=True, ouvert=False)) is True
     assert coffre_bloque(_CoffreFactice(actif=True, ouvert=True)) is False
+
+
+def test_oubli_note_l_identifiant_du_fichier_d_etat(tmp_path):
+    """Relecture du 14/12/2026 : à la connexion suivante, l'état remis à zéro
+    remplace celui du serveur si c'est le même fichier qu'avant l'oubli."""
+    config = _config(tmp_path, host="10.0.0.5", id_serveur="0123456789abcdef")
+    ssh = _magasin(tmp_path, "k.json", {})
+    unlock = _magasin(tmp_path, "u.json", {})
+    oublier_serveur_actif(config, None, ssh, unlock)
+    assert config.get("id_serveur") == ""
+    assert Config(config.path).get("oubli_id_serveur") == "0123456789abcdef"
+
+
+def test_oubli_sans_identifiant_ne_note_rien(tmp_path):
+    config = _config(tmp_path, host="10.0.0.5")
+    oublier_serveur_actif(config, None, _magasin(tmp_path, "k.json", {}),
+                          _magasin(tmp_path, "u.json", {}))
+    assert config.get("oubli_id_serveur") == ""

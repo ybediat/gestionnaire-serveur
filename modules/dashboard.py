@@ -67,6 +67,7 @@ from modules import sante as sante_mod
 from modules.applications_v1 import (
     ApplicationVue,
     commande_action,
+    conteneurs_attendus,
     etat_application,
     regrouper_applications,
 )
@@ -151,12 +152,15 @@ def resume_ressources(application: ApplicationVue, stats: dict) -> tuple[str, st
 
 def couleur_application(application: ApplicationVue) -> str:
     """Couleur synthétique : rouge, orange, vert, puis gris à l'arrêt."""
-    if any(c.health == "unhealthy" for c in application.conteneurs):
+    # Conteneurs attendus seulement : le collecteur Glances arrêté exprès
+    # (interrupteur de Supervision) ne colore pas l'application en orange.
+    membres = conteneurs_attendus(application)
+    if any(c.health == "unhealthy" for c in membres):
         return COLORS["danger"]
-    if any(c.health == "starting" or c.state == "restarting" for c in application.conteneurs):
+    if any(c.health == "starting" or c.state == "restarting" for c in membres):
         return COLORS["warning"]
-    actifs = sum(1 for c in application.conteneurs if c.running)
-    if actifs == len(application.conteneurs):
+    actifs = sum(1 for c in membres if c.running)
+    if actifs == len(membres):
         return COLORS["success"]
     if actifs:
         return COLORS["warning"]
@@ -189,11 +193,12 @@ def applications_a_signaler(applications: list[ApplicationVue]) -> list[tuple[st
     Sert au bandeau d'alerte du tableau de bord : une seule ligne lisible
     plutôt que des cartes toutes colorées. Une application entièrement
     arrêtée n'est pas signalée (arrêt souvent voulu) ; une application
-    partiellement active ou en mauvaise santé l'est.
+    partiellement active ou en mauvaise santé l'est. Un conteneur facultatif
+    arrêté (collecteur d'historique de Glances) ne compte pas.
     """
     graves, moyennes = [], []
     for application in applications:
-        membres = application.conteneurs
+        membres = conteneurs_attendus(application)
         if not membres:
             continue
         actifs = sum(1 for c in membres if c.running)
@@ -214,8 +219,11 @@ def textes_carte(application: ApplicationVue, stats: dict) -> dict:
     Sert à la construction ET à la mise à jour sur place de la carte : la
     carte n'est jamais recréée pour un simple changement de données."""
     etat, niveau = etat_application(application)
-    actifs = sum(1 for c in application.conteneurs if c.running)
-    total = len(application.conteneurs)
+    # Compte « actifs/total » sur les conteneurs attendus (même règle que la
+    # couleur et l'état) : Glances sans son collecteur affiche « 1/1 ».
+    attendus = conteneurs_attendus(application)
+    actifs = sum(1 for c in attendus if c.running)
+    total = len(attendus)
     # « partiellement active (1/2) » porte déjà son compte : pas de doublon.
     libelle = etat.split(" (")[0].capitalize()
     # Pastille orange d'un conteneur qui (re)démarre : le dire, plutôt

@@ -1456,6 +1456,19 @@ class BackupsPage(QWidget):
         if state == "connecté":
             self.refresh()
 
+    def recharger_donnees_locales(self):
+        """Relit les données du profil gardées en mémoire (état du serveur
+        relu à la connexion, 14/12/2026) : sinon le prochain enregistrement
+        de cette page réécrirait l'ancienne version. Aucune lecture réseau."""
+        if self._busy:
+            return  # une opération en cours s'appuie sur la liste actuelle
+        self._accounts = pg_accounts.charger(
+            pg_accounts.pg_accounts_json_path(self._config)
+        )
+        self._sources = backup_sources.charger_pour_config(self._config, self._accounts)
+        self._refresh_sources_ui()
+        self._refresh_dest_banner()
+
     # ------------------------------------------------ destination (brique 10)
     def _destination(self):
         """Destination effective des sauvegardes (interne ou disque externe)."""

@@ -1349,6 +1349,12 @@ class PlanificateurPage(QWidget):
         """Rafraîchit le bandeau/chip d'état (F5 et à la connexion)."""
         self._refresh_state()
 
+    def recharger_donnees_locales(self):
+        """Relit les données du profil gardées en mémoire (état du serveur
+        relu à la connexion, 14/12/2026) : sinon le prochain enregistrement
+        de cette page réécrirait l'ancienne version. Aucune lecture réseau."""
+        self._load_settings_to_ui()
+
     # ------------------------------------------------- réglages ⇄ config
     def _load_settings_to_ui(self):
         self._afficher_horaire()

@@ -28,6 +28,13 @@ refusée est ignorée et signalée, jamais utilisée.
 Écritures concurrentes (deux PC) : le fichier porte une `revision`. L'écriture
 n'a lieu que si la révision sur le serveur est encore celle qu'on a lue
 (`build_ecrire_cmd`), sinon le contrôleur relit le serveur.
+
+Modifications pas encore envoyées (relecture du 14/12/2026) : le PC garde une
+« base », copie de ce que le serveur portait à la dernière synchronisation
+réussie. À la lecture suivante, une valeur que CE PC a changée depuis la base
+l'emporte sur le serveur (`fusionner_trois`, choix de Yannis) : un réglage fait
+hors connexion, pendant une lecture ratée ou juste avant de fermer l'appli
+n'est plus écrasé en silence.
 """
 from __future__ import annotations
 
@@ -39,6 +46,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.fichiers_proteges import est_enveloppe
 from core.profils import CHAMPS_OUBLIES, PROFIL_DEFAULTS
 
 # ============================================================================
@@ -103,13 +111,17 @@ CLES_PC: tuple[str, ...] = (
     "install_second_host", "install_second_port", "install_second_user",
     "install_second_key_path",
     "dropbear_host", "dropbear_user", "dropbear_key_path",
-    # Identifiant du serveur tel que ce PC l'a vu en dernier.
-    "id_serveur",
+    # Identifiant du serveur tel que ce PC l'a vu en dernier, et celui noté
+    # par « Oublier ce serveur ».
+    "id_serveur", "oubli_id_serveur",
 )
 
 # Fichiers du dossier du profil rangés sur le serveur (nom de section → nom de
 # fichier local). L'historique (`evenements.json`) reste sur chaque PC, et le
 # cache des courbes (`glances_historique.json`) aussi.
+# Une section vaut `null` quand le fichier n'existe pas sur le PC : ainsi un
+# fichier retiré (« Repartir de zéro ») l'est aussi sur les autres PC, au lieu
+# d'être recomplété par leur ancienne copie.
 FICHIERS_SERVEUR: dict[str, str] = {
     "backup_sources": "backup_sources.json",
     "pg_accounts": "pg_accounts.json",
@@ -258,6 +270,18 @@ _RE_MAPPER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _RE_IDENTIFIANT = re.compile(r"[A-Za-z0-9_.:-]{0,128}")
 _RE_HOTE = re.compile(r"[A-Za-z0-9.:_-]{1,253}")
 _RE_JOURS = re.compile(r"[0-6](,[0-6]){0,6}")
+# Chemins (relecture du 14/12/2026) : liste blanche stricte, SANS espace. Ces
+# chemins sont substitués tels quels dans des commandes `sudo` (jetons des
+# parcours) : un `'`, un `;` ou un `$(` venus du fichier du serveur
+# s'exécuteraient en root. Même règle dans la fenêtre Réglages.
+_RE_CHEMIN = re.compile(r"/[A-Za-z0-9._/+@-]*")
+# URL Push de Kuma : mêmes raisons (elle finit dans le script de sauvegarde).
+_RE_URL_PUSH = re.compile(r"https?://[A-Za-z0-9._~:/@%+-]+")
+# Contenu des fichiers rangés : bornes larges (une commande de bouton peut être
+# longue), mais bornées.
+_TEXTE_MAX = 65536
+_ELEMENTS_MAX = 5000
+_PROFONDEUR_MAX = 10
 
 
 def _texte_sain(valeur: str, longueur: int = 512) -> bool:
@@ -267,26 +291,35 @@ def _texte_sain(valeur: str, longueur: int = 512) -> bool:
     return not any(unicodedata.category(c) == "Cc" for c in valeur)
 
 
-def _chemin_sain(valeur: str) -> bool:
-    if valeur == "":
-        return True
-    if not valeur.startswith("/") or not _texte_sain(valeur):
+def chemin_serveur_valide(valeur: str) -> bool:
+    """Chemin absolu fait seulement de `A-Z a-z 0-9 . _ / + @ -`, sans `..`.
+
+    Sert au contrôle du fichier d'état ET à la fenêtre Réglages (un chemin
+    refusé ici ne doit pas pouvoir entrer par le PC).
+    """
+    valeur = str(valeur or "")
+    if len(valeur) > 512 or not _RE_CHEMIN.fullmatch(valeur):
         return False
     return ".." not in valeur.split("/")
 
 
+def _chemin_sain(valeur: str) -> bool:
+    return valeur == "" or chemin_serveur_valide(valeur)
+
+
 def _json_sain(valeur: Any, profondeur: int = 0) -> bool:
     """Dict/list/str/nombre/bool/None seulement, profondeur bornée."""
-    if profondeur > 6:
+    if profondeur > _PROFONDEUR_MAX:
         return False
     if valeur is None or isinstance(valeur, (bool, int, float)):
         return True
     if isinstance(valeur, str):
-        return _texte_sain(valeur, 4096)
+        return _texte_sain(valeur, _TEXTE_MAX)
     if isinstance(valeur, list):
-        return len(valeur) <= 500 and all(_json_sain(v, profondeur + 1) for v in valeur)
+        return len(valeur) <= _ELEMENTS_MAX and all(
+            _json_sain(v, profondeur + 1) for v in valeur)
     if isinstance(valeur, dict):
-        return len(valeur) <= 500 and all(
+        return len(valeur) <= _ELEMENTS_MAX and all(
             isinstance(k, str) and _texte_sain(k, 256) and _json_sain(v, profondeur + 1)
             for k, v in valeur.items()
         )
@@ -338,7 +371,7 @@ def valeur_acceptable(cle: str, valeur: Any) -> bool:
     if cle == "auto_backup_days":
         return bool(_RE_JOURS.fullmatch(valeur))
     if cle == "kuma_push_url":
-        return valeur == "" or bool(re.fullmatch(r"https?://[^\s?#]+", valeur))
+        return valeur == "" or bool(_RE_URL_PUSH.fullmatch(valeur))
     if cle == "install_domaine":
         return valeur == "" or bool(re.fullmatch(r"[A-Za-z0-9.-]{1,253}", valeur))
     return True
@@ -361,11 +394,6 @@ def valider_reglages(brut: Any) -> tuple[dict, list[str]]:
     return acceptes, sorted(refusees)
 
 
-def _est_enveloppe(valeur: Any) -> bool:
-    """Enveloppe chiffrée du PC (`core.fichiers_proteges`) au lieu de données."""
-    return isinstance(valeur, dict) and "_protege" in valeur
-
-
 def valider_fichiers(brut: Any) -> tuple[dict, list[str]]:
     """(sections acceptées, sections refusées). Le contenu fin est relu ensuite
     par chaque module, avec ses propres contrôles tolérants."""
@@ -377,9 +405,9 @@ def valider_fichiers(brut: Any) -> tuple[dict, list[str]]:
         if nom not in FICHIERS_SERVEUR:
             continue
         # Une enveloppe chiffrée n'a rien à faire sur le serveur : seul le PC
-        # qui l'a écrite saurait l'ouvrir.
-        if (isinstance(valeur, (dict, list)) and not _est_enveloppe(valeur)
-                and _json_sain(valeur)):
+        # qui l'a écrite saurait l'ouvrir. `None` = fichier retiré.
+        if valeur is None or (isinstance(valeur, (dict, list))
+                              and not est_enveloppe(valeur) and _json_sain(valeur)):
             acceptes[nom] = valeur
         else:
             refusees.append(nom)
@@ -402,14 +430,13 @@ class Instantane:
 
 
 def instantane_local(config, lire_fichier) -> Instantane:
-    """Valeurs locales des clés serveur + fichiers présents (`lire_fichier(nom)`
-    rend le contenu ou None)."""
+    """Valeurs locales des clés serveur + TOUTES les sections de fichiers
+    (`lire_fichier(nom)` rend le contenu ou None ; None = fichier absent)."""
     reglages = {cle: config.get(cle) for cle in CLES_SERVEUR}
     fichiers = {}
     for nom in FICHIERS_SERVEUR:
         contenu = lire_fichier(nom)
-        if contenu is not None and not _est_enveloppe(contenu):
-            fichiers[nom] = contenu
+        fichiers[nom] = None if est_enveloppe(contenu) else contenu
     return Instantane(reglages, fichiers)
 
 
@@ -421,6 +448,69 @@ def fusionner(local: Instantane, reglages_serveur: dict, fichiers_serveur: dict)
     fichiers = dict(local.fichiers)
     fichiers.update(fichiers_serveur)
     return Instantane(reglages, fichiers)
+
+
+def fusionner_trois(local: Instantane, base: Instantane | None,
+                    reglages_serveur: dict, fichiers_serveur: dict,
+                    local_prioritaire: bool = False) -> tuple[Instantane, list[str]]:
+    """Fusion à trois : (cible, valeurs de CE PC gardées contre le serveur).
+
+    `base` = ce que le serveur portait à la dernière synchronisation réussie
+    (None si inconnue). Pour chaque clé et chaque section :
+    - le serveur ne la porte pas (fichier plus ancien, valeur refusée) : locale ;
+    - ce PC l'a modifiée depuis la base : locale (pas encore envoyée, elle
+      l'emporte : choix de Yannis du 14/12/2026) ;
+    - sinon : celle du serveur.
+    `local_prioritaire` : tout le local l'emporte (après « Oublier ce serveur »).
+    """
+    gardees: list[str] = []
+
+    def choisir(nom, valeur_locale, serveur: dict, base_dict: dict | None):
+        if nom not in serveur:
+            return valeur_locale
+        valeur_serveur = serveur[nom]
+        if valeur_serveur == valeur_locale:
+            return valeur_locale
+        modifiee_ici = local_prioritaire or (
+            base_dict is not None and nom in base_dict
+            and base_dict[nom] != valeur_locale)
+        if modifiee_ici:
+            gardees.append(nom)
+            return valeur_locale
+        return valeur_serveur
+
+    base_reglages = base.reglages if base is not None else None
+    base_fichiers = base.fichiers if base is not None else None
+    reglages = {cle: choisir(cle, valeur, reglages_serveur, base_reglages)
+                for cle, valeur in local.reglages.items()}
+    fichiers = {nom: choisir(nom, valeur, fichiers_serveur, base_fichiers)
+                for nom, valeur in local.fichiers.items()}
+    return Instantane(reglages, fichiers), sorted(gardees)
+
+
+# ============================================================================
+#                      BASE (dernière synchronisation)
+# ============================================================================
+# Gardée sur le PC, dans le dossier du profil (protégée comme les autres).
+FICHIER_BASE = "etat_serveur_base.json"
+
+
+def base_vers_json(id_serveur: str, instantane: Instantane) -> dict:
+    return {"id": id_serveur, "reglages": instantane.reglages,
+            "fichiers": instantane.fichiers}
+
+
+def base_depuis_json(donnees: Any, id_serveur: str) -> Instantane | None:
+    """Base utilisable seulement si elle vient du MÊME fichier serveur (même id)."""
+    if not isinstance(donnees, dict) or not id_serveur:
+        return None
+    if donnees.get("id") != id_serveur:
+        return None
+    reglages = donnees.get("reglages")
+    fichiers = donnees.get("fichiers")
+    if not isinstance(reglages, dict) or not isinstance(fichiers, dict):
+        return None
+    return Instantane(dict(reglages), dict(fichiers))
 
 
 def contenu_a_ecrire(instantane: Instantane, id_serveur: str, rev: int,
@@ -448,7 +538,9 @@ def build_ecrire_cmd(revision_attendue: int) -> str:
     - dossier 700, fichier 600 (umask 077) : rien de secret, mais rien à
       montrer aux autres comptes non plus ;
     - comparaison de révision (`CODE_CONFLIT` si elle a bougé) ;
-    - écriture atomique : fichier temporaire puis `mv` (jamais de demi-fichier).
+    - écriture atomique : fichier temporaire puis `mv` (jamais de demi-fichier) ;
+    - verrou `flock` quand il existe (util-linux) : deux PC qui écrivent à la
+      même milliseconde ne passent pas tous deux le contrôle de révision.
     Le contenu passe par stdin (`input_data`), pas en argument.
     """
     attendue = int(revision_attendue)
@@ -459,6 +551,9 @@ def build_ecrire_cmd(revision_attendue: int) -> str:
         f"f={_chemin_fichier_shell()}\n"
         'mkdir -p -- "$d" || exit 1\n'
         'chmod 700 -- "$d" || exit 1\n'
+        # Verrou facultatif : fd 9 sur un fichier voisin, attente 10 s maximum.
+        'if command -v flock >/dev/null 2>&1; then exec 9>"$f.verrou" && '
+        "flock -w 10 9 || exit 1; fi\n"
         "actuelle=0\n"
         'if [ -f "$f" ]; then '
         # grep -o : trouve la révision même si le fichier a été remis sur

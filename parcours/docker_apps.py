@@ -303,6 +303,8 @@ def _compose_glances_avec_historique() -> str:
 # Chaîne brute (r"""…""") : le script est écrit tel quel sur le serveur.
 _SCRIPT_COLLECTE = r"""import json
 import os
+import signal
+import threading
 import time
 import urllib.request
 from datetime import datetime
@@ -535,7 +537,20 @@ def compacter():
     ecrire_atomique(POINTS, "".join(ligne(p) for p in points[-MAX_POINTS:]))
 
 
+# Arrêt propre sur `docker stop` (SIGTERM). Ce programme est le processus 1 de
+# son conteneur : sans gestionnaire, le noyau IGNORE SIGTERM pour lui, Docker
+# attendait 10 s puis le tuait (code 137). Ici, le signal lève seulement un
+# drapeau : le point en cours d'écriture est terminé, l'attente est
+# interrompue, et le programme sort avec le code 0 (arrêt voulu, sans alerte).
+arret = threading.Event()
+
+
+def demander_arret(signum=None, frame=None):
+    arret.set()
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, demander_arret)
     os.makedirs(DOSSIER, exist_ok=True)
     reprendre_ancien_format()
     try:
@@ -543,7 +558,7 @@ if __name__ == "__main__":
     except Exception:
         pass
     tours = 0
-    while True:
+    while not arret.is_set():
         debut = time.monotonic()
         try:
             point, dernier = echantillon()
@@ -557,7 +572,8 @@ if __name__ == "__main__":
         except Exception:
             pass
         # Cadence régulière : le temps passé à interroger Glances est déduit.
-        time.sleep(max(1.0, INTERVALLE - (time.monotonic() - debut)))
+        # `wait` plutôt que `sleep` : un `docker stop` l'interrompt aussitôt.
+        arret.wait(max(1.0, INTERVALLE - (time.monotonic() - debut)))
 """
 
 
@@ -1736,13 +1752,15 @@ def get_parcours() -> Parcours:
                     "ce conteneur un jour ne casse rien : le Tableau de bord "
                     "reviendrait simplement à interroger Glances en direct."
                 ),
-                # Deux conditions : le collecteur est dans la recette ET son
-                # programme est la version qui note la mémoire (`swap_pct`). Un
-                # serveur équipé avant le 08/12/2026 voit donc l'étape repasser
-                # « à faire » : la rejouer pose le nouveau programme.
+                # Le collecteur est dans la recette ET son programme est à
+                # jour : il note la mémoire (`swap_pct`, 08/12/2026) et s'arrête
+                # proprement sur `docker stop` (`SIGTERM`, 14/12/2026). Un
+                # serveur équipé avant voit donc l'étape repasser « à faire » :
+                # la rejouer pose le nouveau programme.
                 check=(
                     "grep -q glances_historique __STACKS_DIR__/glances/compose.yaml"
                     " && grep -q swap_pct __STACKS_DIR__/glances/collecte.py"
+                    " && grep -q SIGTERM __STACKS_DIR__/glances/collecte.py"
                 ),
                 commandes=(
                     Commande(

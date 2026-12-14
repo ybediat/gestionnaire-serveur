@@ -1408,6 +1408,16 @@ class RestaurationPage(QWidget):
         self._refresh_cibles()
         self.refresh()
 
+    def recharger_donnees_locales(self):
+        """Relit les données du profil gardées en mémoire (état du serveur
+        relu à la connexion, 14/12/2026) : sinon le prochain enregistrement
+        de cette page réécrirait l'ancienne version. Aucune lecture réseau."""
+        if self._busy:
+            return  # une restauration ou un import en cours garde sa liste
+        self._accounts = pg_accounts.charger(pg_accounts.pg_accounts_json_path(self._config))
+        self._sources = backup_sources.charger_pour_config(self._config, self._accounts)
+        self._refresh_cibles()
+
     def _on_ssh_state(self, state: str):
         if state == "connecté":
             self.refresh()

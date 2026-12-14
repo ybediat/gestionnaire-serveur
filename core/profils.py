@@ -177,6 +177,10 @@ PROFIL_DEFAULTS: dict[str, Any] = {
     # profil local est recopié sur le serveur). Fichier disparu alors que cet
     # identifiant est connu = serveur recréé (ou autre compte SSH) : on demande.
     "id_serveur": "",
+    # Identifiant du fichier d'état au moment d'un « Oublier ce serveur »
+    # (14/12/2026) : à la connexion suivante, si le serveur porte encore ce
+    # fichier, l'état remis à zéro de ce PC l'emporte. Vidé une fois envoyé.
+    "oubli_id_serveur": "",
 }
 
 # Clés GLOBALES : préférences d'application, communes à tous les serveurs.
@@ -290,7 +294,14 @@ CHAMPS_CONSERVES = (
     "install_domaine", "install_apps_data_external", "install_apps_data_root",
     "install_second_host", "install_second_port", "install_second_user",
     "dropbear_host", "dropbear_user",
+    # Posé par l'oubli lui-même, juste après la remise à zéro.
+    "oubli_id_serveur",
 )
+
+# Jamais recopiés par « Dupliquer » : propres au fichier d'état du serveur
+# d'ORIGINE. Une copie destinée à un autre serveur poserait sinon la question
+# « serveur réinstallé ? » à sa première connexion.
+CHAMPS_NON_DUPLIQUES = ("id_serveur", "oubli_id_serveur")
 
 # Nom donné au profil unique issu d'un config.json version 1.
 NOM_PROFIL_MIGRE = "Mon serveur"
@@ -442,6 +453,6 @@ def dupliquer(profil: dict, nom: str) -> dict:
     """
     copie = profil_vierge(nom)
     for cle in PROFIL_DEFAULTS:
-        if cle in profil:
+        if cle in profil and cle not in CHAMPS_NON_DUPLIQUES:
             copie[cle] = profil[cle]
     return copie

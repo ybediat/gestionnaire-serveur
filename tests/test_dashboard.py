@@ -7,6 +7,7 @@ from core.docker_api import ContainerInfo, ContainerStats
 from modules.applications_v1 import ApplicationVue
 from modules.dashboard import (
     DashboardPage,
+    applications_a_signaler,
     _memoire_en_octets,
     cartes_a_reconstruire,
     cartes_a_retirer_et_creer,
@@ -306,3 +307,37 @@ def test_textes_carte_couleur_suit_l_etat():
 def test_textes_carte_conteneur_qui_demarre():
     application = _application(_conteneur("web", health="starting"))
     assert textes_carte(application, {})["statut"] == "Démarre · 1/1"
+
+
+# ------------------------------- collecteur Glances arrêté exprès (14/12/2026)
+def test_collecteur_glances_arrete_ne_signale_pas_glances():
+    """Couper « Garder l'historique sur le serveur » arrête `glances_historique` :
+    Glances ne doit ni passer en orange, ni « tourner à moitié »."""
+    application = _application(
+        _conteneur("glances"),
+        _conteneur("glances_historique", running=False, state="exited"),
+    )
+    assert couleur_application(application) == COLORS["success"]
+    assert applications_a_signaler([application]) == []
+    assert textes_carte(application, {})["statut"] == "Active · 1/1"
+
+
+def test_collecteur_glances_qui_redemarre_reste_signale():
+    # Seul l'arrêt (`exited`) est toléré : un collecteur en boucle se voit.
+    application = _application(
+        _conteneur("glances"),
+        _conteneur("glances_historique", running=False, state="restarting"),
+    )
+    assert couleur_application(application) == COLORS["warning"]
+    assert applications_a_signaler([application])
+
+
+def test_autre_conteneur_arrete_reste_signale():
+    # L'exception vaut pour le seul collecteur, pas pour une stack ordinaire.
+    application = _application(
+        _conteneur("web"), _conteneur("db", running=False, state="exited")
+    )
+    assert couleur_application(application) == COLORS["warning"]
+    assert applications_a_signaler([application]) == [
+        ("Outil", "tourne à moitié : 1 conteneur sur 2")
+    ]

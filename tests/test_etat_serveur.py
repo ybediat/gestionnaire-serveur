@@ -140,7 +140,8 @@ def test_fusion_serveur_gagne_et_complete():
     cible = es.fusionner(local, {"backup_dir": "/srv/b"}, {"services": []})
     assert cible.reglages["backup_dir"] == "/srv/b"      # serveur
     assert cible.reglages["stacks_dir"] == "/opt/x"      # absent du serveur : local
-    assert cible.fichiers == {"audit": {"local": "audit"}, "services": []}
+    assert cible.fichiers == {"audit": {"local": "audit"}, "services": [],
+                              "backup_sources": None, "pg_accounts": None}
 
 
 def test_remise_a_zero_garde_adresses_et_chemins():
@@ -259,7 +260,7 @@ def test_ecrire_une_enveloppe_ecrit_son_contenu(tmp_path):
 def test_enveloppe_jamais_envoyee_ni_reprise():
     enveloppe = {"_protege": "trousseau", "donnees": "gAAAA"}
     local = es.instantane_local(_Config({}), lambda nom: enveloppe)
-    assert local.fichiers == {}
+    assert local.fichiers == {nom: None for nom in es.FICHIERS_SERVEUR}
     acceptes, refuses = es.valider_fichiers({"services": enveloppe})
     assert acceptes == {} and refuses == ["services"]
 
@@ -271,3 +272,136 @@ def test_revision_lue_meme_sur_une_seule_ligne(tmp_path):
     (dossier / es.FICHIER_SERVEUR).write_text('{"format":1,"revision":5,"id":"x"}')
     assert _lancer(es.build_ecrire_cmd(4), tmp_path, "{}").returncode == es.CODE_CONFLIT
     assert _lancer(es.build_ecrire_cmd(5), tmp_path, "{}").returncode == 0
+
+
+# ------------------------------------------- relecture du 14/12/2026 (78d5605)
+def _inst(reglages=None, fichiers=None):
+    base_reglages = {cle: PROFIL_DEFAULTS[cle] for cle in es.CLES_SERVEUR}
+    base_reglages.update(reglages or {})
+    base_fichiers = {nom: None for nom in es.FICHIERS_SERVEUR}
+    base_fichiers.update(fichiers or {})
+    return es.Instantane(base_reglages, base_fichiers)
+
+
+def test_valeur_changee_ici_depuis_la_base_l_emporte():
+    """G1 : réglage fait hors connexion / pas encore envoyé → gardé."""
+    base = _inst({"backup_dir": "/srv/a", "stacks_dir": "/opt/s"})
+    local = _inst({"backup_dir": "/srv/pc", "stacks_dir": "/opt/s"})
+    cible, gardees = es.fusionner_trois(
+        local, base, {"backup_dir": "/srv/a", "stacks_dir": "/opt/autre-pc"}, {})
+    assert cible.reglages["backup_dir"] == "/srv/pc"        # changé ici
+    assert cible.reglages["stacks_dir"] == "/opt/autre-pc"  # changé ailleurs
+    assert gardees == ["backup_dir"]
+
+
+def test_sans_base_le_serveur_gagne():
+    local = _inst({"backup_dir": "/srv/pc"})
+    cible, gardees = es.fusionner_trois(local, None, {"backup_dir": "/srv/a"}, {})
+    assert cible.reglages["backup_dir"] == "/srv/a" and gardees == []
+
+
+def test_conflit_des_deux_cotes_ce_pc_gagne():
+    base = _inst({"backup_dir": "/srv/a"})
+    local = _inst({"backup_dir": "/srv/pc"})
+    cible, gardees = es.fusionner_trois(local, base, {"backup_dir": "/srv/autre"}, {})
+    assert cible.reglages["backup_dir"] == "/srv/pc" and gardees == ["backup_dir"]
+
+
+def test_section_retiree_se_propage():
+    """M1 : un fichier retiré sur un PC est retiré sur l'autre, pas ressuscité."""
+    base = _inst(fichiers={"services": [{"nom": "x"}]})
+    local = _inst(fichiers={"services": [{"nom": "x"}]})
+    cible, gardees = es.fusionner_trois(local, base, {}, {"services": None})
+    assert cible.fichiers["services"] is None and gardees == []
+    # Et un retrait fait ICI l'emporte sur le serveur.
+    local = _inst()
+    cible, gardees = es.fusionner_trois(local, base, {}, {"services": [{"nom": "x"}]})
+    assert cible.fichiers["services"] is None and gardees == ["services"]
+
+
+def test_apres_oubli_tout_le_local_l_emporte():
+    """M3 : l'état remis à zéro remplace celui du serveur."""
+    local = _inst()
+    cible, gardees = es.fusionner_trois(
+        local, None, {"backup_target": "disque_externe"}, {"audit": {"a": 1}},
+        local_prioritaire=True)
+    assert cible.reglages["backup_target"] == "interne"
+    assert cible.fichiers["audit"] is None
+    assert gardees == ["audit", "backup_target"]
+
+
+def test_valider_fichiers_accepte_null():
+    acceptes, refuses = es.valider_fichiers({"services": None})
+    assert acceptes == {"services": None} and refuses == []
+
+
+def test_base_liee_au_meme_fichier_serveur():
+    inst = _inst({"backup_dir": "/srv/a"})
+    donnees = es.base_vers_json("0123456789abcdef", inst)
+    assert es.base_depuis_json(donnees, "0123456789abcdef") == inst
+    assert es.base_depuis_json(donnees, "fedcba9876543210") is None
+    assert es.base_depuis_json(donnees, "") is None
+    assert es.base_depuis_json({"id": "x"}, "x") is None
+
+
+@pytest.mark.parametrize("chemin, ok", [
+    ("/srv/backups", True),
+    ("/mnt/sauvegardes-2_b+c@d", True),
+    ("/srv/mes sauvegardes", False),          # espace : refusé (choix du 14/12/2026)
+    ("/srv/a'b", False),
+    ("/srv/$(id)", False),
+    ("/srv/a;b", False),
+    ("/srv/é", False),
+    ("/srv/../etc", False),
+    ("srv", False),
+    ("", False),
+])
+def test_chemin_serveur_valide(chemin, ok):
+    assert es.chemin_serveur_valide(chemin) is ok
+
+
+def test_url_push_sans_caractere_de_shell():
+    assert es.valeur_acceptable("kuma_push_url", "https://kuma.lan:3001/api/push/AbC-12")
+    assert not es.valeur_acceptable("kuma_push_url", "https://kuma/api/push/x'$(id)")
+
+
+def test_contenu_long_accepte():
+    acceptes, refuses = es.valider_fichiers({"services": [{"commande": "x" * 10000}]})
+    assert refuses == [] and "services" in acceptes
+
+
+def test_duplication_ne_copie_pas_l_identifiant():
+    from core.profils import dupliquer, profil_vierge
+    source = profil_vierge("A")
+    source.update(id_serveur="0123456789abcdef", oubli_id_serveur="0123456789abcdef",
+                  backup_dir="/srv/x")
+    copie = dupliquer(source, "B")
+    assert copie["id_serveur"] == "" and copie["oubli_id_serveur"] == ""
+    assert copie["backup_dir"] == "/srv/x"
+
+
+def test_enveloppe_interieure_illisible_mise_de_cote(tmp_path, monkeypatch):
+    from core import fichiers_proteges as fp
+    interieure = {"_protege": fp.MECANISME_TROUSSEAU, "donnees": "illisible"}
+    exterieure = {"_protege": fp.MECANISME_TROUSSEAU, "donnees": "dehors"}
+    monkeypatch.setattr(fp, "_ouvrir_enveloppe",
+                        lambda env: interieure if env.get("donnees") == "dehors" else None)
+    chemin = tmp_path / "audit.json"
+    chemin.write_text(json.dumps(exterieure), encoding="utf-8")
+    assert fp.lire_json(str(chemin)) is None
+    assert not chemin.exists()               # mis de côté, plus écrasable
+    assert any(p.name.startswith("audit.json.illisible-") for p in tmp_path.iterdir())
+
+
+def test_enveloppe_illisible_est_une_erreur_de_fichier(monkeypatch):
+    from core import fichiers_proteges as fp
+    monkeypatch.setattr(fp, "_ouvrir_enveloppe", lambda env: None)
+    with pytest.raises(OSError):
+        fp.ecrire_json("inutile.json", {"_protege": fp.MECANISME_TROUSSEAU, "donnees": "x"})
+
+
+@sans_sh
+def test_ecriture_avec_verrou(tmp_path):
+    """Le verrou flock (s'il existe) ne gêne pas une écriture normale."""
+    assert _lancer(es.build_ecrire_cmd(0), tmp_path, "{}\n").returncode == 0
+    assert (tmp_path / es.DOSSIER_SERVEUR / es.FICHIER_SERVEUR).read_text() == "{}\n"

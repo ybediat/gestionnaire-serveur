@@ -266,6 +266,15 @@ class ServicesPage(QWidget):
         """F5 (contrat de `main_window`, relayé par App') : relit l'état des conteneurs."""
         self._refresh_containers()
 
+    def recharger_donnees_locales(self):
+        """Relit les données du profil gardées en mémoire (état du serveur
+        relu à la connexion, 14/12/2026) : sinon le prochain enregistrement
+        de cette page réécrirait l'ancienne version. Aucune lecture réseau."""
+        if self._busy:
+            return  # une routine en cours s'appuie sur la liste actuelle
+        self._items = charger(self._path)
+        self._refresh_service_list()
+
     def set_params(self, service_id: str = "", conteneur: str = "", **_ignore):
         """Sélectionne un service depuis la vue Applications unifiée."""
         for index, (genre, valeur) in enumerate(self._rows):

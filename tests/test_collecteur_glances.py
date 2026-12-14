@@ -7,6 +7,10 @@ Glances 5 seul, mémoire + swap, débits moyens sur l'intervalle, filtres des
 doublons, ajout ligne par ligne et compactage borné.
 """
 import json
+import signal
+import subprocess
+import sys
+import time
 
 import pytest
 
@@ -154,3 +158,32 @@ def test_ligne_compacte(tmp_path, horloge):
     ns = _charger(tmp_path, _glances("5", _plugins_v5(0, 0)), horloge)
     ligne = ns["ligne"]({"horodatage": "x", "a": 1.5})
     assert ligne == '{"horodatage":"x","a":1.5}\n'
+
+
+# ------------------------------------------- arrêt propre sur `docker stop`
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM : signal POSIX")
+def test_sigterm_arrete_le_collecteur_avec_le_code_0(tmp_path):
+    """`docker stop` envoie SIGTERM : le collecteur doit sortir aussitôt avec le
+    code 0 (arrêt voulu), pas attendre d'être tué au bout de 10 s (code 137).
+    Le vrai programme tourne dans un sous-processus, avec son dossier pointé
+    sur tmp_path et Glances sur un port fermé (échecs rapides, ignorés)."""
+    script = _SCRIPT_COLLECTE.replace(
+        'DOSSIER = "/data"', f"DOSSIER = {str(tmp_path)!r}"
+    ).replace(
+        'BASE = "http://glances:61208/api/5"', 'BASE = "http://127.0.0.1:9/api/5"'
+    )
+    assert "127.0.0.1:9" in script and str(tmp_path) in script
+    chemin = tmp_path / "collecte.py"
+    chemin.write_text(script, encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, "-I", str(chemin)])
+    try:
+        time.sleep(1.5)  # le temps d'entrer dans la boucle et son attente
+        assert proc.poll() is None
+        debut = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=5) == 0
+        assert time.monotonic() - debut < 5
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

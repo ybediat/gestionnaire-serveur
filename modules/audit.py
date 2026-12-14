@@ -134,6 +134,14 @@ class AuditPage(QWidget):
         except Exception:  # noqa: BLE001 — jamais bloquant au démarrage
             self._local = audit_local.EtatAudit()
 
+    def recharger_donnees_locales(self):
+        """Relit les données du profil gardées en mémoire (état du serveur
+        relu à la connexion, 14/12/2026) : sinon le prochain enregistrement
+        de cette page réécrirait l'ancienne version. Aucune lecture réseau."""
+        self._charger_local()
+        self._rafraichir_tailles()
+        self._rafraichir_domaines()
+
     def _enregistrer_local(self):
         try:
             audit_local.enregistrer(self._chemin_local(), self._local)

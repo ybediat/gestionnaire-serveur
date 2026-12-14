@@ -202,8 +202,19 @@ def oublier_serveur_actif(config, vault, magasin_ssh: str | None = None,
         resultat.erreurs.append(f"données locales : {exc}")
 
     # 4. Réglages « état installé » (les adresses et préférences restent).
+    # L'identifiant du fichier d'état du serveur est noté AVANT d'être oublié :
+    # à la prochaine connexion, si le serveur porte encore CE fichier, l'état
+    # remis à zéro de ce PC l'emporte et y est recopié (choix de Yannis du
+    # 14/12/2026). Un fichier d'un autre id (serveur recréé puis enregistré
+    # par un autre PC) est repris normalement.
+    try:
+        ancien_id = str(config.get("id_serveur") or "")
+    except KeyError:
+        ancien_id = ""
     try:
         resultat.reglages = config.oublier_reglages_appris()
+        if ancien_id:
+            config.set("oubli_id_serveur", ancien_id)
     except OSError as exc:
         resultat.erreurs.append(f"réglages : {exc}")
 

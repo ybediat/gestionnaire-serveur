@@ -28,6 +28,7 @@ from modules.applications_v1 import (
     motif_suppression_refusee,
     conteneur_nextcloud,
     conteneur_postgres,
+    conteneurs_attendus,
     est_nextcloud,
     est_postgres,
     etat_application,
@@ -1215,3 +1216,36 @@ def test_renommage_script_rejoue(tmp_path):
     refus = lancer(zone / "app" / "donnees", "pris.txt")
     assert refus.returncode == 3 and "déjà" in refus.stderr
     assert (zone / "app" / "pris.txt").read_text() == "y"
+
+
+# ------------------------------- collecteur Glances arrêté exprès (14/12/2026)
+def _ps(nom, etat):
+    return SimpleNamespace(
+        name=nom, state=etat, running=etat == "running", health=""
+    )
+
+
+def test_collecteur_glances_arrete_n_est_pas_attendu():
+    glances = _ps("glances", "running")
+    collecteur = _ps("glances_historique", "exited")
+    application = applications_v1.ApplicationVue(
+        "stack:glances", "Glances", (glances, collecteur)
+    )
+    assert conteneurs_attendus(application) == (glances,)
+    assert etat_application(application) == ("active", "ok")
+
+
+def test_collecteur_glances_en_marche_reste_attendu():
+    application = applications_v1.ApplicationVue(
+        "stack:glances", "Glances",
+        (_ps("glances", "running"), _ps("glances_historique", "running")),
+    )
+    assert len(conteneurs_attendus(application)) == 2
+
+
+def test_collecteur_seul_n_est_jamais_retire():
+    # Une application ne se retrouve jamais sans conteneur.
+    seul = _ps("glances_historique", "exited")
+    application = applications_v1.ApplicationVue("conteneur:x", "x", (seul,))
+    assert conteneurs_attendus(application) == (seul,)
+    assert etat_application(application) == ("arrêtée", "warning")

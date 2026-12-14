@@ -434,13 +434,22 @@ def _ouvrir_enveloppes_imbriquees(donnees: Any) -> Any | None:
     return None if est_enveloppe(donnees) else donnees
 
 
+class EnveloppeIllisible(OSError):
+    """Enveloppe chiffrée qu'on ne sait pas ouvrir : rien n'est écrit.
+
+    Sous-classe d'`OSError` : les appelants d'`ecrire_json` n'attrapent que
+    celle-ci (fichier verrouillé, disque plein…), une enveloppe illisible doit
+    être traitée pareil, jamais faire planter une page.
+    """
+
+
 def ecrire_json(chemin: str, donnees: Any) -> None:
     """Écrit `donnees` en JSON : protégé si possible, en clair sinon."""
     if est_enveloppe(donnees):
         # Jamais une enveloppe dans une enveloppe : on écrit son contenu.
         ouvert = _ouvrir_enveloppes_imbriquees(donnees)
         if ouvert is None:
-            raise ValueError("enveloppe chiffrée illisible : rien n'est écrit")
+            raise EnveloppeIllisible("enveloppe chiffrée illisible : rien n'est écrit")
         donnees = ouvert
     brut = json.dumps(donnees, indent=2, ensure_ascii=False).encode("utf-8")
     contenu: str | None = None
@@ -519,7 +528,11 @@ def lire_json(chemin: str) -> Any | None:
         if imbriquee:
             donnees = _ouvrir_enveloppes_imbriquees(donnees)
             if donnees is None:
-                return None  # fichier laissé tel quel : rien n'est perdu
+                # Mis de côté comme une enveloppe extérieure illisible : sinon le
+                # module verrait « vide » et son prochain enregistrement
+                # écraserait le fichier, sans trace.
+                _mettre_de_cote(chemin)
+                return None
         if imbriquee or (protection_disponible()
                          and stored.get(_CLE_MARQUEUR) != mecanisme_actif()):
             try:

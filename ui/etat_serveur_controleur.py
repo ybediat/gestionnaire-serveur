@@ -12,7 +12,13 @@ déroulé, sans jamais bloquer l'interface :
 
 Aucune écriture n'a lieu tant que la lecture de la connexion en cours n'a pas
 abouti : une erreur réseau ne doit jamais faire écraser l'état du serveur par
-une copie locale périmée.
+une copie locale périmée. Une lecture ratée est retentée une fois.
+
+Ce qui n'a pas pu partir (lecture ratée, envoi raté, déconnexion ou fermeture
+juste après un réglage, réglage fait hors connexion) n'est plus perdu : le PC
+garde une « base » (ce que portait le serveur à la dernière synchronisation),
+et une valeur changée ici depuis cette base l'emporte à la lecture suivante
+(`es.fusionner_trois`).
 """
 from __future__ import annotations
 
@@ -25,7 +31,9 @@ from PySide6.QtWidgets import QMessageBox
 from core import etat_serveur as es
 from core.journal import journal
 from core.backup_distant import chemin_cle_distante
-from core.fichiers_proteges import abonner_ecriture, ecrire_json, lire_json
+from core.fichiers_proteges import (
+    abonner_ecriture, desabonner_ecriture, ecrire_json, lire_json,
+)
 
 try:  # fuseau de l'appli pour l'horodatage écrit dans le fichier
     from zoneinfo import ZoneInfo
@@ -34,6 +42,8 @@ except Exception:  # noqa: BLE001 - base de fuseaux absente : heure locale
     _FUSEAU = None
 
 DELAI_ENVOI_MS = 1500
+# Une lecture ratée à la connexion est retentée une fois, après ce délai.
+DELAI_RELECTURE_MS = 20000
 
 
 class EtatServeurControleur(QObject):
@@ -43,6 +53,9 @@ class EtatServeurControleur(QObject):
     _ecriture_locale = Signal(str)
 
     def __init__(self, config, ssh, parent_widget, evenement, rafraichir_pages):
+        """`rafraichir_pages(reseau: bool)` : les pages relisent leurs données
+        locales ; `reseau` vrai si des réglages ont changé (les lectures sur le
+        serveur sont alors relancées aussi)."""
         super().__init__(parent_widget)
         self._config = config
         self._ssh = ssh
@@ -62,12 +75,22 @@ class EtatServeurControleur(QObject):
         self._a_repousser = False
         self._echec_signale = False
         self._conflit_vu = False
+        self._relecture_tentee = False
+        # Question « serveur recréé ? » : une seule boîte à la fois. Une lecture
+        # arrivée pendant qu'elle est ouverte est rejouée après la réponse, qui
+        # est alors réutilisée (`_reponse_memo` : (profil, repartir)).
+        self._question_ouverte = False
+        self._relire_apres_question = False
+        self._reponse_memo: tuple[str, bool] | None = None
         self._minuterie = QTimer(self)
         self._minuterie.setSingleShot(True)
         self._minuterie.setInterval(DELAI_ENVOI_MS)
         self._minuterie.timeout.connect(self._pousser)
         self._ecriture_locale.connect(self._sur_ecriture_locale)
-        abonner_ecriture(self._ecriture_locale.emit)
+        # Abonnement retiré à la destruction : la liste des abonnés est globale.
+        rappel = self._ecriture_locale.emit
+        abonner_ecriture(rappel)
+        self.destroyed.connect(lambda *_r, r=rappel: desabonner_ecriture(r))
         ssh.state_changed.connect(self._sur_etat_ssh)
 
     # ------------------------------------------------------------ outils
@@ -82,6 +105,24 @@ class EtatServeurControleur(QObject):
 
     def _instantane_local(self) -> es.Instantane:
         return es.instantane_local(self._config, self._lire_fichier)
+
+    def _chemin_base(self) -> str:
+        return os.path.join(self._config.chemin_donnees_profil(), es.FICHIER_BASE)
+
+    def _lire_base(self, id_serveur: str) -> es.Instantane | None:
+        try:
+            return es.base_depuis_json(lire_json(self._chemin_base()), id_serveur)
+        except Exception:  # noqa: BLE001 - base illisible = inconnue (le serveur gagne)
+            return None
+
+    def _memoriser_base(self, instantane: es.Instantane | None) -> None:
+        """Ce que porte désormais le serveur (lu ou écrit avec succès)."""
+        if instantane is None or not self._id_serveur:
+            return
+        try:
+            ecrire_json(self._chemin_base(), es.base_vers_json(self._id_serveur, instantane))
+        except OSError as exc:
+            journal.err(f"État du serveur : base locale non enregistrée ({exc}).")
 
     def _toujours_valable(self, generation: int) -> bool:
         return (generation == self._generation
@@ -98,6 +139,7 @@ class EtatServeurControleur(QObject):
         if etat == "connecté":
             self._echec_signale = False
             self._conflit_vu = False
+            self._relecture_tentee = False
             self._lire()
 
     def _lire(self) -> None:
@@ -108,18 +150,34 @@ class EtatServeurControleur(QObject):
         self._ssh.run_async(cmd, lambda res, g=generation: self._apres_lecture(res, g),
                             timeout=30)
 
+    def _relire(self, generation: int) -> None:
+        """Nouvelle tentative de lecture, si la connexion est toujours la même."""
+        if self._toujours_valable(generation) and not self._pret:
+            self._lire()
+
     def _apres_lecture(self, res, generation: int) -> None:
         if not self._toujours_valable(generation):
             return
         lecture = es.analyser_lecture(res.stdout) if res.exit_code == 0 else None
         if lecture is None:
-            # Rien n'est décidé : surtout pas « fichier absent ».
+            # Rien n'est décidé : surtout pas « fichier absent ». Une seconde
+            # chance (serveur encore chargé juste après la connexion).
+            if not self._relecture_tentee:
+                self._relecture_tentee = True
+                QTimer.singleShot(DELAI_RELECTURE_MS, self,
+                                  lambda g=generation: self._relire(g))
+                return
             self._signaler_echec("État du serveur non relu",
-                                 "Les réglages de ce PC sont utilisés ; rien n'est "
-                                 "envoyé au serveur avant la prochaine connexion.")
+                                 "Les réglages de ce PC sont utilisés. Ceux modifiés "
+                                 "ici seront envoyés à la prochaine connexion.")
             return
         action = es.decider(lecture, self._config.get("id_serveur"))
         pages_a_refaire = False
+        if action == es.ACTION_DEMANDER and self._question_ouverte:
+            # Une boîte est déjà ouverte (reconnexion pendant la question) : on
+            # rejouera la lecture après sa réponse.
+            self._relire_apres_question = True
+            return
         if action == es.ACTION_ILLISIBLE:
             self._evenement(
                 "accueil", "Fichier d'état du serveur illisible", "probleme",
@@ -129,31 +187,60 @@ class EtatServeurControleur(QObject):
             )
             pages_a_refaire = self._deduire(lecture)
             if pages_a_refaire:
-                self._rafraichir_pages()
+                self._rafraichir_pages(True)
             return  # _pret reste faux : on n'écrit rien
+        reseau = False
         if action == es.ACTION_ADOPTER:
-            pages_a_refaire = self._adopter(lecture.contenu)
+            pages_a_refaire, reseau = self._adopter(lecture.contenu)
         else:
             if action == es.ACTION_DEMANDER:
-                repartir = self._demander_serveur_recree()
-                if not self._toujours_valable(generation):
-                    return
+                repartir = self._reponse_pour_ce_profil()
+                if repartir is None:
+                    repartir = self._poser_question(generation)
+                    if repartir is None:
+                        return  # connexion changée pendant la question
                 if repartir:
-                    pages_a_refaire = self._repartir_de_zero()
+                    pages_a_refaire = reseau = self._repartir_de_zero()
             # Premier enregistrement (ou ré-enregistrement) : nouvel identifiant,
             # le profil local sera recopié sur le serveur.
             self._id_serveur = es.nouvel_identifiant()
             self._revision = 0
             self._dernier = None
             self._inconnus = es.Instantane()
-        pages_a_refaire = self._deduire(lecture) or pages_a_refaire
+        if self._deduire(lecture):
+            pages_a_refaire = reseau = True
         self._pret = True
         if pages_a_refaire:
-            self._rafraichir_pages()
+            self._rafraichir_pages(reseau)
         self._planifier(immediat=True)
 
-    def _adopter(self, contenu: dict) -> bool:
-        """Le serveur l'emporte. Retourne True si la copie locale a changé."""
+    def _reponse_pour_ce_profil(self) -> bool | None:
+        """Réponse donnée pendant une reconnexion, réutilisée une seule fois."""
+        memo, self._reponse_memo = self._reponse_memo, None
+        if memo is not None and memo[0] == self._config.profil_actif_id():
+            return memo[1]
+        return None
+
+    def _poser_question(self, generation: int) -> bool | None:
+        """Pose la question ; None si la connexion a changé entre-temps (la
+        lecture est alors rejouée, avec cette réponse)."""
+        self._question_ouverte = True
+        try:
+            repartir = self._demander_serveur_recree()
+        finally:
+            self._question_ouverte = False
+        if self._toujours_valable(generation):
+            self._relire_apres_question = False
+            return repartir
+        relire, self._relire_apres_question = self._relire_apres_question, False
+        if relire and self._ssh.is_connected():
+            self._reponse_memo = (self._config.profil_actif_id(), repartir)
+            self._lire()
+        return None
+
+    def _adopter(self, contenu: dict) -> tuple[bool, bool]:
+        """Le serveur l'emporte, sauf sur ce que CE PC a changé depuis la
+        dernière synchronisation. Retourne (copie locale changée, réglages changés)."""
         reglages, refusees = es.valider_reglages(contenu.get("reglages"))
         fichiers, refuses = es.valider_fichiers(contenu.get("fichiers"))
         if refusees or refuses:
@@ -164,9 +251,20 @@ class EtatServeurControleur(QObject):
                 f"{len(refusees) + len(refuses)} valeur(s) du fichier d'état n'ont "
                 "pas passé le contrôle : celles de ce PC les remplacent.",
             )
-        cible = es.fusionner(self._instantane_local(), reglages, fichiers)
         id_lu = es.identifiant(contenu)
         id_local = str(self._config.get("id_serveur") or "")
+        # Après « Oublier ce serveur » : si c'est le même fichier qu'avant
+        # l'oubli, l'état remis à zéro de ce PC l'emporte (choix du 14/12/2026).
+        id_oubli = str(self._config.get("oubli_id_serveur") or "")
+        apres_oubli = bool(id_oubli) and id_oubli == id_lu
+        if id_oubli and not apres_oubli:
+            # Autre fichier (serveur recréé puis enregistré ailleurs) : repris
+            # normalement, l'oubli n'a plus rien à défaire.
+            self._config.set("oubli_id_serveur", "")
+        base = self._lire_base(id_lu) if id_lu else None
+        cible, gardees = es.fusionner_trois(self._instantane_local(), base,
+                                            reglages, fichiers,
+                                            local_prioritaire=apres_oubli)
         self._id_serveur = id_lu or es.nouvel_identifiant()
         self._revision = es.revision(contenu)
         # Ce que porte le serveur, tel quel : s'il manque une clé ou si une
@@ -185,7 +283,22 @@ class EtatServeurControleur(QObject):
             {k: v for k, v in brut_reglages.items() if k not in es.CLES_SERVEUR},
             {k: v for k, v in brut_fichiers.items() if k not in es.FICHIERS_SERVEUR},
         )
-        change = self._appliquer(cible)
+        if id_lu:
+            self._memoriser_base(self._dernier)
+        else:
+            # Fichier sans identifiant (refait à la main) : on le réécrit.
+            self._dernier = None
+        if apres_oubli:
+            self._evenement("accueil", "Serveur oublié : état remis à zéro sur le serveur",
+                            "info", "L'état enregistré sur le serveur est remplacé par "
+                            "celui de ce PC, remis à zéro.")
+        elif gardees:
+            journal.info("État du serveur : valeurs de ce PC gardées : " + ", ".join(gardees))
+            self._evenement("accueil", "Réglages de ce PC gardés", "info",
+                            f"{len(gardees)} réglage(s) modifié(s) sur ce PC n'avaient "
+                            "pas encore été enregistrés sur le serveur : ils l'emportent "
+                            "et y sont recopiés.")
+        change, reseau = self._appliquer(cible)
         if id_lu and id_lu != id_local:
             # Identifiant connu par le fichier : on le retient (sans relancer de page).
             self._config.set("id_serveur", id_lu)
@@ -195,20 +308,32 @@ class EtatServeurControleur(QObject):
                                 "PC ou une autre installation.")
         if change:
             journal.info("État du serveur : réglages mis à jour depuis le serveur.")
-        return change
+        return change, reseau
 
-    def _appliquer(self, cible: es.Instantane) -> bool:
-        changement = False
+    def _appliquer(self, cible: es.Instantane) -> tuple[bool, bool]:
+        """(quelque chose a changé, des réglages ont changé)."""
+        changement = reglages = False
         valeurs = {cle: valeur for cle, valeur in cible.reglages.items()
                    if self._config.get(cle) != valeur}
         if valeurs:
             self._config.regler_profil(self._profil_id, valeurs)
-            changement = True
+            changement = reglages = True
         for nom, contenu in cible.fichiers.items():
-            if self._lire_fichier(nom) != contenu:
-                ecrire_json(self._chemin_fichier(nom), contenu)
+            if self._lire_fichier(nom) == contenu:
+                continue
+            chemin = self._chemin_fichier(nom)
+            try:
+                if contenu is None:
+                    # Section retirée sur le serveur : le fichier local aussi.
+                    if os.path.exists(chemin):
+                        os.remove(chemin)
+                else:
+                    ecrire_json(chemin, contenu)
                 changement = True
-        return changement
+            except OSError as exc:
+                journal.err(f"État du serveur : {os.path.basename(chemin)} non mis à "
+                            f"jour ({exc}).")
+        return changement, reglages
 
     def _deduire(self, lecture: es.Lecture) -> bool:
         """Copie hors-site : en place seulement si la clé d'envoi existe."""
@@ -317,6 +442,10 @@ class EtatServeurControleur(QObject):
             self._dernier = instantane
             if str(self._config.get("id_serveur") or "") != self._id_serveur:
                 self._config.set("id_serveur", self._id_serveur)
+            self._memoriser_base(instantane)
+            if self._config.get("oubli_id_serveur"):
+                # L'état remis à zéro est arrivé sur le serveur.
+                self._config.set("oubli_id_serveur", "")
             if premiere_fois:
                 self._evenement("accueil", "Réglages du serveur enregistrés sur le serveur",
                                 "reussite", "Tout PC qui s'y connecte les relira.")
@@ -334,15 +463,16 @@ class EtatServeurControleur(QObject):
                 return
             self._conflit_vu = True
             self._evenement(
-                "accueil", "Réglages modifiés entre-temps depuis un autre PC", "probleme",
-                "L'état a été relu depuis le serveur. Refaites votre dernier "
-                "changement s'il n'apparaît pas.",
+                "accueil", "Réglages modifiés entre-temps depuis un autre PC", "info",
+                "L'état a été relu depuis le serveur ; les changements faits sur ce "
+                "PC l'emportent et y sont recopiés.",
             )
             self._lire()
             return
+        self._a_repousser = False
         self._signaler_echec("État du serveur non enregistré",
-                             "Le changement est gardé sur ce PC et sera renvoyé "
-                             "au prochain réglage modifié.")
+                             "Le changement est gardé sur ce PC. Il sera envoyé au "
+                             "prochain changement ou à la prochaine connexion.")
 
     def _signaler_echec(self, titre: str, detail: str) -> None:
         """Une seule fois par connexion : l'historique ne doit pas déborder."""

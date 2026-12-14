@@ -1650,6 +1650,12 @@ class PostgresPage(QWidget):
         return (compte.user, mdp, base, "")
 
     # --------------------------------------------------------- cycle de vie
+    def recharger_donnees_locales(self):
+        """Relit les données du profil gardées en mémoire (état du serveur
+        relu à la connexion, 14/12/2026) : sinon le prochain enregistrement
+        de cette page réécrirait l'ancienne version. Aucune lecture réseau."""
+        self._recharger_comptes()
+
     def showEvent(self, event):
         super().showEvent(event)
         self._recharger_comptes()

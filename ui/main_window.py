@@ -105,6 +105,7 @@ from ui.helpers import (
 )
 from ui.icones import a_svg, icone, logo_pixmap
 from ui.etat_serveur_controleur import EtatServeurControleur
+from core.etat_serveur import chemin_serveur_valide
 from ui.redemarrage_controleur import RedemarrageControleur
 from ui.reglages_application import OngletApplication
 from ui.visite_guidee import TutorielDialog
@@ -1005,10 +1006,14 @@ class SettingsDialog(QDialog):
         stacks = self._stacks_dir.text().strip()
         backup = self._backup_dir.text().strip()
         erreurs = []
-        if not stacks.startswith("/"):
-            erreurs.append("Le dossier des stacks doit être un chemin absolu (« / »).")
-        if not backup.startswith("/"):
-            erreurs.append("Le dossier des sauvegardes doit être un chemin absolu (« / »).")
+        # Même règle que le fichier d'état du serveur (core/etat_serveur.py) :
+        # ces chemins finissent dans des commandes `sudo`.
+        regle = ("doit être un chemin absolu (« / ») fait de lettres sans accent, "
+                 "chiffres et . _ / + @ - (sans espace ni « .. »).")
+        if not chemin_serveur_valide(stacks):
+            erreurs.append("Le dossier des stacks " + regle)
+        if not chemin_serveur_valide(backup):
+            erreurs.append("Le dossier des sauvegardes " + regle)
         if erreurs:
             show_error(self, "Réglages invalides", "\n".join(erreurs))
             return
@@ -2295,9 +2300,16 @@ class MainWindow(QMainWindow):
         self._vignettes = {}
         self._load_pages()
 
-    def _rafraichir_apres_etat_serveur(self):
+    def _rafraichir_apres_etat_serveur(self, reseau: bool = True):
         """Réglages du serveur relus et différents de la copie locale : les
-        pages déjà ouvertes se rafraîchissent (elles relisent la config).
+        pages déjà ouvertes se mettent à jour.
+
+        1. Toute page (onglets des pages composites compris) qui garde des
+           données du profil EN MÉMOIRE les relit (`recharger_donnees_locales`) :
+           sinon son prochain enregistrement réécrirait l'ancienne version,
+           aussitôt renvoyée au serveur (relecture du 14/12/2026).
+        2. `refresh()` (lectures sur le serveur) seulement si des réglages ont
+           changé : les pages ont déjà lancé les leurs à la connexion.
 
         JAMAIS de reconstruction ici (constaté le 14/12/2026) : la connexion
         est ouverte et les pages ont déjà lancé leurs lectures ; détruire les
@@ -2306,6 +2318,17 @@ class MainWindow(QMainWindow):
         """
         for page_id in list(self._loaded_page_ids):
             widget = self._pages.get(page_id)
+            if widget is None:
+                continue
+            for cible in [widget, *widget.findChildren(QWidget)]:
+                recharger = getattr(cible, "recharger_donnees_locales", None)
+                if callable(recharger):
+                    try:
+                        recharger()
+                    except Exception as exc:  # noqa: BLE001 - une page ne bloque pas les autres
+                        journal.err(f"Page {page_id} : données locales non relues : {exc}")
+            if not reseau:
+                continue
             methode = getattr(widget, "refresh", None)
             if callable(methode):
                 try:
@@ -3106,7 +3129,9 @@ class MainWindow(QMainWindow):
             "Sont conservés : adresses, ports, comptes, chemins serveur et préférences. "
             "Les fichiers de clés privées de ce PC ne sont pas supprimés : seul leur "
             "chemin est oublié.\n"
-            "La connexion en cours sera coupée. Le serveur distant n'est pas touché."
+            "La connexion en cours sera coupée. Rien n'est envoyé au serveur maintenant ; "
+            "à la prochaine connexion, l'état que l'application y a enregistré "
+            "(~/.config/gestionnaire-serveur/etat.json) sera remis à zéro de la même façon."
         )
         if not confirm_action(parent_widget, "Oublier ce serveur", description,
                               _ACTION_LOCALE, danger=True):

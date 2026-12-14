@@ -105,6 +105,7 @@ from ui.helpers import (
 from ui.console_interactive import ConsoleInteractive
 from ui.vue_fichiers import VueFichiers
 from core import liste_fichiers as lf
+from core.glances import NOM_CONTENEUR_COLLECTEUR
 from modules import nextcloud as nextcloud_mod
 
 CMD_DOCKER_PS = "docker ps -a --no-trunc --format '{{json .}}'"
@@ -153,9 +154,37 @@ def regrouper_applications(conteneurs, services_declares=()) -> list[Application
     )
 
 
+# Conteneurs FACULTATIFS d'une application : arrêtés, ils ne la rendent pas
+# « partiellement active ». Le seul cas aujourd'hui est le collecteur
+# d'historique de Glances, que l'interrupteur « Garder l'historique sur le
+# serveur » (Supervision) arrête exprès : sans cette exception, couper
+# l'historique faisait passer Glances en orange (« tourne à moitié : 1 sur 2 »).
+# Un conteneur arrêté d'une autre stack (Nextcloud…) reste signalé.
+CONTENEURS_FACULTATIFS = frozenset({NOM_CONTENEUR_COLLECTEUR})
+
+
+def conteneurs_attendus(application: ApplicationVue) -> tuple[ContainerInfo, ...]:
+    """Conteneurs qui DOIVENT tourner pour que l'application soit « active ».
+
+    Retire un conteneur facultatif seulement s'il est arrêté (`exited`) : un
+    collecteur qui redémarre en boucle ou en mauvaise santé reste compté, et
+    signalé. Si l'application ne contenait que lui, rien n'est retiré (une
+    application ne doit jamais se retrouver sans conteneur).
+    """
+    membres = application.conteneurs
+    attendus = tuple(
+        c for c in membres
+        if not (
+            c.name in CONTENEURS_FACULTATIFS
+            and str(c.state or "").strip().casefold() == "exited"
+        )
+    )
+    return attendus or membres
+
+
 def etat_application(application: ApplicationVue) -> tuple[str, str]:
     """Résumé humain et niveau de couleur d'une application."""
-    membres = application.conteneurs
+    membres = conteneurs_attendus(application)
     if any(c.health == "unhealthy" for c in membres):
         return ("dégradée", "danger")
     actifs = sum(1 for c in membres if c.running)
@@ -3704,13 +3733,17 @@ class ApplicationsV1Page(QWidget):
         if declares:
             sous_titre += f" · {declares} service(s) personnalisé(s) associé(s)"
         self._details.setText(sous_titre)
-        actifs_nb = sum(1 for c in application.conteneurs if c.running)
+        # Compte sur les conteneurs attendus : un collecteur arrêté exprès
+        # ne fait pas afficher « 1 actif sur 2 » en orange.
+        attendus = conteneurs_attendus(application)
+        actifs_nb = sum(1 for c in attendus if c.running)
+        nb_attendus = len(attendus)
         self._compte_conteneurs.setText(
             f"{actifs_nb} actif{'s' if actifs_nb > 1 else ''}"
-            + (f" sur {nb}" if actifs_nb != nb else "")
+            + (f" sur {nb_attendus}" if actifs_nb != nb_attendus else "")
         )
         self._compte_conteneurs.setStyleSheet(
-            style_etiquette("ok" if actifs_nb == nb else ("warning" if actifs_nb else ""))
+            style_etiquette("ok" if actifs_nb == nb_attendus else ("warning" if actifs_nb else ""))
         )
         selection = self._conteneurs.currentItem()
         nom_selectionne = selection.data(0, Qt.UserRole) if selection is not None else ""

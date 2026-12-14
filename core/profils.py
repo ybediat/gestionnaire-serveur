@@ -171,6 +171,12 @@ PROFIL_DEFAULTS: dict[str, Any] = {
     "dropbear_host": "",                 # vide → même hôte que la connexion normale
     "dropbear_user": "root",             # compte du dropbear-initramfs (root par convention)
     "dropbear_key_path": "",             # clé privée SSH de la connexion de déverrouillage
+    # État rangé sur le serveur (14/12/2026, core/etat_serveur.py) : identifiant
+    # tiré au sort dans `~/.config/gestionnaire-serveur/etat.json`, tel que ce PC
+    # l'a lu en dernier. Vide = jamais synchronisé (première connexion : le
+    # profil local est recopié sur le serveur). Fichier disparu alors que cet
+    # identifiant est connu = serveur recréé (ou autre compte SSH) : on demande.
+    "id_serveur": "",
 }
 
 # Clés GLOBALES : préférences d'application, communes à tous les serveurs.
@@ -262,6 +268,9 @@ CHAMPS_OUBLIES = (
     "key_path",
     "install_key_path",
     "install_second_key_path",
+    # Identifiant du fichier d'état du serveur : celui d'une machine recréée
+    # n'a plus de sens.
+    "id_serveur",
 )
 
 CHAMPS_CONSERVES = (

@@ -412,8 +412,36 @@ def _deproteger(blob: bytes) -> bytes | None:
 # ============================================================================
 #                          LECTURE / ÉCRITURE JSON
 # ============================================================================
+def est_enveloppe(donnees: Any) -> bool:
+    """`donnees` est-il une enveloppe chiffrée (et non des données) ?"""
+    return isinstance(donnees, dict) and donnees.get(_CLE_MARQUEUR) in _MECANISMES
+
+
+def _ouvrir_enveloppes_imbriquees(donnees: Any) -> Any | None:
+    """Ouvre les enveloppes chiffrées DANS les données (14/12/2026).
+
+    Constat sur un vrai PC : des fichiers du profil contenaient une enveloppe
+    chiffrée elle-même enveloppée. Les modules recevaient alors un dict
+    `{"_protege": …}` au lieu de leurs données, et affichaient une liste vide.
+    None si une enveloppe intérieure ne s'ouvre pas.
+    """
+    for _ in range(4):
+        if not est_enveloppe(donnees):
+            return donnees
+        donnees = _ouvrir_enveloppe(donnees)
+        if donnees is None:
+            return None
+    return None if est_enveloppe(donnees) else donnees
+
+
 def ecrire_json(chemin: str, donnees: Any) -> None:
     """Écrit `donnees` en JSON : protégé si possible, en clair sinon."""
+    if est_enveloppe(donnees):
+        # Jamais une enveloppe dans une enveloppe : on écrit son contenu.
+        ouvert = _ouvrir_enveloppes_imbriquees(donnees)
+        if ouvert is None:
+            raise ValueError("enveloppe chiffrée illisible : rien n'est écrit")
+        donnees = ouvert
     brut = json.dumps(donnees, indent=2, ensure_ascii=False).encode("utf-8")
     contenu: str | None = None
     if protection_disponible():
@@ -435,6 +463,34 @@ def ecrire_json(chemin: str, donnees: Any) -> None:
         os.makedirs(dossier, exist_ok=True)
     with open(chemin, "w", encoding="utf-8") as fh:
         fh.write(contenu)
+    _signaler_ecriture(chemin)
+
+
+# Abonnés aux écritures (14/12/2026) : le contrôleur de l'état du serveur
+# renvoie au serveur ce qui y est rangé dès qu'un fichier du profil change.
+# Un abonné peut être appelé depuis un thread de travail : il ne doit rien
+# faire d'autre que poster un signal Qt (thread-safe). Ses erreurs sont
+# avalées : une écriture locale ne doit jamais échouer à cause de lui.
+_ABONNES_ECRITURE: list = []
+
+
+def abonner_ecriture(rappel) -> None:
+    """`rappel(chemin)` après chaque `ecrire_json` réussi."""
+    if rappel not in _ABONNES_ECRITURE:
+        _ABONNES_ECRITURE.append(rappel)
+
+
+def desabonner_ecriture(rappel) -> None:
+    if rappel in _ABONNES_ECRITURE:
+        _ABONNES_ECRITURE.remove(rappel)
+
+
+def _signaler_ecriture(chemin: str) -> None:
+    for rappel in list(_ABONNES_ECRITURE):
+        try:
+            rappel(chemin)
+        except Exception:  # noqa: BLE001 - voir le commentaire ci-dessus
+            pass
 
 
 def lire_json(chemin: str) -> Any | None:
@@ -459,8 +515,13 @@ def lire_json(chemin: str) -> Any | None:
         if donnees is None:
             _mettre_de_cote(chemin)
             return None
-        if (protection_disponible()
-                and stored.get(_CLE_MARQUEUR) != mecanisme_actif()):
+        imbriquee = est_enveloppe(donnees)
+        if imbriquee:
+            donnees = _ouvrir_enveloppes_imbriquees(donnees)
+            if donnees is None:
+                return None  # fichier laissé tel quel : rien n'est perdu
+        if imbriquee or (protection_disponible()
+                         and stored.get(_CLE_MARQUEUR) != mecanisme_actif()):
             try:
                 ecrire_json(chemin, donnees)
             except OSError:

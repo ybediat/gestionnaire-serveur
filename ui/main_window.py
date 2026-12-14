@@ -104,6 +104,7 @@ from ui.helpers import (
     show_error,
 )
 from ui.icones import a_svg, icone, logo_pixmap
+from ui.etat_serveur_controleur import EtatServeurControleur
 from ui.redemarrage_controleur import RedemarrageControleur
 from ui.reglages_application import OngletApplication
 from ui.visite_guidee import TutorielDialog
@@ -1684,6 +1685,16 @@ class MainWindow(QMainWindow):
             parent_widget=self,
         )
 
+        # État du serveur rangé SUR le serveur (14/12/2026) : relu à chaque
+        # connexion, renvoyé à chaque changement. Voir core/etat_serveur.py.
+        self._etat_serveur_controleur = EtatServeurControleur(
+            config=config,
+            ssh=ssh,
+            parent_widget=self,
+            evenement=self.evenement,
+            rafraichir_pages=self._rafraichir_apres_etat_serveur,
+        )
+
         self._services = AppServices(
             ssh=ssh,
             config=config,
@@ -2283,6 +2294,24 @@ class MainWindow(QMainWindow):
         # Autre serveur : les vignettes de l'ancien n'ont plus de sens.
         self._vignettes = {}
         self._load_pages()
+
+    def _rafraichir_apres_etat_serveur(self):
+        """Réglages du serveur relus et différents de la copie locale : les
+        pages déjà ouvertes se rafraîchissent (elles relisent la config).
+
+        JAMAIS de reconstruction ici (constaté le 14/12/2026) : la connexion
+        est ouverte et les pages ont déjà lancé leurs lectures ; détruire les
+        widgets fait arriver ces réponses sur des objets supprimés. Les pages
+        pas encore ouvertes, elles, se construiront avec les bonnes valeurs.
+        """
+        for page_id in list(self._loaded_page_ids):
+            widget = self._pages.get(page_id)
+            methode = getattr(widget, "refresh", None)
+            if callable(methode):
+                try:
+                    methode()
+                except Exception as exc:  # noqa: BLE001 - une page ne bloque pas les autres
+                    journal.err(f"Page {page_id} non rafraîchie : {exc}")
 
     def _ajouter_intitule_groupe(self, nom: str):
         """Intitulé discret d'un groupe de navigation (masqué en barre réduite)."""

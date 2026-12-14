@@ -109,6 +109,14 @@ SUDO = r"^(?:sudo (?:-S -p '' )?)?"
 
 # (regex, "fichier:<nom>.txt" | texte littéral | fonction sans argument, exit_code)
 FIXTURES: list[tuple[str, object, int]] = [
+    # ── État du serveur rangé sur le serveur (14/12/2026) ──
+    # EN TÊTE : ces scripts contiennent `cat`, `sed` et `mkdir -p`, que des
+    # motifs génériques plus bas captent volontiers. On les reconnaît à leur
+    # marqueur. Lecture : un fichier présent sans aucun réglage (la copie du
+    # profil de simulation est donc gardée, puis renvoyée) et une clé d'envoi
+    # hors-site présente. Écriture : réussite silencieuse.
+    (r"gs-etat-serveur-lecture", "fichier:etat_serveur.txt", 0),
+    (r"gs-etat-serveur-ecriture", "", 0),
     # ── Explorateur du serveur (27/11/2026) ──
     # EN TÊTE : ces scripts gardés contiennent `docker ps` et `echo`, que des
     # motifs génériques plus bas captent volontiers. Rien à dire = réussite.

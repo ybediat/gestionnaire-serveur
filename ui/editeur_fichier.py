@@ -227,9 +227,27 @@ class EditeurFichier(QDialog):
 
         ligne = QHBoxLayout()
         ligne.addWidget(QLabel("Chemin sur le serveur"))
-        self._champ_chemin = QLineEdit()
+        # « Parcourir le serveur… » (22/12/2026) : choisir le fichier dans un
+        # sélecteur en lecture seule ; la saisie à la main reste possible.
+        # Règle FICHIER de core/chemins_serveur.py (un fichier du système n'est
+        # qu'un avertissement, affiché sous le champ).
+        from core import chemins_serveur
+        from ui.champ_emplacement import ChampEmplacement
+
+        config = getattr(self._services, "config", None)
+        if self._racine_autorisee:
+            # Éditeur borné à un dossier : le sélecteur part de là.
+            raccourcis = [("Dossier autorisé", self._racine_autorisee)]
+        elif config is not None:
+            raccourcis = chemins_serveur.raccourcis(config) + [("/etc", "/etc")]
+        else:
+            raccourcis = [("/opt/stacks", "/opt/stacks"), ("/srv", "/srv"), ("/etc", "/etc")]
+        self._champ_chemin = ChampEmplacement(
+            "", self, usage=chemins_serveur.FICHIER, mode="fichier", ssh=self._ssh,
+            raccourcis=raccourcis, depart=self._racine_autorisee or raccourcis[0][1],
+            titre="Choisir le fichier à ouvrir")
         self._champ_chemin.setPlaceholderText("/opt/stacks/wordpress/uploads.ini")
-        self._champ_chemin.returnPressed.connect(self._ouvrir)
+        self._champ_chemin.lineEdit().returnPressed.connect(self._ouvrir)
         self._champ_chemin.textChanged.connect(self._actualiser_commandes)
         ligne.addWidget(self._champ_chemin, 1)
         self._btn_ouvrir = QPushButton("Ouvrir")

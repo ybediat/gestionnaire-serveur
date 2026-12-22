@@ -127,7 +127,7 @@ def _lancer(commande: str):
 
 
 @SHELL_POSIX
-def test_scripts_rejoues_creation_et_suppression(tmp_path):
+def test_scripts_rejoues_creation_et_suppression(tmp_path, tmp_hors_systeme):
     zone = tmp_path / "stacks"
     (zone / "app" / "plein").mkdir(parents=True)
     (zone / "app" / "plein" / ".cache").write_text("x", encoding="utf-8")
@@ -220,7 +220,7 @@ def test_grande_selection_tient_dans_un_argument():
 
 
 @SHELL_POSIX
-def test_grande_selection_rejouee(tmp_path):
+def test_grande_selection_rejouee(tmp_path, tmp_hors_systeme):
     zone = tmp_path / "stacks"
     (zone / "app").mkdir(parents=True)
     fichiers = []

@@ -2297,17 +2297,23 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         if not dossier_stack:
             # Stack créée sans Compose (ou label absent) : on demande plutôt que
             # de supposer `<stacks_dir>/<id>`, qui serait faux une fois sur deux.
-            propose = posixpath.join(str(self._config.get("stacks_dir")), source.id)
-            dossier_stack, ok = QInputDialog.getText(
+            stacks_dir = str(self._config.get("stacks_dir"))
+            propose = posixpath.join(stacks_dir, source.id)
+            # Champ avec « Parcourir le serveur… » (22/12/2026), règle PILE.
+            from core import chemins_serveur
+            from ui.champ_emplacement import demander_emplacement
+
+            dossier_stack = demander_emplacement(
                 self, "Dossier de la stack",
                 "Docker ne dit pas où vit le compose de cette application "
                 "(conteneur créé sans Docker Compose ?).\n"
                 "Dossier de la stack sur le serveur :",
-                text=propose,
+                propose, usage=chemins_serveur.PILE, ssh=self._ssh,
+                contexte={"stacks_dir": stacks_dir},
+                raccourcis=lambda: chemins_serveur.raccourcis(self._config),
             )
-            if not ok or not dossier_stack.strip():
+            if not dossier_stack:
                 return
-            dossier_stack = dossier_stack.strip().rstrip("/")
         parent = posixpath.dirname(dossier_stack) or "/"
         nom_stack = posixpath.basename(dossier_stack)
 

@@ -43,6 +43,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from core import chemins_serveur
 from core.backup_distant import lire_cles_hote, lire_etat_envoi  # noqa: F401 (réexport)
 from core.maria_admin import maria_exec
 from core.postgres_admin import ENV_NAME_RE, pg_exec, pg_user_flag
@@ -172,7 +173,8 @@ _RE_CONTENEUR = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _RE_UTILISATEUR = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,62}")
 # Chemin DANS un conteneur : absolu, caractères sûrs seulement (pas d'espace,
 # pas de guillemet, pas de `$`), même liste blanche que l'état du serveur.
-_RE_CHEMIN = re.compile(r"/[A-Za-z0-9._/+@-]*")
+# Liste partagée avec la règle unique des emplacements (22/12/2026).
+_RE_CHEMIN = chemins_serveur.RE_CHEMIN
 _RE_MDP = re.compile(r"[0-9a-f]{64}")
 
 
@@ -663,21 +665,17 @@ class ElementCoffre:
     pile: str = ""
 
 
-_RE_NOM_PILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-
-
 def valider_dossier_pile(valeur) -> str:
     """Dossier de pile validé : absolu, sans `..`, sans caractère de shell, et
-    dont le dernier nom sert de racine à l'archive (`<nom>/compose.yaml`)."""
+    dont le dernier nom sert de racine à l'archive (`<nom>/compose.yaml`).
+    Règle unique des emplacements (core/chemins_serveur.py), usage PILE."""
     texte = _normaliser(valeur)
     if not texte:
         return ""
-    if not _RE_CHEMIN.fullmatch(texte) or ".." in texte.split("/"):
-        raise ValueError(f"Compose et .env : « {texte} » n'est pas un dossier valide (chemin absolu simple).")
-    propre = posixpath.normpath(texte)
-    if propre == "/" or not _RE_NOM_PILE.fullmatch(posixpath.basename(propre)):
-        raise ValueError(f"Compose et .env : « {texte} » n'est pas un dossier valide.")
-    return propre
+    verdict = chemins_serveur.controler(texte, chemins_serveur.PILE)
+    if not verdict.accepte:
+        raise ValueError(f"Compose et .env : {verdict.message}")
+    return verdict.chemin
 
 
 def _base_depuis_dict(brut) -> BaseCoffre:

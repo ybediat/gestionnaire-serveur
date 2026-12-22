@@ -33,6 +33,7 @@ import shlex
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from core import chemins_serveur
 from core import coffre_cle as cc
 from core import coffre_installation as ci
 from core import coffre_restic as cr
@@ -42,8 +43,6 @@ DEPOT = "principal"
 _SECTION = "@@@COFFRE-RECU"
 # Clé coupée depuis CETTE page, gardée pour « Rétablir » (root, 600).
 FICHIER_CLE_COUPEE = "cle-coupee"
-# Lettres permises dans le dossier du coffre (mêmes que `cs._dossier_second`).
-_RE_DOSSIER = re.compile(r"/[A-Za-z0-9._/+@-]+")
 # Identifiant de version accepté pour « écarter » (hexadécimal de restic).
 _RE_ID_VERSION = re.compile(r"[0-9a-f]{8,64}")
 
@@ -58,8 +57,11 @@ def build_present_cmd() -> str:
 
 
 def valider_dossier(dossier) -> str:
+    """Dossier du coffre LU sur le second serveur (ligne du cron) : le socle de
+    la règle unique (core/chemins_serveur.py) suffit, la valeur a été choisie
+    et contrôlée à l'installation."""
     propre = posixpath.normpath(str(dossier or "").strip())
-    if not _RE_DOSSIER.fullmatch(propre) or propre == "/":
+    if not chemins_serveur.syntaxe_valide(propre):
         raise ValueError("Dossier du coffre invalide sur le second serveur.")
     return propre
 

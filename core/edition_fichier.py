@@ -237,26 +237,18 @@ def valider_chemin(chemin: str) -> str:
     le dossier de ROOT dès que la commande passe par `sudo sh -c` — on écrirait
     alors dans un tout autre fichier que celui affiché.
     """
-    propre = (chemin or "").strip()
-    if not propre:
+    # Règle unique des emplacements (core/chemins_serveur.py, 22/12/2026),
+    # usage FICHIER : le socle sans liste blanche (le chemin est cité par
+    # shlex), « .. » résolu. Un fichier du système n'est qu'un avertissement,
+    # affiché par l'éditeur lui-même.
+    from core import chemins_serveur
+
+    if not chemins_serveur.normaliser(chemin):
         raise ErreurEdition("Indiquez le chemin du fichier à ouvrir.")
-    if propre.startswith("~"):
-        raise ErreurEdition(
-            "Écrivez le chemin en entier plutôt qu'avec « ~ » : par exemple "
-            "/home/votre-compte/stacks/… — avec les droits root, « ~ » désignerait "
-            "le dossier de root, donc un autre fichier que celui que vous visez."
-        )
-    if not propre.startswith("/"):
-        raise ErreurEdition(
-            "Donnez un chemin ABSOLU (il commence par « / »), par exemple "
-            "/opt/stacks/wordpress/uploads.ini — un chemin relatif partirait du "
-            "dossier de connexion, qui n'est pas forcément celui que vous croyez."
-        )
-    if any(caractere in propre for caractere in ("\n", "\r", "\x00")):
-        raise ErreurEdition(
-            "Un chemin de fichier ne contient ni saut de ligne ni octet nul."
-        )
-    return posixpath.normpath(propre)
+    verdict = chemins_serveur.controler(chemin, chemins_serveur.FICHIER)
+    if not verdict.accepte:
+        raise ErreurEdition(verdict.message)
+    return verdict.chemin
 
 
 def dossier_parent(chemin: str) -> str:

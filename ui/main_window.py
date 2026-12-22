@@ -110,7 +110,8 @@ from ui.helpers import (
 )
 from ui.icones import a_svg, icone, logo_pixmap
 from ui.etat_serveur_controleur import EtatServeurControleur
-from core.etat_serveur import chemin_serveur_valide
+from core import chemins_serveur
+from ui.champ_emplacement import ChampEmplacement
 from ui.redemarrage_controleur import RedemarrageControleur
 from ui.reglages_application import OngletApplication
 from ui.visite_guidee import TutorielDialog
@@ -784,10 +785,21 @@ class SettingsDialog(QDialog):
         groups.addWidget(self._group("Connexion", conn))
 
         # --- Chemins serveur ---
+        # « Parcourir le serveur… » (22/12/2026) : choisir sans taper, avec la
+        # règle de core/chemins_serveur.py affichée en direct sous le champ.
+        # La saisie à la main reste possible.
         paths = QFormLayout()
-        self._stacks_dir = QLineEdit(config.get("stacks_dir"))
+        ssh = self._services.ssh
+        self._stacks_dir = ChampEmplacement(
+            config.get("stacks_dir"), self, usage=chemins_serveur.STACKS, ssh=ssh,
+            raccourcis=lambda: chemins_serveur.raccourcis(self._services.config),
+            titre="Dossier des stacks")
         paths.addRow("Dossier des stacks", self._stacks_dir)
-        self._backup_dir = QLineEdit(config.get("backup_dir"))
+        self._backup_dir = ChampEmplacement(
+            config.get("backup_dir"), self, usage=chemins_serveur.SAUVEGARDES, ssh=ssh,
+            contexte=lambda: {"stacks_dir": self._stacks_dir.text().strip()},
+            raccourcis=lambda: chemins_serveur.raccourcis(self._services.config),
+            titre="Dossier des sauvegardes")
         paths.addRow("Dossier des sauvegardes", self._backup_dir)
         groups.addWidget(self._group("Chemins serveur", paths))
 
@@ -1038,17 +1050,20 @@ class SettingsDialog(QDialog):
         stacks = self._stacks_dir.text().strip()
         backup = self._backup_dir.text().strip()
         erreurs = []
-        # Même règle que le fichier d'état du serveur (core/etat_serveur.py) :
-        # ces chemins finissent dans des commandes `sudo`.
-        regle = ("doit être un chemin absolu (« / ») fait de lettres sans accent, "
-                 "chiffres et . _ / + @ - (sans espace ni « .. »).")
-        if not chemin_serveur_valide(stacks):
-            erreurs.append("Le dossier des stacks " + regle)
-        if not chemin_serveur_valide(backup):
-            erreurs.append("Le dossier des sauvegardes " + regle)
+        # Règle unique des emplacements (core/chemins_serveur.py, 22/12/2026) :
+        # ces chemins finissent dans des commandes `sudo`, et ni « / » ni un
+        # dossier du système (/etc, /usr…) ne conviennent.
+        for libelle, champ in (("Dossier des stacks", self._stacks_dir),
+                               ("Dossier des sauvegardes", self._backup_dir)):
+            verdict = champ.verdict()
+            if not verdict.accepte:
+                erreurs.append(f"{libelle} : {verdict.message}")
         if erreurs:
             show_error(self, "Réglages invalides", "\n".join(erreurs))
             return
+        # Valeurs normalisées par la règle (espaces insécables, « / » final…).
+        stacks = self._stacks_dir.verdict().chemin
+        backup = self._backup_dir.verdict().chemin
         config = self._services.config
         try:
             config.set_plusieurs({

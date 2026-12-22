@@ -1105,7 +1105,13 @@ class _GenerationDialog(QDialog):
         layout.addWidget(explication)
 
         form = QFormLayout()
-        self._chemin = QLineEdit(chemin_defaut)
+        # « Parcourir… » (22/12/2026) : le seul champ de fichier du PC qui
+        # n'avait pas de bouton. La saisie à la main reste possible.
+        from ui.champ_emplacement import COTE_PC, PC_ENREGISTRER, ChampEmplacement
+
+        self._chemin = ChampEmplacement(
+            chemin_defaut, self, cote=COTE_PC, mode=PC_ENREGISTRER,
+            titre="Où enregistrer la clé privée")
         form.addRow("Fichier de la clé privée", self._chemin)
         self._nom = QLineEdit()
         self._nom.setPlaceholderText("PC bureau, portable Yannis…")

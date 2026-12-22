@@ -60,7 +60,7 @@ from common_styles import (
     apply_button_style_to_widget,
     apply_title_style_to_label,
 )
-from core import mediatheque, montages, smart
+from core import chemins_serveur, mediatheque, montages, smart
 from custom_widgets import SafeComboBox
 from core.backup_storage import destination_sauvegarde, noms_disque_sauvegarde
 from core.edition_fichier import (
@@ -81,6 +81,7 @@ from modules.disque import (
     parse_lsblk,
     system_disk_name,
 )
+from ui.champ_emplacement import demander_emplacement
 from ui.helpers import (
     CamembertDisque,
     CarteRepliable,
@@ -1018,12 +1019,17 @@ class SectionDisques(QWidget):
     def _demander_point(self, volume, titre: str) -> str | None:
         propose = self._proposer_point(volume)
         while True:
-            point, ok = QInputDialog.getText(
-                self, titre,
-                "Dossier où le disque apparaîtra (sous /mnt/ ou /srv/) :",
-                QLineEdit.Normal, propose,
+            # Champ avec « Parcourir le serveur… » (22/12/2026) : la règle
+            # (sous /mnt ou /srv, dossiers réservés) est affichée en direct et
+            # grise les dossiers interdits du sélecteur.
+            point = demander_emplacement(
+                self, titre, "Dossier où le disque apparaîtra (sous /mnt/ ou /srv/) :",
+                propose, usage=chemins_serveur.POINT_MONTAGE, ssh=self._ssh,
+                contexte=lambda: {"reserves": self._reserves()},
+                raccourcis=[("/mnt", "/mnt"), ("/srv", "/srv")],
+                depart="/mnt",
             )
-            if not ok:
+            if point is None:
                 return None
             try:
                 point = montages.valider_point_montage(point, self._reserves())

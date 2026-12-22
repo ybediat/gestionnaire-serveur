@@ -38,30 +38,23 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from core.backup_storage import destination_sauvegarde
 
 
-_CHEMIN_DONNEES_HOTE = re.compile(r"^/[A-Za-z0-9._/-]+$")
-
-
 def normaliser_chemin_donnees_hote(valeur: str, repli: str) -> str:
-    """Valide un chemin Linux injecte dans une commande et dans un Compose.
+    """Valide un chemin Linux injecté dans une commande et dans un Compose.
 
-    Les espaces, `:`, caracteres de controle et metacaracteres shell sont
-    volontairement refuses : le meme jeton sert a la fois de source d'un bind
+    Les espaces, `:`, caractères de contrôle et métacaractères shell sont
+    volontairement refusés : le même jeton sert à la fois de source d'un bind
     mount YAML et d'argument aux commandes `mkdir`/`chown` du parcours.
-    Une valeur vide conserve le rangement historique donne par ``repli``.
+    Une valeur vide conserve le rangement historique donné par ``repli``.
+
+    Socle de la règle unique (core/chemins_serveur.py, 22/12/2026). Une valeur
+    CHOISIE par l'utilisateur passe en plus par l'usage « racine des données »
+    (voir `chemin_donnees_application`) ; le repli, construit par l'appli à
+    partir du dossier des stacks, n'a besoin que du socle.
     """
-    brut = str(valeur or "").strip() or str(repli or "").strip()
-    if not brut.startswith("/"):
-        raise ValueError("le dossier doit etre un chemin absolu commencant par /")
-    if not _CHEMIN_DONNEES_HOTE.fullmatch(brut):
-        raise ValueError(
-            "le dossier ne peut contenir que des lettres, chiffres, /, ., _ et -"
-        )
-    if ".." in brut.split("/"):
-        raise ValueError("le dossier ne peut pas contenir de segment ..")
-    normalise = posixpath.normpath(brut)
-    if normalise == "/":
-        raise ValueError("la racine / ne peut pas servir de dossier de donnees")
-    return normalise
+    from core import chemins_serveur
+
+    return chemins_serveur.valider_socle(
+        str(valeur or "").strip() or str(repli or "").strip())
 
 
 def chemin_donnees_application(
@@ -75,7 +68,11 @@ def chemin_donnees_application(
     """
     if not actif or not str(racine or "").strip():
         return normaliser_chemin_donnees_hote("", repli)
-    base = normaliser_chemin_donnees_hote(racine, "")
+    from core import chemins_serveur
+
+    # Racine choisie par l'utilisateur : ni dossier du système (/etc, /usr…)
+    # ni /home lui-même (règle unique du 22/12/2026).
+    base = chemins_serveur.valider(racine, chemins_serveur.DONNEES)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", application or ""):
         raise ValueError("nom d'application invalide")
     return posixpath.join(base, application)

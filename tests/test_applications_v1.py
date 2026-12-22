@@ -339,7 +339,7 @@ def test_envoi_dossier_place_et_delai(tmp_path, monkeypatch):
     not __import__("shutil").which("sh") or __import__("os").name == "nt",
     reason="script serveur rejoué seulement sous un shell POSIX",
 )
-def test_envoi_dossier_script_rejoue(tmp_path):
+def test_envoi_dossier_script_rejoue(tmp_path, tmp_hors_systeme):
     """Rejoue le script serveur (sans sudo) dans une fausse zone de stacks."""
     import os
     import shlex
@@ -1193,7 +1193,7 @@ def test_renommage_commande_et_validations():
     not __import__("shutil").which("sh") or __import__("os").name == "nt",
     reason="script serveur rejoué seulement sous un shell POSIX",
 )
-def test_renommage_script_rejoue(tmp_path):
+def test_renommage_script_rejoue(tmp_path, tmp_hors_systeme):
     """Rejoue le script serveur (sans sudo ni Docker) dans une fausse zone de stacks."""
     import shlex
     import subprocess

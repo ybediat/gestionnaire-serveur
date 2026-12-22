@@ -52,7 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from common_styles import COLORS, FONT_PT_TITRE, apply_button_style_to_widget
-from core import services_perso
+from core import chemins_serveur, services_perso
 from core.stats_application import (
     HistoriqueStats,
     NB_POINTS_MAX,
@@ -797,8 +797,13 @@ def motif_suppression_refusee(
         return ""
     if not posixpath.isabs(chemin or ""):
         return "Le chemin de ce stockage n'est pas un chemin absolu : impossible de le vérifier."
-    zone = posixpath.normpath(stacks_dir or "")
-    if not posixpath.isabs(zone) or zone in _DOSSIERS_STACKS_REFUSES:
+    zone = chemins_serveur.propre(stacks_dir or "")
+    # Règle unique (core/chemins_serveur.py, 22/12/2026) : un dossier des
+    # stacks DANS le système (/usr/share/stacks, /var/lib/…) est refusé aussi,
+    # pas seulement les racines elles-mêmes. Un sous-dossier de /root
+    # (/root/stacks, compte SSH root) reste admis, comme dans les Réglages.
+    if (not posixpath.isabs(zone) or zone in _DOSSIERS_STACKS_REFUSES
+            or chemins_serveur.racine_systeme(zone, sous_root=True)):
         return (
             f"Le dossier des stacks déclaré dans les réglages (« {stacks_dir} ») "
             "n'est pas un emplacement sûr : la suppression est désactivée tant "

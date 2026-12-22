@@ -299,12 +299,20 @@ class ActionsCoffre:
             return
 
         while True:
-            dossier, ok = QInputDialog.getText(
+            # « Parcourir le serveur… » sur la connexion au SECOND serveur
+            # (22/12/2026), règle COFFRE_SECOND de core/chemins_serveur.py.
+            from core import chemins_serveur
+            from ui.champ_emplacement import demander_emplacement
+
+            dossier = demander_emplacement(
                 page, "Coffre hors-site : dossier sur le second serveur",
                 "Dossier qui accueillera le coffre sur le second serveur\n"
                 "(idéalement sur son disque de sauvegarde, déjà monté) :",
-                QLineEdit.Normal, dossier_defaut,
+                dossier_defaut, usage=chemins_serveur.COFFRE_SECOND,
+                ssh=lambda: getattr(page, "_ssh_second", None),
+                raccourcis=[("/mnt", "/mnt"), ("/srv", "/srv")],
             )
+            ok = dossier is not None
             if not ok:
                 engine.marquer_echouee(etape.etape_id, "Choix annulé : rien n'a été enregistré.")
                 return

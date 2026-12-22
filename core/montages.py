@@ -710,8 +710,6 @@ def bloquants_demontage(utilisateurs: list[Utilisateur]) -> list[str]:
 #                          POINT DE MONTAGE
 # ============================================================================
 POINT_PAR_DEFAUT = "/mnt/donnees"
-_RACINES_AUTORISEES = ("/mnt", "/srv")
-_POINT_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
 
 
 def valider_point_montage(point: str, reserves: Iterable[str] = ()) -> str:
@@ -721,32 +719,15 @@ def valider_point_montage(point: str, reserves: Iterable[str] = ()) -> str:
     `/etc` cacherait le système lui-même. `reserves` : chemins qu'on ne doit ni
     recouvrir ni englober (dossier des stacks, racine de Docker).
     """
-    brut = (point or "").strip()
-    if not brut.startswith("/"):
-        raise ErreurMontage("Le point de montage doit être un chemin absolu (commençant par /).")
-    if not _POINT_RE.match(brut):
-        raise ErreurMontage(
-            "Lettres, chiffres, « . », « _ », « - » et « / » seulement : pas "
-            "d'espace ni d'accent dans un point de montage."
-        )
-    propre = posixpath.normpath(brut)
-    if ".." in propre.split("/"):
-        raise ErreurMontage("« .. » n'est pas accepté dans un point de montage.")
-    if not any(propre.startswith(r + "/") for r in _RACINES_AUTORISEES):
-        raise ErreurMontage(
-            "Choisissez un dossier SOUS /mnt/ ou /srv/ (par exemple /mnt/donnees) : "
-            "ailleurs, le disque recouvrirait une partie du système."
-        )
-    for reserve in reserves:
-        if not reserve:
-            continue
-        reserve = posixpath.normpath(reserve)
-        if sous(propre, reserve) or sous(reserve, propre):
-            raise ErreurMontage(
-                f"{propre} recouvrirait {reserve}, que l'appli ou Docker utilisent "
-                "déjà : choisissez un autre dossier."
-            )
-    return propre
+    # Règle unique des emplacements (core/chemins_serveur.py, 22/12/2026) :
+    # la même que le sélecteur de dossiers et la saisie à la main.
+    from core import chemins_serveur
+
+    verdict = chemins_serveur.controler(
+        point, chemins_serveur.POINT_MONTAGE, reserves=tuple(reserves))
+    if not verdict.accepte:
+        raise ErreurMontage(verdict.message)
+    return verdict.chemin
 
 
 def point_deja_pris(point: str, devices: list["Device"], fstab: list[LigneFstab]) -> str:

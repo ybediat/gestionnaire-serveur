@@ -46,6 +46,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
+from core import chemins_serveur
 from core.fichiers_proteges import est_enveloppe
 from core.profils import CHAMPS_OUBLIES, PROFIL_DEFAULTS
 
@@ -275,8 +276,8 @@ _RE_JOURS = re.compile(r"[0-6](,[0-6]){0,6}")
 # Chemins (relecture du 14/12/2026) : liste blanche stricte, SANS espace. Ces
 # chemins sont substitués tels quels dans des commandes `sudo` (jetons des
 # parcours) : un `'`, un `;` ou un `$(` venus du fichier du serveur
-# s'exécuteraient en root. Même règle dans la fenêtre Réglages.
-_RE_CHEMIN = re.compile(r"/[A-Za-z0-9._/+@-]*")
+# s'exécuteraient en root. La liste vit désormais dans core/chemins_serveur.py
+# (règle unique du 22/12/2026), partagée avec la fenêtre Réglages.
 # URL Push de Kuma : mêmes raisons (elle finit dans le script de sauvegarde).
 _RE_URL_PUSH = re.compile(r"https?://[A-Za-z0-9._~:/@%+-]+")
 # Contenu des fichiers rangés : bornes larges (une commande de bouton peut être
@@ -294,15 +295,14 @@ def _texte_sain(valeur: str, longueur: int = 512) -> bool:
 
 
 def chemin_serveur_valide(valeur: str) -> bool:
-    """Chemin absolu fait seulement de `A-Z a-z 0-9 . _ / + @ -`, sans `..`.
+    """Chemin absolu fait seulement de `A-Z a-z 0-9 . _ / + @ -`, sans `..` ni
+    la racine seule : le socle de `core.chemins_serveur`, sans règle d'usage.
 
-    Sert au contrôle du fichier d'état ET à la fenêtre Réglages (un chemin
-    refusé ici ne doit pas pouvoir entrer par le PC).
+    Sert au contrôle du fichier d'état : un chemin déjà enregistré y est relu
+    tel quel. La saisie (Réglages, parcours) passe par `chemins_serveur.controler`,
+    plus stricte (dossiers système, dossiers trop larges).
     """
-    valeur = str(valeur or "")
-    if len(valeur) > 512 or not _RE_CHEMIN.fullmatch(valeur):
-        return False
-    return ".." not in valeur.split("/")
+    return chemins_serveur.syntaxe_valide(valeur)
 
 
 def _chemin_sain(valeur: str) -> bool:

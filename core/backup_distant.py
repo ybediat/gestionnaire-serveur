@@ -62,23 +62,12 @@ DOSSIER_TEST_LIAISON = "test-liaison"
 # hors-site » : un échec ne passe plus inaperçu.
 NOM_ETAT_ENVOI = "dernier-envoi"
 
-_RACINES_DISTANTES_INTERDITES = (
-    "/boot", "/dev", "/etc", "/proc", "/run", "/sys", "/usr",
-    # Ajouts de la relecture sécurité du 21/12/2026 : le script de création du
-    # compte fait `chown backupdrop` sur le dossier choisi. Un dossier personnel
-    # (`/root`, `/home/<compte>`) ou système lui donnerait de quoi déposer un
-    # `.ssh/authorized_keys` ou un `.bashrc`, donc sortir du confinement rrsync.
-    "/root", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/snap",
-    "/tmp", "/var/lib", "/var/log", "/var/spool", "/var/cache", "/var/mail",
-    "/var/tmp", "/var/www",
-)
-
-# Dossiers acceptés seulement par leurs SOUS-dossiers : le dossier lui-même
-# contient d'autres choses (comptes, disques montés, logiciels) et ne doit
-# jamais changer de propriétaire. `/home/<compte>` est refusé à part.
-_DOSSIERS_DISTANTS_TROP_LARGES = (
-    "/home", "/srv", "/mnt", "/media", "/opt", "/var",
-)
+# Dossiers système, dossiers trop larges et dossiers personnels refusés : la
+# liste vit désormais dans core/chemins_serveur.py (règle unique du
+# 22/12/2026), usage RECEPTION_SECOND. Rappel de la raison (relecture sécurité
+# du 21/12/2026) : le script de création du compte fait `chown backupdrop` sur
+# le dossier choisi ; un dossier personnel ou système lui donnerait de quoi
+# déposer un `.ssh/authorized_keys` ou un `.bashrc`, donc sortir de rrsync.
 
 
 @dataclass(frozen=True)
@@ -101,40 +90,15 @@ def _sans_guillemets(texte: str) -> str:
 
 
 def normaliser_dossier_distant(valeur: str | None) -> str:
-    """Valide et normalise le dossier de réception choisi sur le serveur B."""
-    brut = str(valeur or "").strip() or DOSSIER_DISTANT_DEFAUT
-    if "\\" in brut:
-        raise ValueError("Utilisez un chemin Linux avec des « / », pas des « \\\\ ».")
-    if "'" in brut or '"' in brut:
-        raise ValueError("Les guillemets ne sont pas autorisés dans ce chemin.")
-    if any(ord(caractere) < 32 or ord(caractere) == 127 for caractere in brut):
-        raise ValueError("Le chemin contient un caractère de contrôle interdit.")
-    if not brut.startswith("/"):
-        raise ValueError("Le dossier doit être un chemin Linux absolu commençant par « / ».")
+    """Valide et normalise le dossier de réception choisi sur le serveur B.
 
-    chemin = posixpath.normpath(brut)
-    if chemin == "/":
-        raise ValueError("La racine « / » ne peut pas servir de dossier de sauvegarde.")
-    if chemin in _DOSSIERS_DISTANTS_TROP_LARGES:
-        raise ValueError(
-            f"« {chemin} » est trop large : choisissez un sous-dossier dédié, "
-            f"par exemple {chemin}/sauvegardes-recues."
-        )
-    if posixpath.dirname(chemin) == "/home":
-        raise ValueError(
-            "Un dossier personnel ne peut pas recevoir les sauvegardes : le compte "
-            "restreint en deviendrait propriétaire. Choisissez par exemple "
-            "/srv/sauvegardes-recues."
-        )
-    if any(
-        chemin == racine or chemin.startswith(racine + "/")
-        for racine in _RACINES_DISTANTES_INTERDITES
-    ):
-        raise ValueError(
-            "Ce chemin appartient à une arborescence système sensible. "
-            "Choisissez par exemple /srv/sauvegardes-recues ou un dossier sous /mnt."
-        )
-    return chemin
+    Vide = dossier par défaut. Règle : `core.chemins_serveur`, usage
+    RECEPTION_SECOND (socle commun + système + trop larges + /home/<compte>).
+    """
+    from core import chemins_serveur
+
+    brut = chemins_serveur.normaliser(valeur) or DOSSIER_DISTANT_DEFAUT
+    return chemins_serveur.valider(brut, chemins_serveur.RECEPTION_SECOND)
 
 
 def normaliser_hote_distant(valeur: str | None) -> str:
@@ -814,7 +778,9 @@ def construire_script_compte_distant(
 
     ancetres = []
     parent = posixpath.dirname(remote_dir)
-    while parent not in ("/", ""):
+    # Borne de sûreté : `dirname("//")` vaut "//", la boucle ne finissait
+    # jamais avant que la règle ramène les barres de tête à une seule.
+    while parent not in ("/", "") and parent != posixpath.dirname(parent):
         ancetres.append(parent)
         parent = posixpath.dirname(parent)
     lignes_traversee = "".join(
@@ -836,6 +802,15 @@ def construire_script_compte_distant(
         # jamais le dossier personnel d'un compte, ni un dossier qui en contient
         # un (`/var` contient `/var/www`…), ni un dossier existant qui
         # appartient à un autre compte que root ou le compte restreint.
+        # Ni lien symbolique dans le chemin (chown et chmod suivraient le lien,
+        # vers /etc par exemple), ni dossier caché (.ssh, .config…).
+        f"if [ \"$(realpath -m -- {d})\" != {d} ]; then\n"
+        f"    echo \"Refus : {_sans_guillemets(remote_dir)} passe par un lien "
+        "symbolique.\" >&2; exit 1\n"
+        "fi\n"
+        f"case {d} in */.*)\n"
+        f"    echo \"Refus : {_sans_guillemets(remote_dir)} est un dossier caché.\" >&2; exit 1;;\n"
+        "esac\n"
         f"if getent passwd | awk -F: -v d={d} "
         "'$6 == d || index($6, d \"/\") == 1 {t = 1} END {exit !t}'; then\n"
         f"    echo \"Refus : {_sans_guillemets(remote_dir)} est (ou contient) le "

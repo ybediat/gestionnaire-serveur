@@ -27,7 +27,8 @@ from dataclasses import dataclass, field, replace
 
 from core import coffre_restic as cr
 from core import coffre_scripts as cs
-from core.backup_distant import normaliser_dossier_distant, normaliser_hote_distant
+from core import chemins_serveur
+from core.backup_distant import normaliser_hote_distant
 from core.backup_storage import DOSSIER_COFFRE_RECU
 from core.kuma import normaliser_url_push
 
@@ -96,16 +97,12 @@ def valider_port(valeur) -> int:
 
 
 def valider_dossier_second(valeur) -> str:
-    """Dossier du coffre sur le second serveur (mêmes règles que la copie
-    rsync : chemin absolu, hors des arborescences système), sans espace :
-    il finit dans des scripts et dans le compose."""
-    dossier = normaliser_dossier_distant(cr._normaliser(valeur) or DOSSIER_SECOND_DEFAUT)
-    if not re.fullmatch(r"/[A-Za-z0-9._/+@-]+", dossier):
-        raise ValueError(
-            "Le dossier ne peut contenir que des lettres sans accent, des chiffres "
-            "et . _ - + @ /"
-        )
-    return dossier
+    """Dossier du coffre sur le second serveur. Règle unique
+    (core/chemins_serveur.py, usage COFFRE_SECOND) : chemin absolu sans espace
+    (il finit dans des scripts et dans le compose), hors des arborescences
+    système, ni dossier trop large ni dossier personnel."""
+    brut = cr._normaliser(valeur) or DOSSIER_SECOND_DEFAUT
+    return chemins_serveur.valider(brut, chemins_serveur.COFFRE_SECOND)
 
 
 def avertissement_nom_dossier(dossier) -> str:
@@ -250,6 +247,11 @@ def build_preparer_recepteur_cmd(dossier) -> str:
     script = (
         "set -e\n"
         "umask 077\n"
+        # Pas de lien symbolique dans le chemin : `chmod 700` suivrait le lien
+        # (vers /etc par exemple). Garde rejouée côté serveur.
+        f"if [ \"$(realpath -m -- {q(d)})\" != {q(d)} ]; then\n"
+        "    echo \"Refus : le dossier du coffre passe par un lien symbolique.\" >&2; exit 1\n"
+        "fi\n"
         f"mkdir -p {q(d + '/donnees')}\n"
         f"chmod 700 {q(d)} {q(d + '/donnees')}\n"
         f"printf '%s' {q(compose_rest_server(d))} > {q(d + '/compose.yaml.tmp')}\n"

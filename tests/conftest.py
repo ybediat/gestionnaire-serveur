@@ -147,3 +147,15 @@ def stream_synchrone(stdout: str, stderr: str, code: int) -> StreamHandleFactice
         handle.line_received.emit(ligne)
     handle.finished.emit(code)
     return handle
+
+
+@pytest.fixture
+def tmp_hors_systeme(monkeypatch):
+    """Les essais qui rejouent un script dans une fausse zone de stacks la
+    posent sous /tmp (tmp_path), que la règle des emplacements range parmi
+    les dossiers du système (core/chemins_serveur.py, 22/12/2026) : on retire
+    /tmp de cette liste pour le seul essai."""
+    from core import chemins_serveur
+
+    monkeypatch.setattr(chemins_serveur, "RACINES_SYSTEME",
+                        tuple(r for r in chemins_serveur.RACINES_SYSTEME if r != "/tmp"))

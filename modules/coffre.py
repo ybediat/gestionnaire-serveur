@@ -63,7 +63,8 @@ from core import coffre_etat as ce
 from core import coffre_installation as ci
 from core import coffre_restic as cr
 from core import coffre_rapatriement as rap
-from core import paquet_app
+from core import chemins_serveur, paquet_app
+from ui.champ_emplacement import ChampEmplacement
 from modules.coffre_cle_ui import CarteCleTunnel
 from modules.coffre_paquets_ui import CartePaquetsRapatries
 from modules.coffre_rapatriement_ui import ActionRapatriement
@@ -178,7 +179,15 @@ class DialogueElement(QDialog):
         formulaire.addRow("", self._texte_bases)
 
         ligne_pile = QHBoxLayout()
-        self._pile = QLineEdit(element.pile if element else "", self)
+        # « Parcourir le serveur… » (22/12/2026), règle PILE ; « Détecter » reste
+        # le geste le plus simple quand le conteneur a été créé par Compose.
+        config = getattr(getattr(parent, "_services", None), "config", None)
+        self._pile = ChampEmplacement(
+            element.pile if element else "", self, usage=chemins_serveur.PILE, ssh=ssh,
+            raccourcis=(lambda: chemins_serveur.raccourcis(config)) if config is not None else (),
+            contexte=lambda: {"stacks_dir": str(config.get("stacks_dir") or "")
+                              if config is not None else ""},
+            titre="Dossier de l'application (compose et .env)")
         self._pile.setPlaceholderText("/opt/stacks/opencloud — vide : compose et .env ne sont pas envoyés")
         self._pile.setToolTip(
             "Dossier de l'application sur le serveur (là où se trouvent son compose et son "

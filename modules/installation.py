@@ -67,7 +67,7 @@ from common_styles import (
     apply_button_style_to_widget,
     apply_title_style_to_label,
 )
-from core import authelia, pangolin, reseaux
+from core import authelia, chemins_serveur, pangolin, reseaux
 from core.lexique import definition as definition_lexique
 from core.cles_ssh import (
     ErreurCles,
@@ -153,6 +153,20 @@ from core.presentation_etape import chapitres, pastilles_etape, ruban_action, si
 from core.ssh import FakeSshService, _Runnable, make_ssh_service
 from modules.coffre_parcours import ActionsCoffre
 from custom_widgets import SafeComboBox
+from ui.champ_emplacement import ChampEmplacement, demander_emplacement
+
+# Dossier de réception choisi avant la règle unique des emplacements (22/12/2026),
+# qui refuse désormais espaces, accents et dossiers cachés.
+EXPLICATION_DOSSIER_DISTANT_REFUSE = (
+    "Le dossier de réception enregistré n'est plus accepté : les chemins du serveur "
+    "n'admettent plus ni espace, ni accent, ni dossier caché. La copie de chaque nuit "
+    "continue d'arriver dans l'ancien dossier tant que cette étape n'est pas refaite. "
+    "Choisissez un nouveau dossier (étape « Choisir le dossier de réception sur le "
+    "second serveur »), puis refaites la création du compte restreint : les nouvelles copies iront dans le nouveau dossier, et les anciennes "
+    "resteront dans l'ancien, sans plus être nettoyées par la durée de conservation. "
+    "Déplacez-les ou supprimez-les vous-même sur le second serveur quand le nouveau "
+    "dossier a reçu une première copie."
+)
 from ui.explications import (
     Depliant,
     VueCommande,
@@ -1402,8 +1416,15 @@ class InstallationPage(QWidget):
 
         self._lbl_apps_data_root = QLabel("Racine des données")
         grid.addWidget(self._lbl_apps_data_root, 6, 0)
-        self._in_apps_data_root = QLineEdit(
-            self._config.get("install_apps_data_root") or ""
+        # « Parcourir le serveur… » (22/12/2026) : actif dès que « Se connecter »
+        # a réussi (le champ est dans le formulaire de connexion lui-même).
+        # Règle DONNEES de core/chemins_serveur.py : ni dossier du système, ni
+        # /home ou /var seuls ; la saisie à la main reste possible avant.
+        self._in_apps_data_root = ChampEmplacement(
+            self._config.get("install_apps_data_root") or "", self,
+            usage=chemins_serveur.DONNEES, ssh=lambda: getattr(self, "_ssh", None),
+            raccourcis=[("/mnt", "/mnt"), ("/srv", "/srv"), ("/opt", "/opt")],
+            depart="/mnt", titre="Racine des données",
         )
         self._in_apps_data_root.setPlaceholderText("ex. /mnt/data")
         self._in_apps_data_root.setToolTip(
@@ -2694,6 +2715,8 @@ class InstallationPage(QWidget):
 
     def _on_etat_connexion(self, etat: str):
         self._btn_connecter.setEnabled(etat != "connexion")
+        # « Parcourir le serveur… » de la racine des données suit la connexion.
+        self._in_apps_data_root.actualiser_etat()
         if etat == "connecté":
             self._lbl_conn.setText("Connecté")
             self._lbl_conn.setStyleSheet(f"color:{COLORS['success']};")
@@ -4902,15 +4925,30 @@ class InstallationPage(QWidget):
         actuel = str(
             self._config.get("backup_remote_dir") or DOSSIER_DISTANT_DEFAUT
         ).strip()
+        question = (
+            "Dossier qui recevra les sauvegardes sur le second serveur.\n"
+            "Si vous ne savez pas quoi choisir, laissez la valeur proposée."
+        )
+        try:
+            normaliser_dossier_distant(actuel)
+        except ValueError:
+            # Valeur d'une installation antérieure, acceptée par l'ancienne règle
+            # (espaces, accents…) : on dit ce que devient l'existant.
+            question = f"{EXPLICATION_DOSSIER_DISTANT_REFUSE}\n\n{question}"
         while True:
-            dossier, ok = QInputDialog.getText(
+            # « Parcourir le serveur… » sur la connexion au SECOND serveur
+            # (22/12/2026) ; grisé tant qu'il n'est pas connecté. Règle :
+            # core/chemins_serveur.py, usage RECEPTION_SECOND.
+            dossier = demander_emplacement(
                 self,
                 "Destination sur le second serveur",
-                "Dossier qui recevra les sauvegardes sur le second serveur.\n"
-                "Si vous ne savez pas quoi choisir, laissez la valeur proposée.",
-                QLineEdit.Normal,
+                question,
                 actuel or DOSSIER_DISTANT_DEFAUT,
+                usage=chemins_serveur.RECEPTION_SECOND,
+                ssh=lambda: getattr(self, "_ssh_second", None),
+                raccourcis=[("/srv", "/srv"), ("/mnt", "/mnt"), ("/opt", "/opt")],
             )
+            ok = dossier is not None
             if not ok:
                 engine.marquer_echouee(
                     etape.etape_id, "Choix du dossier annulé — aucun réglage modifié."
@@ -5124,7 +5162,7 @@ class InstallationPage(QWidget):
         except ValueError as exc:
             engine.marquer_echouee(
                 etape.etape_id,
-                f"Dossier distant invalide : {exc} Relancez l'étape de choix du dossier.",
+                f"Dossier distant refusé : {exc}\n{EXPLICATION_DOSSIER_DISTANT_REFUSE}",
             )
             return
         jours = int(self._config.get("backup_remote_retention_jours") or 30)

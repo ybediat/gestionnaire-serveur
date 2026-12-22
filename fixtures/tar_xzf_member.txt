@@ -1,0 +1,22 @@
+services:
+  listmonk:
+    image: listmonk/listmonk:latest
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    environment:
+      - TZ=Europe/Paris
+    volumes:
+      - ./config.toml:/listmonk/config.toml
+    depends_on:
+      - listmonk_db
+
+  listmonk_db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=listmonk
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      - POSTGRES_DB=listmonk
+    volumes:
+      - ./db:/var/lib/postgresql/data

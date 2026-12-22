@@ -1,0 +1,6 @@
+#jsonl
+{"horodatage": "2026-09-27T09:10:25", "temperature_max": 52.0, "temperature_label": "CPU", "processus": [{"nom": "docker-proxy", "cpu_pct": 12.4, "mem_pct": 3.1}, {"nom": "postgres", "cpu_pct": 8.2, "mem_pct": 6.4}, {"nom": "nextcloud-cron", "cpu_pct": 2.1, "mem_pct": 1.8}]}
+{"horodatage":"2026-09-25T14:32:10","charge_min5":0.31,"charge_pct":7.75,"reseau_rx_kbps":42.0,"reseau_tx_kbps":18.5,"disque_lecture_kbps":12.0,"disque_ecriture_kbps":30.0,"temperature_max":47.0,"temperature_label":"CPU"}
+{"horodatage":"2026-09-25T14:32:30","charge_min5":0.35,"charge_pct":8.75,"reseau_rx_kbps":55.0,"reseau_tx_kbps":20.0,"disque_lecture_kbps":10.0,"disque_ecriture_kbps":28.0,"temperature_max":48.0,"temperature_label":"CPU"}
+{"horodatage":"2026-09-27T09:10:05","charge_min5":0.58,"charge_pct":14.5,"reseau_rx_kbps":1228.0,"reseau_tx_kbps":307.0,"disque_lecture_kbps":240.0,"disque_ecriture_kbps":96.0,"temperature_max":52.0,"temperature_label":"CPU","memoire_pct":38.4,"swap_pct":0.0}
+{"horodatage":"2026-09-27T09:10:25","charge_min5":0.61,"charge_pct":15.25,"reseau_rx_kbps":1258.0,"reseau_tx_kbps":314.0,"disque_lecture_kbps":245.0,"disque_ecriture_kbps":98.0,"temperature_max":52.0,"temperature_label":"CPU","memoire_pct":39.1,"swap_pct":0.0}

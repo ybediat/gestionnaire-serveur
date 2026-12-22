@@ -1,0 +1,11 @@
+ca-certificates
+curl
+docker-ce
+docker-ce-cli
+docker-compose-plugin
+fail2ban
+git
+htop
+openssh-server
+ufw
+unattended-upgrades

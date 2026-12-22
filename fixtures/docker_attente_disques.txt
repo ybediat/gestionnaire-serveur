@@ -1,0 +1,5 @@
+etat=active
+# Écrit par Gestionnaire Serveur (page Stockage, onglet Disques).
+# Docker attend ces disques ; si un disque manque, Docker ne démarre pas.
+[Unit]
+RequiresMountsFor=/mnt/donnees

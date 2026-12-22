@@ -1,0 +1,3 @@
+[Tue Jul 21 03:14:52 2026] php-fpm invoked oom-killer: gfp_mask=0x100cca(GFP_HIGHUSER_MOVABLE), order=0, oom_score_adj=0
+[Tue Jul 21 03:14:52 2026] Out of memory: Killed process 24815 (php-fpm) total-vm:2814520kB, anon-rss:1904712kB, file-rss:0kB, shmem-rss:0kB, UID:33 pgtables:4208kB oom_score_adj:0
+[Wed Jul 22 04:41:08 2026] Out of memory: Killed process 3312 (postgres) total-vm:1203344kB, anon-rss:812004kB, file-rss:0kB, shmem-rss:12kB, UID:999 pgtables:2188kB oom_score_adj:0

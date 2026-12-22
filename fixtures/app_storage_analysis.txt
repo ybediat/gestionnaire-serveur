@@ -1,0 +1,5 @@
+12M	/var/lib/docker/volumes/outil-data/_data
+
+__DF__
+Filesystem Size Used Avail Use% Mounted on
+/dev/sda 100G 60G 40G 60% /var/lib/docker

@@ -1,0 +1,5 @@
+/wordpress|wordpress:7-apache|wordpress|true|web wordpress_network |WORDPRESS_DB_HOST WORDPRESS_DB_NAME WORDPRESS_DB_USER WORDPRESS_DB_PASSWORD PATH
+/wordpress-db|mariadb:12|wordpress|true|wordpress_network |MYSQL_DATABASE MYSQL_USER MYSQL_PASSWORD MYSQL_ROOT_PASSWORD PATH MARIADB_VERSION
+/nextcloud|nextcloud:apache|nextcloud|true|nextcloud_default web |POSTGRES_HOST POSTGRES_USER PATH
+/postgres-nextcloud|postgres:16|nextcloud|true|nextcloud_default |POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB PATH PGDATA
+/opencloud|opencloudeu/opencloud:7|opencloud|true|web |OC_URL PATH

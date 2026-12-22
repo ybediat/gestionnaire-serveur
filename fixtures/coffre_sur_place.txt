@@ -1,0 +1,6 @@
+[20/12/2026 18:30:00] OpenCloud : retour à la version du 19/12/2026 à 04:31
+[20/12/2026 18:30:04] OpenCloud : arrêtée
+[20/12/2026 18:30:04] Envoi au coffre avant restauration : dossiers
+[20/12/2026 18:30:16] Restauration des dossiers
+[20/12/2026 18:30:21] OpenCloud : restaurée
+[20/12/2026 18:30:21] Fin, code 0

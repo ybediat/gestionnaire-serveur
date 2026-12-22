@@ -1,0 +1,1 @@
+Linux srv-domicile 6.8.0-51-generic #52-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux

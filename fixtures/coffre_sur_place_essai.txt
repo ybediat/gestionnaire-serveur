@@ -1,0 +1,9 @@
+@@@SUR-PLACE essai
+exemple /var/lib/opencloud/storage/essai.txt
+nouveaux 12 5242880
+modifies 3 1048576
+supprimes 1 0
+besoin 1 5242880
+@@@SUR-PLACE place
+52428800 /dev/sda1 plein
+@@@SUR-PLACE code 0

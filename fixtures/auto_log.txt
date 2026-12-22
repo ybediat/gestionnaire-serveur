@@ -1,0 +1,18 @@
+[12/07/2026 03:00:01] == Démarrage de la sauvegarde automatique ==
+[12/07/2026 03:02:19] Archive Nextcloud : OK
+[12/07/2026 03:02:33] Dump Postgres Nextcloud : OK
+[12/07/2026 03:02:41] Dump Postgres Logiciel métier : OK
+[12/07/2026 03:02:41] == Fin (code 0) ==
+[15/07/2026 03:00:01] == Démarrage de la sauvegarde automatique ==
+[15/07/2026 03:02:20] Archive Nextcloud : OK
+[15/07/2026 03:02:35] Dump Postgres Nextcloud : OK
+[15/07/2026 03:02:43] Dump Postgres Logiciel métier : OK
+[15/07/2026 03:02:43] == Fin (code 0) ==
+[19/07/2026 03:00:01] == Démarrage de la sauvegarde automatique ==
+[19/07/2026 03:02:14] Archive Nextcloud : OK
+[19/07/2026 03:02:31] Dump Postgres Nextcloud : OK
+[19/07/2026 03:02:44] Dump Postgres Logiciel métier : OK
+[19/07/2026 03:02:44] Rétention : suppression nextcloud_20260712-030002.tar.gz
+[19/07/2026 03:02:44] Rétention : suppression all_20260605-030001.sql.gz
+[19/07/2026 03:02:52] Archive Configuration du serveur : OK
+[19/07/2026 03:02:52] == Fin (code 0) ==

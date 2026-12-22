@@ -1,0 +1,3 @@
+postgres|7981 kB
+nextcloud|412 MB
+listmonk|96 MB

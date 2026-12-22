@@ -1,0 +1,14 @@
+Reading package lists... Done
+Building dependency tree... Done
+Reading state information... Done
+The following NEW packages will be installed:
+  dropbear-initramfs
+0 upgraded, 1 newly installed, 0 to remove and 0 not upgraded.
+Need to get 92 kB of archives.
+Fetched 92 kB in 0s (1 205 kB/s)
+Selecting previously unselected package dropbear-initramfs.
+Unpacking dropbear-initramfs (2022.83-1ubuntu5) ...
+Setting up dropbear-initramfs (2022.83-1ubuntu5) ...
+update-initramfs: deferring update (trigger activated)
+Processing triggers for initramfs-tools (0.142ubuntu25) ...
+update-initramfs: Generating /boot/initrd.img-6.8.0-60-generic

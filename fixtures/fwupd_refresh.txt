@@ -1,0 +1,5 @@
+Updating lvfs
+Downloading…             [ -                                     ]
+Downloading…             [ ***********                           ]
+Downloading…             [ ************************************** ]
+Successfully downloaded new metadata: 3 local devices supported

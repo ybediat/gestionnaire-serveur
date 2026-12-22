@@ -1,0 +1,8 @@
+/dockge|[{"Type":"bind","Source":"/var/run/docker.sock","Destination":"/var/run/docker.sock","Mode":"rw","RW":true,"Propagation":"rprivate"},{"Type":"bind","Source":"/opt/stacks","Destination":"/opt/stacks","Mode":"rw","RW":true,"Propagation":"rprivate"}]
+/npm-app-1|[{"Type":"volume","Name":"npm_data","Source":"/var/lib/docker/volumes/npm_data/_data","Destination":"/data","Driver":"local","Mode":"","RW":true,"Propagation":""}]
+/nextcloud-app-1|[{"Type":"bind","Source":"/mnt/data/nextcloud","Destination":"/var/www/html","Mode":"rw","RW":true,"Propagation":"rprivate"}]
+/nextcloud-cron-1|[{"Type":"bind","Source":"/mnt/data/nextcloud","Destination":"/var/www/html","Mode":"rw","RW":true,"Propagation":"rprivate"}]
+/postgres-db-1|[{"Type":"bind","Source":"/mnt/data/postgres","Destination":"/var/lib/postgresql/data","Mode":"rw","RW":true,"Propagation":"rprivate"},{"Type":"bind","Source":"/etc/localtime","Destination":"/etc/localtime","Mode":"ro","RW":false,"Propagation":"rprivate"}]
+/glance|[{"Type":"bind","Source":"/opt/stacks/glance/glance.yml","Destination":"/app/glance.yml","Mode":"ro","RW":false,"Propagation":"rprivate"}]
+/listmonk-app-1|[{"Type":"volume","Name":"listmonk_uploads","Source":"/var/lib/docker/volumes/listmonk_uploads/_data","Destination":"/listmonk/uploads","Driver":"local","Mode":"","RW":true,"Propagation":""}]
+/watchtower|[{"Type":"bind","Source":"/var/run/docker.sock","Destination":"/var/run/docker.sock","Mode":"ro","RW":false,"Propagation":"rprivate"}]

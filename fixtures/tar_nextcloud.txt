@@ -1,0 +1,13 @@
+config/
+config/config.php
+config/CAN_INSTALL
+data/
+data/yannis/
+data/yannis/files/
+data/yannis/files/Documents/
+data/yannis/files/Documents/notes.md
+data/yannis/files/Photos/
+data/yannis/files/Photos/vacances-2026.jpg
+data/appdata_oc1234abcd/
+data/appdata_oc1234abcd/preview/
+data/.ocdata

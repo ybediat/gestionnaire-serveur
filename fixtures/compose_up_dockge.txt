@@ -1,0 +1,10 @@
+ dockge Pulling
+ a2318d6c47ec Pulling fs layer
+ a2318d6c47ec Download complete
+ dockge Pulled
+ Network dockge_default  Creating
+ Network dockge_default  Created
+ Container dockge  Creating
+ Container dockge  Created
+ Container dockge  Starting
+ Container dockge  Started

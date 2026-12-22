@@ -1,0 +1,2 @@
+/wordpress|wordpress:6-apache|/opt/stacks/wordpress
+/wordpress-db|mariadb:11|/opt/stacks/wordpress

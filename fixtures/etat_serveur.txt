@@ -1,0 +1,11 @@
+cle_distante=oui
+--- etat present
+{
+ "format": 1,
+ "revision": 2,
+ "id": "5f3c9a1e7b2d4c60",
+ "ecrit_le": "14/12/2026 18:00",
+ "note": "Géré par Gestionnaire serveur. Modifiable à la main avec prudence.",
+ "reglages": {},
+ "fichiers": {}
+}

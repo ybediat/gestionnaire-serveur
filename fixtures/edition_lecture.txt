@@ -1,0 +1,9 @@
+TAILLE|118
+SHA|3f2a9c1d7b4e5068a1c2d3e4f5060718293a4b5c6d7e8f90a1b2c3d4e5f60718
+INSCRIPTIBLE|oui
+DEBUT
+; Réglages PHP de la stack (mode simulation)
+file_uploads = On
+upload_max_filesize = 256M
+post_max_size = 256M
+max_execution_time = 600

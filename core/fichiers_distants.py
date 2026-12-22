@@ -507,7 +507,7 @@ class ClientFtp(ClientDistant):
     def supprimer_dossier_vide(self, chemin):
         chemin = normaliser(chemin)
         if self.lister(chemin):
-            raise ErreurFichiers("Ce dossier n'est pas vide : vide-le d'abord "
+            raise ErreurFichiers("Ce dossier n'est pas vide : videz-le d'abord "
                                  "(l'appli ne supprime pas de dossier en bloc).")
         self._appel(self._ftp_ou_erreur().rmd, chemin)
 
@@ -569,7 +569,7 @@ class ClientSftp(ClientDistant):
             _fermer_transport(transport)
             raise ErreurFichiers(
                 f"{exc} Si tu viens de réinstaller ce serveur, supprime son entrée "
-                "dans known_hosts.json (dossier de données de l'appli) puis réessaie."
+                "dans known_hosts.json (dossier de données de l'appli) puis réessayez."
             ) from None
         except paramiko.AuthenticationException:
             _fermer_transport(transport)
@@ -679,7 +679,7 @@ class ClientSftp(ClientDistant):
     def supprimer_dossier_vide(self, chemin):
         chemin = normaliser(chemin)
         if self._appel(self._s().listdir, chemin):
-            raise ErreurFichiers("Ce dossier n'est pas vide : vide-le d'abord "
+            raise ErreurFichiers("Ce dossier n'est pas vide : videz-le d'abord "
                                  "(l'appli ne supprime pas de dossier en bloc).")
         self._appel(self._s().rmdir, chemin)
 
@@ -808,7 +808,7 @@ class ClientFactice(ClientDistant):
         if chemin == "/" or chemin not in self._arbre or self._arbre[chemin] is not None:
             raise ErreurFichiers("Introuvable sur le serveur.")
         if self._enfants(chemin):
-            raise ErreurFichiers("Ce dossier n'est pas vide : vide-le d'abord "
+            raise ErreurFichiers("Ce dossier n'est pas vide : videz-le d'abord "
                                  "(l'appli ne supprime pas de dossier en bloc).")
         del self._arbre[chemin]
 

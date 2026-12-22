@@ -226,7 +226,7 @@ class VueFichiers(QWidget):
         entete.setSectionResizeMode(lf.COL_NOM, QHeaderView.Stretch)
         for colonne in range(1, len(lf.TITRES_COLONNES)):
             entete.setSectionResizeMode(colonne, QHeaderView.ResizeToContents)
-        entete.setToolTip("Clique sur un titre de colonne pour trier la liste.")
+        entete.setToolTip("Cliquez sur un titre de colonne pour trier la liste.")
         self.arbre.setContextMenuPolicy(Qt.CustomContextMenu)
         self.arbre.customContextMenuRequested.connect(self._clic_droit)
         self.arbre.itemDoubleClicked.connect(lambda item, _c: self.ouvrir_demande.emit(item))

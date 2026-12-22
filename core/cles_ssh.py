@@ -446,16 +446,16 @@ def valider_cle_publique(ligne: str) -> str | None:
     """
     texte = (ligne or "").strip()
     if not texte:
-        return "Colle la clé publique : le contenu du fichier « .pub », en une seule ligne."
+        return "Collez la clé publique : le contenu du fichier « .pub », en une seule ligne."
     if _RE_PRIVEE.search(texte):
         return (
-            "Tu as collé ta clé PRIVÉE : elle ne doit jamais quitter ce PC, et rien "
-            "n'a été envoyé au serveur. Colle le fichier « .pub » — une seule ligne, "
+            "Vous avez collé votre clé PRIVÉE : elle ne doit jamais quitter ce PC, et rien "
+            "n'a été envoyé au serveur. Collez le fichier « .pub » — une seule ligne, "
             "qui commence par « ssh-ed25519 » ou « ssh-rsa »."
         )
     if len(texte.splitlines()) > 1:
         return (
-            "Colle une seule ligne. Une clé publique tient sur une ligne ; "
+            "Collez une seule ligne. Une clé publique tient sur une ligne ; "
             "plusieurs lignes, c'est en général une clé privée ou un copier-coller "
             "qui a ramené du texte en trop."
         )
@@ -569,7 +569,7 @@ def motif_refus_revocation(
             "telle quelle, mais doit être retirée à la main."
         )
     if empreinte_session and cle.empreinte == empreinte_session:
-        return "C'est la clé que tu utilises en ce moment : la retirer couperait ta connexion."
+        return "C'est la clé que vous utilisez en ce moment : la retirer couperait votre connexion."
     if len(cles) <= 1 and not permettre_vide:
         return (
             "C'est la dernière clé autorisée : la retirer supprimerait tout accès "
@@ -949,7 +949,7 @@ def generer_paire_ed25519(
         if not reutiliser:
             raise ErreurCles(
                 f"Un fichier existe déjà ici :\n{prive}\n\n"
-                "L'application n'écrase jamais une clé privée. Choisis un autre nom."
+                "L'application n'écrase jamais une clé privée. Choisissez un autre nom."
             )
         # Répare également les clés créées par les anciennes versions : sous
         # Windows leur `chmod(0600)` ne retirait pas les ACL héritées.

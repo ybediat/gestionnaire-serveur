@@ -250,7 +250,5 @@ def test_les_deux_explorateurs_ont_la_meme_barre():
         libelles = re.findall(motif, source)
         positions = [libelles.index(m) for m in barre]
         assert positions == sorted(positions), (fichier, libelles)
-    # Plus de vouvoiement dans l'onglet FTP / SFTP (l'explorateur tutoie).
-    for fichier in ("modules/fichiers.py", "core/fichiers_distants.py"):
-        source = (racine / fichier).read_text(encoding="utf-8")
-        assert not re.search(r"\b(vous|votre|vos)\b", source, re.IGNORECASE), fichier
+    # Le ton (vouvoiement partout, relecture bêta lot 5) est vérifié pour toute
+    # l'appli par tests/test_relecture_beta_lot5.py.

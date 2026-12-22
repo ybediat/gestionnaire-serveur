@@ -871,16 +871,16 @@ def extraire_archive_locale(archive_locale: str, dossier_dest: str) -> list[str]
 
 GUIDE_REPRISE_CONFIG = (
     "— Après une perte de serveur —\n"
-    "1. Réinstalle un serveur de base et Docker (assistant Installation).\n"
-    "2. Recopie sous /opt/stacks/<app>/ les compose.yaml et .env qui te "
+    "1. Réinstallez un serveur de base et Docker (assistant Installation).\n"
+    "2. Recopiez sous /opt/stacks/<app>/ les compose.yaml et .env qui vous "
     "servent, un par un, en les relisant (chemins, images, ports).\n"
     "3. `docker compose up -d` stack par stack — pas toutes en même temps : "
-    "tu repères plus vite ce qui bloque.\n"
-    "4. Reviens sur cette page restaurer les fichiers et bases de chaque "
+    "vous repériez plus vite ce qui bloque.\n"
+    "4. Revenez sur cette page restaurer les fichiers et bases de chaque "
     "application, source par source.\n"
-    "5. Vérifie chaque service comme le rappelle la checklist de fin de "
+    "5. Vérifiez chaque service comme le rappelle la checklist de fin de "
     "restauration.\n\n"
-    "Tu peux aussi laisser l'appli faire les étapes 2 à 4 pour toi : bouton "
+    "Vous pouvez aussi laisser l'appli faire les étapes 2 à 4 pour vous : bouton "
     "« Reconstruire automatiquement (serveur neuf) » en haut de cette page — "
     "elle ne le fait que sur un serveur VÉRIFIÉ vide, jamais sur un fichier "
     "système."
@@ -917,14 +917,14 @@ def verdict_test(resultats: dict) -> tuple[str, str]:
         # brique 58) : un libellé rédigé par l'appelant plutôt que le
         # décompte relationnel ci-dessous, qui ne leur correspond pas.
         return ("ok", f"✔ Sauvegarde restaurable : {detail}. Ce test prouve la "
-                      "restaurabilité TECHNIQUE, pas la cohérence applicative de tes "
+                      "restaurabilité TECHNIQUE, pas la cohérence applicative de vos "
                       "données.")
     bases = int(resultats.get("bases") or 0)
     tables = int(resultats.get("tables") or 0)
     taille = str(resultats.get("taille") or "?")
     return ("ok", f"✔ Sauvegarde restaurable : {bases} base(s), {tables} table(s), "
                   f"{taille} restaurés dans le bac à sable. Ce test prouve la "
-                  "restaurabilité TECHNIQUE, pas la cohérence applicative de tes "
+                  "restaurabilité TECHNIQUE, pas la cohérence applicative de vos "
                   "données.")
 
 
@@ -953,17 +953,17 @@ def checklist_verification(cible: str, date_sauvegarde: str, chemin_securite: st
             "• Stack réinstallée depuis la sauvegarde ? Le dump a remis les "
             "ANCIENS comptes de la base, alors que le `.env` de la stack a été "
             "regénéré : symptôme « erreur de connexion à la base de données ». "
-            "Remède : remets l'ANCIEN `.env` (il est dans la sauvegarde "
+            "Remède : remettez l'ANCIEN `.env` (il est dans la sauvegarde "
             "« Configuration » — « Extraire pour relecture ») puis "
-            "`docker compose up -d` la stack ; ou change le mot de passe du "
+            "`docker compose up -d` la stack ; ou changez le mot de passe du "
             "compte applicatif DANS la base pour qu'il colle au nouveau `.env`."
         )
     lignes += [
-        "• Ouvre le service dans un NAVIGATEUR : la page se charge, la connexion "
+        "• Ouvrez le service dans un NAVIGATEUR : la page se charge, la connexion "
         "fonctionne.",
-        "• Vérifie la présence de fichiers RÉCENTS et de quelques fichiers ANCIENS.",
-        "• Vérifie utilisateurs, partages et applications activées.",
-        "• Lance « occ status » (page Nextcloud) et relis les logs des conteneurs "
+        "• Vérifiez la présence de fichiers RÉCENTS et de quelques fichiers ANCIENS.",
+        "• Vérifiez utilisateurs, partages et applications activées.",
+        "• Lancez « occ status » (page Nextcloud) et relisez les logs des conteneurs "
         "(page Logs) à la recherche d'erreurs.",
         f"• Les données restaurées datent du {date_sauvegarde or '?'} : tout ce qui "
         "a été créé APRÈS cette date est perdu.",
@@ -1235,9 +1235,9 @@ def checklist_fin_reconstruction(resultats: list[dict]) -> list[str]:
         lignes.append("ℹ Les stacks ont été redéployées, mais aucune application "
                       "déclarée n'a été trouvée à restaurer.")
     elif reussites and not echecs:
-        lignes.append("✔ Ton serveur retrouve les données de ses dernières sauvegardes.")
+        lignes.append("✔ Votre serveur retrouve les données de ses dernières sauvegardes.")
     elif reussites:
-        lignes.append("⚠ Ton serveur retrouve une partie de ses données — le reste ci-dessous.")
+        lignes.append("⚠ Votre serveur retrouve une partie de ses données — le reste ci-dessous.")
     else:
         lignes.append("✖ Aucune application n'a pu être restaurée.")
     for r in reussites:
@@ -1252,7 +1252,7 @@ def checklist_fin_reconstruction(resultats: list[dict]) -> list[str]:
         "comme le reste de sa configuration système."
     )
     lignes.append(
-        "• Pour chaque application restaurée, vérifie-la toi-même (navigateur, "
+        "• Pour chaque application restaurée, vérifiez-la vous-même (navigateur, "
         "fichiers récents, utilisateurs, logs) avant de la considérer "
         "opérationnelle — une restauration sans erreur technique n'est pas "
         "une preuve que le service refonctionne."
@@ -1305,7 +1305,7 @@ _PEDAGOGIE = (
     "— Que prouve un test de restauration ? —\n"
     "Que l'archive est lisible en entier et se recharge dans un Postgres de la "
     "même version : la restaurabilité TECHNIQUE. Il ne prouve pas que les données "
-    "qu'elle contient sont celles que tu crois (cohérence applicative).\n\n"
+    "qu'elle contient sont celles que vous croyez (cohérence applicative).\n\n"
     "— Tester ou restaurer ? —\n"
     "Le test se fait dans une stack jetable et isolée : aucun risque, à faire "
     "régulièrement. La restauration réelle ÉCRASE la production : après un "
@@ -1318,7 +1318,7 @@ _PEDAGOGIE = (
     "réappliquée automatiquement : sa destination sur un nouveau serveur n'est "
     "pas connue de l'appli, et certains fichiers (sshd_config, fstab) peuvent "
     "rendre le serveur inaccessible s'ils sont mal recopiés. « Extraire pour "
-    "relecture » la télécharge et la déplie sur CE PC — à toi de recopier ce "
+    "relecture » la télécharge et la déplie sur CE PC — à vous de recopier ce "
     "qui sert, en relisant chaque fichier."
 )
 
@@ -1489,7 +1489,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
 
         # Liste des sauvegardes.
         top = QHBoxLayout()
-        top.addWidget(QLabel("Choisis une sauvegarde :"))
+        top.addWidget(QLabel("Choisissez une sauvegarde :"))
         top.addStretch(1)
         self._reload_btn = QPushButton("Rafraîchir")
         apply_button_style_to_widget(self._reload_btn, "reload")
@@ -1649,7 +1649,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             "Une restauration écrit encore sur le serveur ("
             + ", ".join(f"« {m.libelle or '?'} »" for m in vivantes)
             + "). Attendez sa fin : le résultat s'affiche en haut de cette page "
-            "(« Recharger » pour le relire). Rien n'a été lancé.")
+            "(« Rafraîchir » pour le relire). Rien n'a été lancé.")
         return True
 
     def _effacer_marques(self):
@@ -1885,7 +1885,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             "n'apparaissent pas ci-dessous. Cause habituelle : un dossier "
             "déposé en root (copie depuis une clé USB avec sudo) que le compte "
             "SSH ne peut pas ouvrir — rends-le lui lisible "
-            "(`sudo chown -R $USER: <dossier>`) puis rafraîchis."
+            "(`sudo chown -R $USER: <dossier>`) puis rafraîchissez."
         )
         self._avert_listing.setVisible(True)
 
@@ -1903,7 +1903,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 "Aucune sauvegarde trouvée localement. Une copie existe "
                 "peut-être sur le second serveur : page Sauvegardes → onglet "
                 "Destination → « Récupérer depuis le second serveur », puis "
-                "reviens ici."
+                "revenez ici."
             )
         self._hint_distant.setVisible(montre)
 
@@ -2062,7 +2062,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             return (None, None,
                     f"Le compte « {compte.libelle or compte.id} » n'a son mot de passe "
                     "que dans le coffre : impossible ici (le canal de saisie est déjà "
-                    "utilisé par le fichier à restaurer). Renseigne la « variable "
+                    "utilisé par le fichier à restaurer). Renseignez la « variable "
                     "d'environnement » du compte (ex. POSTGRES_PASSWORD).")
         return (source, compte, None)
 
@@ -2240,7 +2240,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         if self._ssh.is_connected():
             return True
         show_error(self, "Non connecté",
-                   "Connecte-toi au serveur (menu Fichier → Se connecter) avant de restaurer.")
+                   "Connectez-vous au serveur (menu Fichier → Se connecter) avant de restaurer.")
         return False
 
     def _ensure_home(self, then):
@@ -2276,7 +2276,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         if not local.endswith(backup_manifest.SUFFIXE_PAQUET):
             show_error(
                 self, "Format non pris en charge",
-                "Choisis un fichier .gsbackup produit par Gestionnaire Serveur.",
+                "Choisissez un fichier .gsbackup produit par Gestionnaire Serveur.",
             )
             return
         try:
@@ -2294,7 +2294,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 self,
                 "Sauvegarde non reconnue",
                 "Le nom de ce fichier ne correspond à aucune sauvegarde connue. "
-                "Pour une archive applicative, déclare d’abord sa source dans "
+                "Pour une archive applicative, déclarez d’abord sa source dans "
                 "Sauvegardes → Sources, sans renommer le fichier téléchargé.",
             )
             return
@@ -2558,7 +2558,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 self._importer_abandonner(
                     "Importer depuis le coffre hors-site",
                     "Le disque de sauvegarde n'est pas monté : les versions rapatriées sont "
-                    "dessus. Ouvre-le depuis la page Sauvegardes, puis réessaie.",
+                    "dessus. Ouvrez-le depuis la page Sauvegardes, puis réessayez.",
                 )
                 return
             self._importer_lister_support(support)
@@ -2581,7 +2581,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             show_error(
                 self, "Recherche des supports",
                 "Impossible d'identifier le disque système. Par sécurité, aucun "
-                "disque n'est proposé. Rebranche le support puis réessaie.",
+                "disque n'est proposé. Rebranchez le support puis réessayez.",
             )
             return
         self._ssh.run_async(
@@ -2602,7 +2602,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             show_error(
                 self, "Aucun support externe trouvé",
                 "Branche sur le SERVEUR la clé USB ou le disque contenant le paquet, "
-                "attends quelques secondes, puis réessaie. Tu n'as rien à monter ni "
+                "attendez quelques secondes, puis réessayez. Vous n'avez rien à monter ni "
                 "aucun chemin à saisir.",
             )
             return
@@ -2698,7 +2698,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 source_montage, support, mount_dev.fstype
             )
             nettoyages = [
-                ("Démontage du support (tu pourras le débrancher)",
+                ("Démontage du support (vous pourrez le débrancher)",
                  build_safe_umount_cmd(source_montage, support)),
             ]
         commandes += [
@@ -2776,13 +2776,13 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             self._importer_abandonner(
                 "Importer depuis le coffre hors-site",
                 f"Le dossier des versions rapatriées ({support}) n'a pas pu être lu. Vérifie "
-                "la connexion et les droits de ce dossier, puis réessaie.",
+                "la connexion et les droits de ce dossier, puis réessayez.",
             )
             return
         if not chemins and self._import_coffre:
             self._importer_abandonner(
                 "Importer depuis le coffre hors-site",
-                "Aucune version à l'ancien format. Une version que tu viens de rapatrier "
+                "Aucune version à l'ancien format. Une version que vous venez de rapatrier "
                 "est directement dans la liste de cette page, sous « Versions rapatriées "
                 "du coffre » : il n'y a rien à importer.",
             )
@@ -2794,7 +2794,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 "Un paquet est un dossier contenant un fichier "
                 f"« …{paquet_app.SUFFIXE_MANIFESTE} », écrit par « Emporter cette "
                 "application… » depuis la page Sauvegardes de l'autre serveur. "
-                "Vérifie que tu as choisi le bon support."
+                "Vérifiez que vous avez choisi le bon support."
                 + (("\n\n" + (result.stderr or "").strip()) if result.exit_code != 0 else ""),
             )
             return
@@ -2984,8 +2984,8 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                          "(les fichiers actuels sont copiés en .bak-<date>)")
         texte += [
             "",
-            "Ce que l'import NE fait PAS : démarrer la stack (fais-le dans Dockge, "
-            "quand tu es prêt) ni restaurer les données — la restauration reste un "
+            "Ce que l'import NE fait PAS : démarrer la stack (faites-le dans Dockge, "
+            "quand vous êtes prêt) ni restaurer les données — la restauration reste un "
             "geste à part, sur cette page, une fois le conteneur en route.",
             "",
             "À savoir avant :",
@@ -3000,7 +3000,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             texte.insert(
                 -1,
                 f"Le paquet rapatrié reste dans {posixpath.dirname(ctx['chemin'])} : "
-                "une fois la restauration réussie, supprime-le depuis la page « Coffre "
+                "une fois la restauration réussie, supprimez-le depuis la page « Coffre "
                 "hors-site » (« Versions rapatriées ») pour libérer la place.",
             )
         if self._import_coffre and source_changee:
@@ -3073,12 +3073,12 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         verdict = [
             f"✔ Paquet « {nom} » importé sur ce serveur.",
             "",
-            "À toi de jouer, dans cet ordre :",
-            "  1. démarre (ou redémarre) la stack dans Dockge — l'appli ne le fait "
-            "pas à ta place : selon l'application, c'est un moment à surveiller ;",
-            "  2. reviens ici, choisis les fichiers importés dans la liste "
-            "ci-dessus et restaure-les (données puis base) ;",
-            "  3. suis la checklist affichée en fin de restauration.",
+            "À vous de jouer, dans cet ordre :",
+            "  1. démarrez (ou redémarrez) la stack dans Dockge — l'appli ne le fait "
+            "pas à votre place : selon l'application, c'est un moment à surveiller ;",
+            "  2. revenez ici, choisissez les fichiers importés dans la liste "
+            "ci-dessus et restaurez-les (données puis base) ;",
+            "  3. suivez la checklist affichée en fin de restauration.",
         ]
         niveau = "ok"
         if erreur_nettoyage:
@@ -3240,7 +3240,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             self._reselect(fichiers[0].path)
         self._console.append_line("✔ Paquet ouvert, sans copie supplémentaire.")
         self._console.append_line(
-            "→ ses composantes sont dans la liste : choisis-en une, puis teste-la ou "
+            "→ ses composantes sont dans la liste : choisissez-en une, puis testez-la ou "
             "restaure-la. Son empreinte est vérifiée à ce moment-là.")
 
     def _ouvrir_version_coffre(self, entry: BackupEntry, manifeste: dict, echec):
@@ -3264,14 +3264,14 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         if ancienne is not None and ancienne != source and QMessageBox.question(
             self, "Réglages différents",
             f"« {ancienne.libelle or ancienne.id} » est déjà déclarée dans les sources de "
-            "sauvegarde, avec d'autres réglages que ceux de cette version (modifiés par toi, ou "
+            "sauvegarde, avec d'autres réglages que ceux de cette version (modifiés par vous, ou "
             "venus d'une autre version).\n\nPour ouvrir cette version, ses propres réglages "
             "doivent les remplacer. Continuer ?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) != QMessageBox.Yes:
             self._busy = False
             self._update_buttons()
-            self._console.append_line("Version non ouverte : tes réglages sont inchangés.")
+            self._console.append_line("Version non ouverte : vos réglages sont inchangés.")
             return
         if ancienne != source:
             # Une autre version de la même application décrivait autre chose :
@@ -3299,7 +3299,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             self._reselect(fichiers[0].path)
         self._console.append_line("✔ Version ouverte, sans copie supplémentaire.")
         self._console.append_line(
-            "→ ses fichiers sont dans la liste : choisis-en un, puis teste-le ou restaure-le. "
+            "→ ses fichiers sont dans la liste : choisissez-en un, puis testez-le ou restaurez-le. "
             "Son empreinte est vérifiée à ce moment-là.")
         if len(fichiers) > 1:
             self._console.append_line("→ pour tout restaurer : les dossiers d'abord, puis la base.")
@@ -3365,9 +3365,9 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 self._afficher_verdict("ok", [
                     f"✔ Compose et .env de « {nom} » remis dans {dossier}.", "",
                     "La suite, dans cet ordre :",
-                    "  1. démarre la stack dans Dockge (ou redémarre-la) ;",
-                    "  2. reviens ici : les fichiers de cette version sont dans la liste, "
-                    "restaure les dossiers, puis la base s'il y en a une.",
+                    "  1. démarrez la stack dans Dockge (ou redémarrez-la) ;",
+                    "  2. revenez ici : les fichiers de cette version sont dans la liste, "
+                    "restaurez les dossiers, puis la base s'il y en a une.",
                 ])
             self._evenement(
                 f"Compose et .env de « {nom} » " + ("non remis en place" if erreur else "remis en place"),
@@ -3512,7 +3512,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 "Place disque",
                 "df -h /var/lib/docker",
                 pourquoi="La restauration de test consomme l'équivalent du volume des "
-                         "données dans /var/lib/docker : vérifie qu'il reste large.",
+                         "données dans /var/lib/docker : vérifiez qu'il reste large.",
                 traiter=lambda out, c: (self._console.append_line(out.rstrip()) or None),
             ),
         ]
@@ -3523,8 +3523,8 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 show_error(self, "Cible Postgres",
                            (refus or "Aucune source avec une base Postgres.")
                            + "\n\nSans elle, impossible de détecter l'image de "
-                             "prod du bac à sable : complète la source (page "
-                             "Sauvegardes) ou renseigne « restore_pg_image ».")
+                             "prod du bac à sable : complétez la source (page "
+                             "Sauvegardes) ou renseignez « restore_pg_image ».")
                 return
             etapes.append(_Etape(
                 "Image Postgres de production",
@@ -3621,7 +3621,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         else:
             etapes.append(_Etape(
                 "Stack de test conservée (réglage restore_test_keep)",
-                pourquoi="Pense à la démonter toi-même une fois le débogage fini.",
+                pourquoi="Pensez à la démonter vous-même une fois le débogage fini.",
                 toujours=True,
             ))
 
@@ -3655,7 +3655,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 "Place disque",
                 "df -h /var/lib/docker",
                 pourquoi="La restauration de test consomme l'équivalent du volume des "
-                         "données dans /var/lib/docker : vérifie qu'il reste large.",
+                         "données dans /var/lib/docker : vérifiez qu'il reste large.",
                 traiter=lambda out, c: (self._console.append_line(out.rstrip()) or None),
             ),
         ]
@@ -3666,8 +3666,8 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 show_error(self, "Cible MariaDB",
                            (refus or "Aucune source avec une base MariaDB.")
                            + "\n\nSans elle, impossible de détecter l'image de "
-                             "prod du bac à sable : complète la source (page "
-                             "Sauvegardes) ou renseigne « restore_maria_image ».")
+                             "prod du bac à sable : complétez la source (page "
+                             "Sauvegardes) ou renseignez « restore_maria_image ».")
                 return
             etapes.append(_Etape(
                 "Image MariaDB de production",
@@ -3756,7 +3756,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         else:
             etapes.append(_Etape(
                 "Stack de test conservée (réglage restore_test_keep)",
-                pourquoi="Pense à la démonter toi-même une fois le débogage fini.",
+                pourquoi="Pensez à la démonter vous-même une fois le débogage fini.",
                 toujours=True,
             ))
 
@@ -3790,7 +3790,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 "Place disque",
                 "df -h /var/lib/docker",
                 pourquoi="La restauration de test consomme l'équivalent du volume des "
-                         "données dans /var/lib/docker : vérifie qu'il reste large.",
+                         "données dans /var/lib/docker : vérifiez qu'il reste large.",
                 traiter=lambda out, c: (self._console.append_line(out.rstrip()) or None),
             ),
         ]
@@ -3801,8 +3801,8 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 show_error(self, "Cible MongoDB",
                            (refus or "Aucune source avec une base MongoDB.")
                            + "\n\nSans elle, impossible de détecter l'image de "
-                             "prod du bac à sable : complète la source (page "
-                             "Sauvegardes) ou renseigne « restore_mongo_image ».")
+                             "prod du bac à sable : complétez la source (page "
+                             "Sauvegardes) ou renseignez « restore_mongo_image ».")
                 return
             etapes.append(_Etape(
                 "Image MongoDB de production",
@@ -3869,7 +3869,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         else:
             etapes.append(_Etape(
                 "Stack de test conservée (réglage restore_test_keep)",
-                pourquoi="Pense à la démonter toi-même une fois le débogage fini.",
+                pourquoi="Pensez à la démonter vous-même une fois le débogage fini.",
                 toujours=True,
             ))
 
@@ -3904,7 +3904,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 "Place disque",
                 "df -h /var/lib/docker",
                 pourquoi="La restauration de test consomme l'équivalent du volume des "
-                         "données dans /var/lib/docker : vérifie qu'il reste large.",
+                         "données dans /var/lib/docker : vérifiez qu'il reste large.",
                 traiter=lambda out, c: (self._console.append_line(out.rstrip()) or None),
             ),
         ]
@@ -3915,8 +3915,8 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 show_error(self, "Cible Redis",
                            (refus or "Aucune source avec une base Redis.")
                            + "\n\nSans elle, impossible de détecter l'image de "
-                             "prod du bac à sable : complète la source (page "
-                             "Sauvegardes) ou renseigne « restore_redis_image ».")
+                             "prod du bac à sable : complétez la source (page "
+                             "Sauvegardes) ou renseignez « restore_redis_image ».")
                 return
             etapes.append(_Etape(
                 "Image Redis de production",
@@ -3998,7 +3998,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         else:
             etapes.append(_Etape(
                 "Stack de test conservée (réglage restore_test_keep)",
-                pourquoi="Pense à la démonter toi-même une fois le débogage fini.",
+                pourquoi="Pensez à la démonter vous-même une fois le débogage fini.",
                 toujours=True,
             ))
 
@@ -4032,7 +4032,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 "Place disque",
                 "df -h /var/lib/docker",
                 pourquoi="La restauration de test consomme l'équivalent du volume des "
-                         "données dans /var/lib/docker : vérifie qu'il reste large.",
+                         "données dans /var/lib/docker : vérifiez qu'il reste large.",
                 traiter=lambda out, c: (self._console.append_line(out.rstrip()) or None),
             ),
         ]
@@ -4043,8 +4043,8 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 show_error(self, "Cible InfluxDB",
                            (refus or "Aucune source avec une base InfluxDB.")
                            + "\n\nSans elle, impossible de détecter l'image de "
-                             "prod du bac à sable : complète la source (page "
-                             "Sauvegardes) ou renseigne « restore_influx_image ».")
+                             "prod du bac à sable : complétez la source (page "
+                             "Sauvegardes) ou renseignez « restore_influx_image ».")
                 return
             etapes.append(_Etape(
                 "Image InfluxDB de production",
@@ -4111,7 +4111,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         else:
             etapes.append(_Etape(
                 "Stack de test conservée (réglage restore_test_keep)",
-                pourquoi="Pense à la démonter toi-même une fois le débogage fini.",
+                pourquoi="Pensez à la démonter vous-même une fois le débogage fini.",
                 toujours=True,
             ))
 
@@ -4440,7 +4440,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         saisie, ok = QInputDialog.getText(
             self, "Confirmation finale",
             f"Les données actuelles ({cible_txt}) vont être remplacées.\n"
-            "Tape RESTAURER (en majuscules) pour lancer :",
+            "Tapez RESTAURER (en majuscules) pour lancer :",
         )
         if not ok or saisie.strip() != "RESTAURER":
             if ok:
@@ -4482,7 +4482,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             _Etape(
                 "Sauvegarde de sécurité de l'état actuel",
                 cmd_securite,
-                pourquoi="Si la restauration se passe mal, c'est CE fichier qui te "
+                pourquoi="Si la restauration se passe mal, c'est CE fichier qui vous "
                          "sauve. Échec ici = arrêt complet, rien n'est restauré. Le "
                          "fichier produit est relu (gzip -t) avant d'aller plus "
                          "loin : un filet non vérifié n'est pas un filet.",
@@ -4606,8 +4606,8 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             lignes.append("Les données sont à moitié restaurées : l'application est laissée "
                           "ARRÊTÉE (Nextcloud reste en maintenance). Si la connexion a été "
                           "perdue, l'écriture a pu continuer sur le serveur : son résultat "
-                          "s'affiche en haut de cette page. Ensuite, relance la même "
-                          "restauration, ou restaure la sauvegarde de sécurité "
+                          "s'affiche en haut de cette page. Ensuite, relancez la même "
+                          "restauration, ou restaurez la sauvegarde de sécurité "
                           f"{ctx.get('securite', '?')}, avant de redémarrer l'application.")
             niveau = "danger"
         elif echec and not self._ecriture_lancee:
@@ -4618,12 +4618,12 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         elif echec:
             lignes.append(f"✖ Restauration INTERROMPUE : {echec}")
             lignes.append("Les données sont restaurées, mais une étape suivante a échoué "
-                          "(redémarrage, maintenance) : vérifie IMMÉDIATEMENT, la sauvegarde "
-                          "de sécurité est ton retour en arrière.")
+                          "(redémarrage, maintenance) : vérifiez IMMÉDIATEMENT, la sauvegarde "
+                          "de sécurité est votre retour en arrière.")
             niveau = "danger"
         else:
             lignes.append("Restauration terminée sans erreur technique. Ce n'est PAS "
-                          "une preuve que le service refonctionne : vérifie toi-même, "
+                          "une preuve que le service refonctionne : vérifiez vous-même, "
                           "point par point :")
             niveau = "warning"
         lignes.append("")
@@ -4706,8 +4706,8 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         self._console.append_line(GUIDE_REPRISE_CONFIG)
         self._afficher_verdict("ok", [
             f"✔ Configuration dépliée sur ce PC : {dossier}",
-            "Rien n'a été modifié sur le serveur — relis chaque fichier et "
-            "recopie toi-même ce qui te sert (voir la console ci-dessous).",
+            "Rien n'a été modifié sur le serveur — relisez chaque fichier et "
+            "recopiez vous-même ce qui vous sert (voir la console ci-dessous).",
         ])
         self._evenement(f"Configuration extraite pour relecture : {entry.filename}",
                         "reussite", f"dépliée dans {dossier}")
@@ -4734,11 +4734,11 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         box.setWindowTitle("Reconstruire automatiquement")
         box.setIcon(QMessageBox.Information)
         box.setText(
-            "Ce bouton redéploie automatiquement tes applications et restaure "
-            "leurs données à partir de tes sauvegardes."
+            "Ce bouton redéploie automatiquement vos applications et restaure "
+            "leurs données à partir de vos sauvegardes."
         )
         box.setInformativeText(
-            "Si tu préfères comprendre et faire chaque étape toi-même, ouvre "
+            "Si vous préférez comprendre et faire chaque étape vous-même, ouvrez "
             "plutôt l'Assistant d'installation → fiches d'usage → « Reprendre "
             "après avoir perdu son serveur ».\n\n"
             "⚠️ À utiliser UNIQUEMENT sur un serveur tout juste reconstruit "
@@ -4886,7 +4886,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             return
         saisie, ok = QInputDialog.getText(
             self, "Confirmation finale",
-            "Tape RECONSTRUIRE (en majuscules) pour lancer :",
+            "Tapez RECONSTRUIRE (en majuscules) pour lancer :",
         )
         if not ok or saisie.strip() != "RECONSTRUIRE":
             if ok:

@@ -40,5 +40,5 @@ def test_message_droits_contient_les_elements_pedagogiques():
 
 def test_message_droits_defauts_surs_sans_user_ni_stderr():
     msg = message_droits("/backup", "")
-    assert "ton utilisateur" in msg
-    assert "sudo chown -R ton utilisateur /backup" in msg
+    assert "votre utilisateur" in msg
+    assert "sudo chown -R votre utilisateur /backup" in msg

@@ -100,7 +100,7 @@ class DialogueTheme(QDialog):
         racine = QVBoxLayout(self)
         racine.setContentsMargins(20, 18, 20, 16)
         racine.setSpacing(14)
-        intro = QLabel("Choisis l'apparence de l'application.")
+        intro = QLabel("Choisissez l'apparence de l'application.")
         intro.setStyleSheet(f"color:{COLORS['text_secondary']};")
         racine.addWidget(intro)
 
@@ -140,7 +140,7 @@ class DialogueTheme(QDialog):
 
         note = QLabel(
             "Le nouveau thème s'applique au prochain lancement de l'application. "
-            "En redémarrant maintenant, le mot de passe maître te sera redemandé "
+            "En redémarrant maintenant, le mot de passe maître vous sera redemandé "
             "si le verrou est activé."
         )
         note.setWordWrap(True)

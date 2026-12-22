@@ -349,6 +349,35 @@ def hote_normalise(hote) -> str:
     return texte.strip("[]").rstrip(".").casefold()
 
 
+def connexion_preremplie(lire) -> dict | None:
+    """Valeurs à proposer dans la carte « Serveur principal » (M8, 22/12/2026).
+
+    `lire(cle)` lit la config du serveur actif. Si l'utilisateur n'a encore
+    rien enregistré pour Installation & guides (`install_host` vide), on
+    propose le serveur de l'application (Réglages) : hôte, port, compte et
+    chemin de clé. Jamais de mot de passe. Rien à proposer (None) si une
+    connexion dédiée existe déjà ou si les Réglages n'ont pas d'hôte.
+    """
+    def texte(cle):
+        return unicodedata.normalize("NFKC", str(lire(cle) or "")).strip()
+
+    if texte("install_host"):
+        return None
+    hote = texte("host")
+    if not hote:
+        return None
+    try:
+        port = int(texte("port") or 22)
+    except ValueError:
+        port = 22
+    return {
+        "host": hote,
+        "port": str(port),
+        "user": texte("user"),
+        "key": texte("key_path"),
+    }
+
+
 def doit_revenir_a_preparer(
     *,
     primaire_connecte: bool,
@@ -1247,7 +1276,7 @@ class InstallationPage(QWidget):
         if petit and self._connexions_empilees:
             self._layout_connexions_empile.removeWidget(self._carte_primaire)
             self._layout_connexions_empile.removeWidget(self._carte_second)
-            self._tabs_connexion.addTab(self._carte_primaire, "Serveur Primaire")
+            self._tabs_connexion.addTab(self._carte_primaire, "Serveur principal")
             self._tabs_connexion.addTab(self._carte_second, "Second serveur")
             self._carte_primaire.setVisible(True)
             self._carte_second.setVisible(True)  # visibilité de l'ONGLET corrigée plus bas
@@ -1292,14 +1321,26 @@ class InstallationPage(QWidget):
         grid.setColumnStretch(3, 1)
 
         entete = QHBoxLayout()
-        titre = QLabel("Serveur Primaire")
+        titre = QLabel("Serveur principal")
         apply_title_style_to_label(titre, "section")
         entete.addWidget(titre)
         legende = QLabel("— connexion dédiée, indépendante des Réglages")
         legende.setStyleSheet(f"color:{COLORS['text_light']}; font-size:11px;")
         entete.addWidget(legende)
         entete.addStretch(1)
-        grid.addLayout(entete, 0, 0, 1, 4)
+        tete = QVBoxLayout()
+        tete.setSpacing(2)
+        tete.addLayout(entete)
+        # Mention discrète quand les champs viennent du serveur de l'application :
+        # on aide à remplir, on n'impose rien, et on dit d'où ça vient pour ne pas
+        # lancer un parcours sur le mauvais serveur. Placée sous le titre, près
+        # des champs qu'elle décrit.
+        self._lbl_prerempli = QLabel()
+        self._lbl_prerempli.setWordWrap(True)
+        self._lbl_prerempli.setStyleSheet(f"color:{COLORS['text_light']}; font-size:11px;")
+        tete.addWidget(self._lbl_prerempli)
+        self._lbl_prerempli.setVisible(False)
+        grid.addLayout(tete, 0, 0, 1, 4)
 
         grid.addWidget(QLabel("Hôte / IP"), 1, 0)
         self._in_host = QLineEdit(self._config.get("install_host"))
@@ -1332,6 +1373,12 @@ class InstallationPage(QWidget):
         btn_parcourir.clicked.connect(self._choisir_cle)
         ligne_cle.addWidget(btn_parcourir)
         grid.addLayout(ligne_cle, 3, 1, 1, 3)
+
+        # Pré-remplissage depuis le serveur de l'application (M8).
+        self._prerempli: dict | None = None
+        for champ in (self._in_host, self._in_port, self._in_user, self._in_key):
+            champ.textChanged.connect(self._maj_mention_prerempli)
+        self._appliquer_preremplissage()
 
         self._lbl_domaine = QLabel("Nom de domaine")
         grid.addWidget(self._lbl_domaine, 4, 0)
@@ -1373,7 +1420,7 @@ class InstallationPage(QWidget):
         barre.addWidget(self._lbl_conn)
         barre.addStretch(1)
 
-        self._btn_connecter = QPushButton("Se connecter (Primaire)")
+        self._btn_connecter = QPushButton("Se connecter (serveur principal)")
         apply_button_style_to_widget(self._btn_connecter, "primary")
         self._btn_connecter.clicked.connect(self._se_connecter)
         barre.addWidget(self._btn_connecter)
@@ -1383,6 +1430,9 @@ class InstallationPage(QWidget):
         self._btn_tester.clicked.connect(self._tester)
         barre.addWidget(self._btn_tester)
         grid.addLayout(barre, 7, 0, 1, 4)
+        # Quand la carte est plus haute que son contenu (deux colonnes), la place
+        # en trop va sous les champs au lieu d'écarter les lignes entre elles.
+        grid.setRowStretch(8, 1)
 
         return cadre
 
@@ -1420,7 +1470,7 @@ class InstallationPage(QWidget):
 
         grid.addWidget(QLabel("Utilisateur"), 2, 0)
         self._in_second_user = QLineEdit(self._config.get("install_second_user"))
-        self._in_second_user.setPlaceholderText("utilisateur non-root sur le réplica")
+        self._in_second_user.setPlaceholderText("utilisateur non-root sur le second serveur")
         grid.addWidget(self._in_second_user, 2, 1)
 
         grid.addWidget(QLabel("Mot de passe"), 2, 2)
@@ -2381,8 +2431,68 @@ class InstallationPage(QWidget):
             return False
         return True
 
+    # ------------------------------------------------------------------
+    #   Pré-remplissage de la connexion depuis le serveur de l'application
+    # ------------------------------------------------------------------
+    def _champs_connexion(self) -> dict:
+        return {
+            "host": self._in_host.text().strip(),
+            "port": self._in_port.text().strip(),
+            "user": self._in_user.text().strip(),
+            "key": self._in_key.text().strip(),
+        }
+
+    def _appliquer_preremplissage(self) -> None:
+        """Propose le serveur des Réglages tant que rien n'est enregistré ici.
+
+        Ne touche aux champs que s'ils sont encore vides ou encore égaux à la
+        proposition précédente : dès que l'utilisateur a saisi autre chose, on
+        n'y touche plus. Ne se connecte jamais, ne recopie aucun mot de passe.
+        """
+        valeurs = connexion_preremplie(self._config.get)
+        actuels = self._champs_connexion()
+        vierges = not actuels["host"] and not actuels["user"] and not actuels["key"]
+        if valeurs is None or not (vierges or actuels == self._prerempli):
+            self._maj_mention_prerempli()
+            return
+        self._prerempli = valeurs
+        self._in_host.setText(valeurs["host"])
+        self._in_port.setText(valeurs["port"])
+        self._in_user.setText(valeurs["user"])
+        self._in_key.setText(valeurs["key"])
+        self._maj_mention_prerempli()
+
+    def _maj_mention_prerempli(self, *_args) -> None:
+        lbl = getattr(self, "_lbl_prerempli", None)
+        if lbl is None:
+            return
+        repris = (
+            self._prerempli is not None
+            and not (self._config.get("install_host") or "").strip()
+            and self._champs_connexion() == self._prerempli
+        )
+        if repris:
+            v = self._prerempli
+            compte = f"{v['user']}@" if v["user"] else ""
+            nom = getattr(self._config, "nom_profil_actif", lambda: "")() or ""
+            serveur = f"« {nom} » " if nom else ""
+            lbl.setText(
+                f"Repris du serveur de l'application {serveur}"
+                f"({compte}{v['host']}:{v['port']}). Modifiez ces champs pour viser "
+                "un autre serveur. Rien n'est lancé tant que vous n'avez pas cliqué "
+                "sur « Se connecter »."
+            )
+        lbl.setVisible(repris)
+
+    def showEvent(self, event):  # noqa: N802 — nom imposé par Qt
+        super().showEvent(event)
+        # Les Réglages ont pu changer depuis : la proposition suit, tant que
+        # l'utilisateur ne l'a pas modifiée.
+        if hasattr(self, "_in_host"):
+            self._appliquer_preremplissage()
+
     def _choisir_cle(self):
-        chemin, _ = QFileDialog.getOpenFileName(self, "Choisir une clé privée SSH (Primaire)")
+        chemin, _ = QFileDialog.getOpenFileName(self, "Choisir une clé privée SSH (serveur principal)")
         if chemin:
             self._in_key.setText(chemin)
 
@@ -2498,7 +2608,7 @@ class InstallationPage(QWidget):
             return
         host = self._in_host.text().strip()
         if not host:
-            show_error(self, "Hôte manquant", "Renseignez l'hôte ou l'IP du serveur Primaire.")
+            show_error(self, "Hôte manquant", "Renseignez l'hôte ou l'IP du serveur principal.")
             return
         try:
             port = int(self._in_port.text().strip() or "22")
@@ -2533,6 +2643,8 @@ class InstallationPage(QWidget):
             "install_apps_data_external", bool(data_externe and data_racine)
         )
         self._config.set("install_apps_data_root", data_racine)
+        # La connexion est désormais enregistrée : plus une simple proposition.
+        self._maj_mention_prerempli()
 
         nouveau_service = self._service_pour_parcours()
         ancien_service = self._ssh
@@ -2688,12 +2800,12 @@ class InstallationPage(QWidget):
 
     def _tester(self):
         if self._ssh is None or not self._ssh.is_connected():
-            show_error(self, "Non connecté", "Connectez-vous d'abord au serveur Primaire.")
+            show_error(self, "Non connecté", "Connectez-vous d'abord au serveur principal.")
             return
 
         def apres(res):
             qui = (res.stdout or res.stderr or "").strip() or "(réponse vide)"
-            self._console.append_line(f"Test de connexion (Primaire) — whoami : {qui}")
+            self._console.append_line(f"Test de connexion (serveur principal) — whoami : {qui}")
 
         self._ssh.run_async("whoami", apres)
 
@@ -3043,7 +3155,8 @@ class InstallationPage(QWidget):
         # Badge multicible
         cible = getattr(etape, "cible", "primaire")
         if self._est_multicible():
-            txt_badge = "[Primaire]" if cible == "primaire" else f"[{cible.capitalize()}]"
+            txt_badge = {"primaire": "[Serveur principal]", "locale": "[Ce PC]"}.get(
+                cible, "[Second serveur]")
             badge = QLabel(txt_badge)
             col_badge = COLORS["info"] if cible == "primaire" else COLORS["warning"]
             badge.setStyleSheet(
@@ -4235,7 +4348,7 @@ class InstallationPage(QWidget):
             self._sudo_refuse_par_cible.pop(cible, None)
             return seed
 
-        ou = "du serveur Réplica" if cible != "primaire" else "du serveur"
+        ou = "du second serveur" if cible != "primaire" else "du serveur principal"
         pw, ok = QInputDialog.getText(
             self,
             "Mot de passe sudo",
@@ -4711,8 +4824,8 @@ class InstallationPage(QWidget):
         if not self._second_connecte():
             engine.marquer_echouee(
                 etape.etape_id,
-                "Serveur Réplica non connecté : impossible d'y lire la clé du tunnel. "
-                "Connectez-le dans l'onglet « Serveur Réplica », puis relancez.",
+                "Second serveur non connecté : impossible d'y lire la clé du tunnel. "
+                "Connectez-le dans l'onglet « Second serveur », puis relancez.",
             )
             return
 
@@ -6257,7 +6370,7 @@ class InstallationPage(QWidget):
             second = (
                 f"{user_r}@{host_r}" if self._second_connecte() else "non connecté"
             )
-            txt = f"{user}@{host} (Primaire) · second : {second}"
+            txt = f"{user}@{host} (serveur principal) · second : {second}"
         else:
             txt = f"{user}@{host}"
         self._lbl_connexion_derouler.setText(txt)

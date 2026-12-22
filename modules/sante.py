@@ -99,8 +99,10 @@ from core.docker_api import (
     containers_en_difficulte,
     conteneurs_arretes_volontairement,
     date_arret_fr,
+    octets_docker,
     parse_docker_inspect,
 )
+from core.tailles import taille_lisible
 from core.fail2ban import (
     IGNORE_FILE,
     build_ignore_list_cmd,
@@ -156,21 +158,21 @@ _REDEM_TEXTES = {
     redemarrage.CAS_CLAIR: (
         "Le serveur redémarrera et reviendra seul.", "ok"),
     redemarrage.CAS_PRET: (
-        "Disque chiffré : tu devras taper ta passphrase ici après le "
+        "Disque chiffré : vous devrez taper votre passphrase ici après le "
         "redémarrage. Sois joignable : même réseau local, ou VPN sur une "
         "autre machine que ce serveur.", "warning"),
     redemarrage.CAS_SANS_DROPBEAR: (
         "⚠ Le déverrouillage distant n'est pas configuré : après le "
         "redémarrage, le serveur attendra la passphrase et il faudra un "
-        "accès physique. Mets-le en place d'abord →", "danger"),
+        "accès physique. Mettez-le en place d'abord →", "danger"),
     redemarrage.CAS_CLE_ABSENTE: (
         "⚠ Le déverrouillage distant est en place sur le serveur, mais la clé "
         "de CE PC n'y figure pas (elle peut appartenir à un autre PC) : depuis "
-        "ici, il faudrait un accès physique après le redémarrage. Ajoute la "
+        "ici, il faudrait un accès physique après le redémarrage. Ajoutez la "
         "clé de ce PC avec « Gérer les clés du déverrouillage… ».", "danger"),
     redemarrage.CAS_NON_VERIFIE: (
         "⚠ Disque chiffré : le déverrouillage distant n'a pas encore été "
-        "vérifié, la lecture demande les droits root. Clique « Rafraîchir » "
+        "vérifié, la lecture demande les droits root. Cliquez « Rafraîchir » "
         "en haut de la page pour saisir le mot de passe sudo (une fois par "
         "session).", "warning"),
 }
@@ -182,7 +184,7 @@ _REDEM_CONFIRMATIONS = {
     redemarrage.CAS_PRET: (
         "Le serveur va redémarrer. Le disque est chiffré : reste joignable "
         "(même réseau local, ou VPN depuis une autre machine que ce serveur) "
-        "pour taper la passphrase ici quand l'appli te la demandera."
+        "pour taper la passphrase ici quand l'appli vous la demandera."
     ),
     redemarrage.CAS_SANS_DROPBEAR: (
         "⚠ Le déverrouillage distant n'est pas configuré : après ce "
@@ -199,7 +201,7 @@ _REDEM_CONFIRMATIONS = {
         "⚠ Le déverrouillage distant n'a pas pu être vérifié (droits root "
         "nécessaires, mot de passe sudo pas encore saisi). S'il n'est pas en "
         "place, le serveur attendra la passphrase après ce redémarrage et un "
-        "ACCÈS PHYSIQUE sera nécessaire. Annule et clique « Rafraîchir » pour "
+        "ACCÈS PHYSIQUE sera nécessaire. Annulez et cliquez « Rafraîchir » pour "
         "vérifier d'abord."
     ),
 }
@@ -342,6 +344,24 @@ def taille_df_fr(texte: str) -> str:
         return brut or "—"
     nombre, unite = m.group(1).replace(".", ","), m.group(2).upper()
     return f"{nombre} {unite}o" if unite else f"{nombre} o"
+
+
+def taille_docker_fr(texte: str) -> str:
+    """Taille de `docker system df` au format de l'appli.
+
+    « 3.421GB » → « 3,2 Go », « 890.4MB (41%) » → « 849,2 Mo (41 %) » : base
+    1024 et virgule, comme partout ailleurs (core/tailles.py). Lecture
+    normalisée (espaces insécables) ; texte illisible rendu tel quel.
+    """
+    brut = str(texte or "").replace("\u00a0", " ").strip()
+    m = re.fullmatch(r"(\S+)\s*(?:\((\d+)\s*%\))?", brut)
+    if m is None:
+        return brut or "—"
+    valeur = m.group(1)
+    if not re.fullmatch(r"0+(?:[.,]0+)?[a-zA-Z]*|[0-9]+(?:[.,][0-9]+)?[a-zA-Z]+", valeur):
+        return brut or "—"
+    lisible = taille_lisible(octets_docker(valeur), vide=valeur)
+    return f"{lisible} ({m.group(2)} %)" if m.group(2) else lisible
 
 
 def parse_du_size(output: str) -> str:
@@ -953,6 +973,12 @@ class SantePage(QWidget):
         box.setMinimumHeight(_MIN_CARD_TABLE)
         v = QVBoxLayout(box)
         self._docker_tree = self._make_tree(_DOCKER_HEADERS, stretch_col=0)
+        # Colonnes chiffrées à la largeur de leur contenu : « Volumes locaux »
+        # et « 849,2 Mo (41 %) » ne sont plus coupés sur un 13 pouces.
+        entete = self._docker_tree.header()
+        entete.setStretchLastSection(False)
+        for colonne in range(1, len(_DOCKER_HEADERS)):
+            entete.setSectionResizeMode(colonne, QHeaderView.ResizeToContents)
         v.addWidget(self._docker_tree)
         return box
 
@@ -1723,8 +1749,8 @@ class SantePage(QWidget):
             item.setText(0, _DOCKER_TYPE_FR.get(line.type, line.type))
             item.setText(1, line.total)
             item.setText(2, line.active)
-            item.setText(3, line.size)
-            item.setText(4, line.reclaimable)
+            item.setText(3, taille_docker_fr(line.size))
+            item.setText(4, taille_docker_fr(line.reclaimable))
             if line.type.strip().lower().startswith("build cache"):
                 self._build_cache = line
         self._update_builder_button()
@@ -1780,7 +1806,7 @@ class SantePage(QWidget):
         self._logs_label.setStyleSheet(f"color:{COLORS['text_secondary']};")
         self._logs_label.setText(
             "taille des journaux indisponible : elle demande les droits root. "
-            "Clique « Rafraîchir » pour saisir le mot de passe sudo (une fois par "
+            "Cliquez « Rafraîchir » pour saisir le mot de passe sudo (une fois par "
             "session)."
         )
 
@@ -2147,7 +2173,7 @@ class SantePage(QWidget):
         self._f2b_btn.setEnabled(False)
         self._f2b_summary.setText(
             "état fail2ban indisponible : il demande les droits root. "
-            "Clique « Rafraîchir » pour saisir le mot de passe sudo (une fois "
+            "Cliquez « Rafraîchir » pour saisir le mot de passe sudo (une fois "
             "par session)."
         )
 
@@ -2333,7 +2359,7 @@ class SantePage(QWidget):
         show_error(
             self,
             "Non connecté",
-            "Connecte-toi au serveur (menu Fichier → Se connecter) avant de faire le ménage.",
+            "Connectez-vous au serveur (menu Fichier → Se connecter) avant de faire le ménage.",
         )
         return False
 
@@ -2397,7 +2423,7 @@ class Fail2banDialog(QDialog):
         hint = QLabel(
             "Ces adresses ne sont jamais bannies. Elles sont écrites dans "
             f"{IGNORE_FILE}, un fichier géré par l'application : il survit au "
-            "redémarrage de fail2ban et n'altère pas ta configuration existante. "
+            "redémarrage de fail2ban et n'altère pas votre configuration existante. "
             "La boucle locale est toujours conservée."
         )
         hint.setWordWrap(True)
@@ -2650,9 +2676,9 @@ class _AjoutCleDropbearDialog(QDialog):
         layout = QVBoxLayout(self)
 
         avertissement = QLabel(
-            "Colle ici la clé <b>publique</b> du PC à autoriser — le contenu "
+            "Collez ici la clé <b>publique</b> du PC à autoriser — le contenu "
             "de son fichier « .pub », une seule ligne (souvent la MÊME clé "
-            "que sa connexion SSH normale).<br>Ne colle jamais une clé "
+            "que sa connexion SSH normale).<br>Ne collez jamais une clé "
             "privée : elle ne doit jamais quitter son PC."
         )
         avertissement.setWordWrap(True)

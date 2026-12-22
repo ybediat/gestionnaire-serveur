@@ -481,7 +481,7 @@ def prepare_guard(devices: list[Device], disk_name: str, system_disk: str | None
     if system_disk is not None and disk_name == system_disk:
         return "Refus : c'est le disque système (celui qui porte « / »)."
     if is_disk_mounted(devices, disk_name):
-        return "Refus : le disque (ou une de ses partitions) est monté. Démonte-le d'abord."
+        return "Refus : le disque (ou une de ses partitions) est monté. Démontez-le d'abord."
     if avec_demarrage:
         motif = montages.garde_formatage(devices, {}, disk_name, system_disk,
                                          fstab or [], crypttab)
@@ -521,7 +521,7 @@ def build_garde_identite_disque_cmd(dev: Device) -> str:
         ]
     morceaux.append(
         f"if lsblk -nro MOUNTPOINT {q} 2>/dev/null | grep -q .; then "
-        'echo "Ce disque (ou une de ses partitions) est monté : démonte-le d’abord." >&2; '
+        'echo "Ce disque (ou une de ses partitions) est monté : démontez-le d’abord." >&2; '
         "exit 1; fi"
     )
     return "sh -c " + shlex.quote("; ".join(morceaux))
@@ -827,7 +827,7 @@ class TransportPicker(QDialog):
             "Voici les supports externes actuellement branchés au serveur. "
             f"Choisis {action}.\n\n"
             "« Monter » signifie simplement rendre le contenu d'une clé accessible "
-            "dans un dossier Linux. L'application s'en charge : tu n'as aucun chemin "
+            "dans un dossier Linux. L'application s'en charge : vous n'avez aucun chemin "
             "ni aucune commande à connaître."
         )
         intro.setWordWrap(True)
@@ -1258,7 +1258,7 @@ class DisquePage(QWidget):
                 show_error(
                     self, "Disque externe absent",
                     "Le disque de sauvegarde configuré n'est pas actuellement monté. "
-                    "Sélectionne-le dans la liste puis utilise le bouton de montage ; "
+                    "Sélectionnez-le dans la liste puis utilisez le bouton de montage ; "
                     "la destination basculera automatiquement dessus.",
                 )
                 return
@@ -1791,7 +1791,7 @@ class DisquePage(QWidget):
         contenu » et « Récupérer » ne restaurent RIEN : ils rapatrient des
         fichiers dans la destination locale, d'où la page Restauration les voit.
         """
-        cadre = carte("Copie hors-site")
+        cadre = carte("Copie vers le second serveur")
         self._lbl_hors_site = texte_carte("", secondaire=True)
         cadre.layout().addWidget(self._lbl_hors_site)
 
@@ -2112,7 +2112,7 @@ class DisquePage(QWidget):
         if dev is None:
             show_error(
                 self, "Montage du disque",
-                "Le disque sélectionné n'est plus présent. Vérifie son branchement puis rescane.",
+                "Le disque sélectionné n'est plus présent. Vérifiez son branchement puis relancez la recherche.",
             )
             self.scan()
             return
@@ -2209,8 +2209,8 @@ class DisquePage(QWidget):
             show_error(
                 self, "Support ambigu",
                 "Ce disque contient plusieurs partitions utilisables. Par sécurité, "
-                "l'application ne va pas en choisir une au hasard. Démonte les autres "
-                "partitions ou utilise un support avec une seule partition, puis réessaie.",
+                "l'application ne va pas en choisir une au hasard. Démontez les autres "
+                "partitions ou utilisez un support avec une seule partition, puis réessayez.",
             )
             return
         # /dev/sdb1 peut devenir /dev/sdc1 après un rebranchement. L'UUID du
@@ -2338,7 +2338,7 @@ class DisquePage(QWidget):
             saisie, ok = QInputDialog.getText(
                 self, "Confirmation",
                 "Cette opération est IRRÉVERSIBLE.\n"
-                "Tape EFFACER (en majuscules) pour confirmer :",
+                "Tapez EFFACER (en majuscules) pour confirmer :",
             )
             if not ok or saisie.strip() != "EFFACER":
                 return
@@ -2416,7 +2416,7 @@ class DisquePage(QWidget):
         return (
             "\n\n⚠ C'est le disque de sauvegarde ACTUEL : les sauvegardes qu'il "
             "contient seront effacées avec lui. Pour ne pas les perdre :\n"
-            "• si une copie hors-site est configurée (plus haut sur cette page), "
+            "• si la copie vers le second serveur est configurée (plus haut sur cette page), "
             "poussez-la d'abord ;\n"
             "• sinon, copiez-les ailleurs à la main, par exemple sur un disque de "
             f"données : sudo cp -a {mount}/. /mnt/donnees/sauvegardes-avant-migration/\n"
@@ -2560,7 +2560,7 @@ class DisquePage(QWidget):
             return None
         if confirm:
             if not first:
-                show_error(self, "Passphrase vide", "Choisis une passphrase.")
+                show_error(self, "Passphrase vide", "Choisissez une passphrase.")
                 return None
             second, ok2 = QInputDialog.getText(
                 self, titre, "Confirme la passphrase :", QLineEdit.Password
@@ -2685,7 +2685,7 @@ class DisquePage(QWidget):
         if self._ssh.is_connected():
             return True
         show_error(self, "Non connecté",
-                   "Connecte-toi au serveur (menu Fichier → Se connecter) avant d'agir sur le disque.")
+                   "Connectez-vous au serveur (menu Fichier → Se connecter) avant d'agir sur le disque.")
         return False
 
 

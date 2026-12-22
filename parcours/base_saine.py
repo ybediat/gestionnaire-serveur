@@ -461,7 +461,7 @@ def get_parcours() -> Parcours:
                     "- **Utilisateur** : le compte créé pendant l'installation ;\n"
                     "- **Mot de passe** : le mot de passe associé à cet utilisateur.\n\n"
 
-                    "Cliquez ensuite sur **Se connecter (Primaire)**, puis sur **Tester**.\n\n"
+                    "Cliquez ensuite sur **Se connecter (serveur principal)**, puis sur **Tester**.\n\n"
 
                     "Si le test réussit, l'application peut désormais communiquer avec le serveur "
                     "et les étapes suivantes pourront être exécutées automatiquement."

@@ -384,13 +384,13 @@ class ConsolePage(QWidget):
         boite.setInformativeText(
             "Ce programme dessine son affichage par déplacements du curseur, que "
             "cette console ne sait pas rendre : la sortie sera illisible. Pour "
-            "l'utiliser, passe par un client SSH.\n\n"
-            "Tu peux quand même lancer la commande — « Interrompre (Ctrl-C) » "
+            "l'utiliser, passez par un client SSH.\n\n"
+            "Vous pouvez quand même lancer la commande — « Interrompre (Ctrl-C) » "
             "reste disponible."
             if self._interactif else
             "Ce programme dessine son affichage par déplacements du curseur, que "
             "cette console ne sait pas rendre : la sortie sera illisible. Pour "
-            "l'utiliser, passe par un client SSH."
+            "l'utiliser, passez par un client SSH."
         )
         lancer = boite.addButton("Lancer quand même", QMessageBox.AcceptRole)
         # S'il s'agit d'un éditeur, l'appli sait faire le travail (brique 70) :
@@ -524,17 +524,17 @@ class ConsolePage(QWidget):
         """Met à jour la ligne d'aide selon l'accès et la persistance."""
         if self._vault is not None and self._vault.is_enabled() and not self._gate_passed:
             self._note.setText(
-                "Console verrouillée : saisis le mot de passe maître pour y accéder."
+                "Console verrouillée : saisissez le mot de passe maître pour y accéder."
             )
             self._set_busy(True)
             return
         self._set_busy(False)
         if self._history.is_persistent():
-            texte = ("Historique chiffré des 100 dernières commandes (coffre ouvert). "
+            texte = ("Historique chiffré des 100 dernières commandes (verrou de l'application ouvert). "
                      "Flèches ↑/↓ pour rappeler une commande.")
         else:
-            texte = ("Historique en mémoire pour cette session (coffre non "
-                     "déverrouillé). Flèches ↑/↓ pour rappeler une commande.")
+            texte = ("Historique en mémoire pour cette session (verrou de l'application "
+                     "non ouvert). Flèches ↑/↓ pour rappeler une commande.")
         if self._interactif:
             texte += (" La sortie s'affiche au fil de l'eau : une commande qui pose "
                       "une question peut recevoir sa réponse ci-dessous.")

@@ -273,8 +273,8 @@ class RedemarrageControleur(QObject):
                      else "Serveur injoignable après le redémarrage")
             self._echouer(
                 titre,
-                "Le serveur ne répond toujours pas après plusieurs minutes. Tu "
-                "peux relancer les sondes sans renvoyer de redémarrage avec "
+                "Le serveur ne répond toujours pas après plusieurs minutes. Vous "
+                "pouvez relancer les sondes sans renvoyer de redémarrage avec "
                 "« Surveiller le retour » (menu Fichier), ou le vérifier "
                 "manuellement.",
             )
@@ -292,7 +292,7 @@ class RedemarrageControleur(QObject):
         self._deverrouillage_en_cours = True
         self._emettre(
             "info",
-            "Le serveur répond sur le déverrouillage distant : saisis ta passphrase.",
+            "Le serveur répond sur le déverrouillage distant : saisissez votre passphrase.",
         )
         passphrase, ok = QInputDialog.getText(
             self._parent_widget,
@@ -307,7 +307,7 @@ class RedemarrageControleur(QObject):
             self._echouer(
                 "Échec du déverrouillage à distance",
                 "Saisie annulée : débloque le serveur manuellement (accès "
-                "physique) ou relance un redémarrage.",
+                "physique) ou relancez un redémarrage.",
             )
             return
         self._lancer_deverrouillage(passphrase)
@@ -327,7 +327,7 @@ class RedemarrageControleur(QObject):
                     "Échec du déverrouillage à distance",
                     "La clé SSH du déverrouillage est protégée par une phrase de "
                     "passe, qui n'a pas été donnée (ou est fausse) : la passphrase "
-                    "du disque n'a pas été envoyée. Relance avec « Surveiller le "
+                    "du disque n'a pas été envoyée. Relancez avec « Surveiller le "
                     "retour » (menu Fichier), ou débloque le serveur sur place.",
                 )
                 return
@@ -386,7 +386,7 @@ class RedemarrageControleur(QObject):
             self._echouer(
                 "Échec du déverrouillage à distance",
                 "Clé du déverrouillage non confirmée : la passphrase n'a pas été "
-                "envoyée. Débloque le serveur sur place, ou relance « Surveiller le "
+                "envoyée. Débloquez le serveur sur place, ou relancez « Surveiller le "
                 "retour » (menu Fichier).",
             )
             return
@@ -411,7 +411,7 @@ class RedemarrageControleur(QObject):
                 message + " La clé configurée pour le déverrouillage distant ne "
                 "correspond peut-être plus à celle posée dans l'initramfs "
                 "(clé SSH changée, ou étape « Reconstruire l'initramfs » du "
-                "parcours « Base saine » pas relancée depuis) : vérifie ce "
+                "parcours « Base saine » pas relancée depuis) : vérifiez ce "
                 "chapitre avant de redémarrer à nouveau, ou débloque le "
                 "serveur manuellement (accès physique).",
             )
@@ -432,8 +432,8 @@ class RedemarrageControleur(QObject):
             self._ssh.state_changed.disconnect(self._on_etat_reconnexion)
             self._echouer(
                 "Serveur injoignable après le redémarrage",
-                "Reconnexion annulée (mot de passe non saisi). Reconnecte-toi "
-                "(menu Fichier → Se connecter) quand tu es prêt.",
+                "Reconnexion annulée (mot de passe non saisi). Reconnectez-vous "
+                "(menu Fichier → Se connecter) quand vous êtes prêt.",
             )
 
     def _on_etat_reconnexion(self, state: str) -> None:
@@ -464,7 +464,7 @@ class RedemarrageControleur(QObject):
             libelle = "Serveur redémarré et reconnecté"
         self._emettre(
             "reussite",
-            "Serveur reconnecté. Va vérifier toi-même que tes services répondent normalement.",
+            "Serveur reconnecté. Allez vérifier vous-même que vos services répondent normalement.",
         )
         self._evenement(DESTINATION_REDEMARRAGE, libelle, "reussite")
         self._terminer()

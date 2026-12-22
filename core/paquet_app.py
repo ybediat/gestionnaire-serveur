@@ -459,7 +459,7 @@ def alertes_migration(manifeste: dict, images_locales: dict) -> list[str]:
                 "Le dump porte les COMPTES de la base du serveur d'origine (il est "
                 "toujours pris sur l'instance entière). Après restauration, ce sont "
                 "eux qui font foi : c'est pourquoi le `.env` d'origine voyage dans "
-                "ce paquet — remets-le en place, sinon l'application ne pourra plus "
+                "ce paquet — remettez-le en place, sinon l'application ne pourra plus "
                 "se connecter à sa propre base, et les sauvegardes d'ici échoueront "
                 "aussi (elles lisent le mot de passe dans le conteneur)."
             )
@@ -468,13 +468,13 @@ def alertes_migration(manifeste: dict, images_locales: dict) -> list[str]:
                 "Le dump porte les COMPTES de la base du serveur d'origine (il est "
                 "toujours pris sur l'instance entière). Après restauration, ce sont "
                 "eux qui font foi : si le `.env` de cette application a changé depuis, "
-                "remets celui d'origine, sinon elle ne pourra plus se connecter à sa "
+                "remettez celui d'origine, sinon elle ne pourra plus se connecter à sa "
                 "propre base, et les sauvegardes d'ici échoueront aussi."
             )
     alertes.append(
         "Si l'application publie un site, son adresse est souvent stockée DANS "
-        "sa base (WordPress : `wp_options.siteurl` et `home`). Donne-lui la même "
-        "adresse qu'à l'origine, ou corrige ces valeurs après restauration."
+        "sa base (WordPress : `wp_options.siteurl` et `home`). Donnez-lui la même "
+        "adresse qu'à l'origine, ou corrigez ces valeurs après restauration."
     )
     return alertes
 

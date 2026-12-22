@@ -133,27 +133,27 @@ _STATUTS_AVEC_NUMERO = (
 )
 
 _COL_ETAT, _COL_NOM, _COL_SERVICES, _COL_IMAGES, _COL_MAJ = range(5)
-_HEADERS = ["État", "Nom", "Services", "Images", "MAJ ?"]
+_HEADERS = ["État", "Nom", "Services", "Images", "Mise à jour"]
 _ROLE_NAME = Qt.UserRole
 
 # Badge « MAJ ? » : (texte, couleur) selon le statut agrégé de la stack.
 _MAJ_BADGE = {
-    "maj_dispo": ("MAJ dispo", COLORS["accent"]),
-    "recreation_requise": ("image prête · recréation requise", COLORS["warning"]),
+    "maj_dispo": ("mise à jour disponible", COLORS["accent"]),
+    "recreation_requise": ("téléchargée · à redémarrer", COLORS["warning"]),
     # Images épinglées comparées à `:latest` : on n'accuse que sur preuve d'un
     # numéro de version plus grand (`core.updates.verdict_version_epinglee`).
-    "epingle_maj_dispo": ("épinglé · version plus récente dispo", COLORS["warning"]),
-    "epingle_correctif_dispo": ("épinglé · correctif dispo sur ce tag", COLORS["warning"]),
+    "epingle_maj_dispo": ("épinglé · version plus récente disponible", COLORS["warning"]),
+    "epingle_correctif_dispo": ("épinglé · correctif disponible pour cette version", COLORS["warning"]),
     "epingle_majeure_dispo": ("épinglé · nouvelle version majeure", COLORS["info"]),
-    "epingle_latest_differe": ("épinglé · « latest » différent, version inconnue", COLORS["text_light"]),
-    "epingle_republiee": ("épinglé · même version (image republiée)", COLORS["success"]),
+    "epingle_latest_differe": ("épinglé · version plus récente au numéro inconnu", COLORS["text_light"]),
+    "epingle_republiee": ("épinglé · même version (republiée)", COLORS["success"]),
     "epingle_a_jour": ("épinglé · dernière version", COLORS["success"]),
     # Raisons distinctes d'une comparaison qui n'a pas eu lieu (le tag
     # `latest` visé est rappelé dans l'infobulle).
     "epingle_non_verifie": ("épinglé · pas encore vérifié", COLORS["warning"]),
-    "epingle_sans_latest": ("épinglé · pas de « latest » à comparer, à vérifier soi-même", COLORS["warning"]),
+    "epingle_sans_latest": ("épinglé · rien à comparer, à vérifier soi-même", COLORS["warning"]),
     "epingle_quota": ("épinglé · Docker Hub a limité les requêtes, réessayer plus tard", COLORS["text_light"]),
-    "epingle_echec": ("épinglé · registre injoignable, réessayer plus tard", COLORS["text_light"]),
+    "epingle_echec": ("épinglé · site des images injoignable, réessayer plus tard", COLORS["text_light"]),
     "epingle_absent_local": ("épinglé · image pas présente sur le serveur", COLORS["text_light"]),
     "a_jour": ("à jour", COLORS["success"]),
     # Tag qui n'est pas un numéro de version (`java25`, `alpine`) : personne
@@ -313,10 +313,9 @@ class UpdatesPage(QWidget):
         layout.setSpacing(10)
 
         intro = QLabel(
-            "Le plus simple pour une mise à jour courante reste de l'effectuer "
-            "directement dans Dockge, où le compose et le déroulement sont visibles. "
-            "Cette page reste utile pour tout vérifier au même endroit et pour mettre "
-            "à jour Dockge lui-même."
+            "Vous pouvez aussi faire ces mises à jour dans Dockge, notamment celles "
+            "des applications épinglées : il suffit d'y changer le numéro de "
+            "version de l'application, puis de la redéployer."
         )
         intro.setWordWrap(True)
         intro.setStyleSheet(f"color:{COLORS['text_light']};")
@@ -339,15 +338,14 @@ class UpdatesPage(QWidget):
         # ne peut PAS les voir bouger. Sans ce rappel, un badge « à jour »
         # silencieux ferait croire à une surveillance qui n'existe pas.
         avertissement_non_suivi = QLabel(
-            "Une image « épinglée » est figée sur une version exacte : elle est "
-            "comparée au tag « latest » et le numéro trouvé est dans l'infobulle. "
-            "« Version plus récente dispo » n'est affiché que si ce numéro est "
-            "vraiment plus grand. « Nouvelle version majeure » et « majeur suivant "
-            "dispo » ne sont jamais appliqués automatiquement : lisez les notes de "
-            "version avant de basculer, un changement majeur peut casser des "
-            "réglages. « Épinglé — à vérifier soi-même » : son tag n'est pas un "
-            "numéro de version, rien ne peut la surveiller ; revoyez sa page de "
-            "version de temps en temps."
+            "Une application « épinglée » reste sur la version choisie à "
+            "l'installation. L'appli vous signale quand une version plus récente "
+            "existe (le numéro est dans l'infobulle), sans jamais l'installer "
+            "d'elle-même. Avant de changer, lisez ce qu'apporte la nouvelle "
+            "version : une version majeure (le premier chiffre change) peut casser "
+            "des réglages. « À vérifier soi-même » : la version n'est pas un "
+            "numéro, rien ne peut la surveiller ; regardez de temps en temps sur "
+            "le site de l'application."
         )
         avertissement_non_suivi.setWordWrap(True)
         # Encadré d'information plutôt qu'un long paragraphe orange : la
@@ -402,11 +400,11 @@ class UpdatesPage(QWidget):
         actions = QHBoxLayout(actions_holder)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(8)
-        self._update_btn = QPushButton("Mettre à jour la stack")
+        self._update_btn = QPushButton("Mettre à jour l'application")
         apply_button_style_to_widget(self._update_btn, "success")
         self._update_btn.clicked.connect(self._update_selected)
         actions.addWidget(self._update_btn, 0, Qt.AlignLeft | Qt.AlignVCenter)
-        hint = QLabel("Sélectionnez une stack · clic droit pour un seul service.")
+        hint = QLabel("Sélectionnez une application · clic droit pour un seul service.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color:{COLORS['text_light']};")
         actions.addWidget(hint)
@@ -525,8 +523,8 @@ class UpdatesPage(QWidget):
         self._sys_redemarrer_btn = QPushButton("Aller redémarrer le serveur")
         apply_button_style_to_widget(self._sys_redemarrer_btn, "warning")
         self._sys_redemarrer_btn.setToolTip(
-            "Ouvre le Tableau de bord, onglet Supervision, sur la carte "
-            "« Redémarrer le serveur ». Rien n'est lancé sans ta confirmation."
+            "Ouvrez le Tableau de bord, onglet Supervision, sur la carte "
+            "« Redémarrer le serveur ». Rien n'est lancé sans votre confirmation."
         )
         self._sys_redemarrer_btn.clicked.connect(self._aller_redemarrer)
         self._sys_redemarrer_btn.setVisible(False)
@@ -577,7 +575,7 @@ class UpdatesPage(QWidget):
         # pas « c'est dangereux » mais « c'est l'appli qui ne redémarre pas ».
         prudence = QLabel(
             "Les mises à jour de firmware qui l'exigent s'appliquent au prochain "
-            "redémarrage du serveur — que tu déclenches toi-même : l'application "
+            "redémarrage du serveur — que vous déclenchez vous-même : l'application "
             "ne redémarre jamais le serveur."
         )
         prudence.setWordWrap(True)
@@ -608,7 +606,7 @@ class UpdatesPage(QWidget):
         apply_button_style_to_widget(self._fw_update_btn, "success")
         self._fw_update_btn.setToolTip(
             "sudo fwupdmgr update -y --no-reboot-check — applique les mises à jour "
-            "en attente. fwupd ne redémarre jamais le serveur : à faire toi-même."
+            "en attente. fwupd ne redémarre jamais le serveur : à faire vous-même."
         )
         self._fw_update_btn.clicked.connect(self._fwupd_update)
         actions.addWidget(self._fw_update_btn)
@@ -845,7 +843,7 @@ class UpdatesPage(QWidget):
             if status in ("a_jour", "epingle_a_jour") and any(
                 self._digest_cache_majeure.get(img) for img in stack.images
             ):
-                text = f"{text} · majeur suivant dispo"
+                text = f"{text} · version majeure suivante disponible"
                 color = COLORS["info"]
             # Quelles images ? Nommées dans le badge quand la stack en a
             # plusieurs ; le détail complet va dans l'infobulle.
@@ -863,7 +861,7 @@ class UpdatesPage(QWidget):
                     if s in _STATUTS_AVEC_NUMERO and img in self._pinned_latest_version:
                         lib = f"{lib} (dernière : {self._pinned_latest_version[img]})"
                     elif s in _STATUTS_AVEC_CIBLE and (cible := image_tag_latest_cible(img)):
-                        lib = f"{lib} (tag essayé : {cible})"
+                        lib = f"{lib} (version comparée : {cible})"
                     lignes_tooltip.append(f"{img} — {lib}")
                 item.setToolTip(_COL_MAJ, "\n".join(lignes_tooltip))
             item.setText(_COL_MAJ, text)
@@ -884,7 +882,7 @@ class UpdatesPage(QWidget):
         actives = sum(1 for s in self._stacks if s.running)
         arretees = total - actives
         self._summary.setText(
-            f"{total} stack{'s' if total > 1 else ''} · "
+            f"{total} application{'s' if total > 1 else ''} · "
             f"{actives} en cours · {arretees} arrêtée{'s' if arretees > 1 else ''}"
         )
 
@@ -926,7 +924,7 @@ class UpdatesPage(QWidget):
             return
         menu = QMenu(self._tree)
         menu.addAction(
-            f"Mettre à jour la stack « {stack.name} »",
+            f"Mettre à jour l'application « {stack.name} »",
             lambda: self._update_stack(stack),
         )
         if stack.services:
@@ -951,7 +949,7 @@ class UpdatesPage(QWidget):
             show_error(
                 self,
                 "Fichier compose introuvable",
-                f"Aucun fichier compose connu pour la stack « {stack.name} ».",
+                f"Aucun fichier de déploiement (compose) connu pour l'application « {stack.name} ».",
             )
             return
 
@@ -973,8 +971,8 @@ class UpdatesPage(QWidget):
         if not confirm_action(
             self,
             "Mettre à jour",
-            f"Mettre à jour {cible}la stack « {stack.name} » "
-            "(pull des images puis recréation) ?",
+            f"Mettre à jour {cible}l'application « {stack.name} » "
+            "(téléchargement de la nouvelle version, puis redémarrage) ?",
             "\n".join(preview_lines),
             danger=True,
         ):
@@ -988,7 +986,7 @@ class UpdatesPage(QWidget):
         if low == "postgres" or (postgres and postgres in low):
             return (
                 "Base de données : les services qui utilisent Postgres seront "
-                "coupés pendant la recréation."
+                "coupés pendant le redémarrage."
             )
         if low in ("npm", "dockge"):
             return (
@@ -1009,7 +1007,7 @@ class UpdatesPage(QWidget):
             self._digest_cache.pop((stack.name, image), None)
             self._digest_cache_majeure.pop(image, None)
         self._lastcheck_label.setText(
-            "Verdicts invalidés : une mise à jour Docker est en cours."
+            "Une mise à jour est en cours : les résultats seront à revérifier."
         )
         self._busy = True
         self._docker_operation_generation += 1
@@ -1042,9 +1040,9 @@ class UpdatesPage(QWidget):
         self._apt_set_controls_enabled(True)
         self._fwupd_set_controls_enabled(True)
         self.refresh()
-        cible = getattr(self, "_update_cible", "") or "stack"
+        cible = getattr(self, "_update_cible", "") or "l'application"
         self._evenement(
-            f"Stack {cible} mise à jour" if code == 0
+            f"Application {cible} mise à jour" if code == 0
             else f"Échec de la mise à jour de {cible}",
             "reussite" if code == 0 else "probleme",
         )
@@ -1414,7 +1412,7 @@ class UpdatesPage(QWidget):
             self._check_i_majeure += 1
             self._check_in_flight_majeure += 1
             self._lastcheck_label.setText(
-                f"Vérification d'une MAJ majeure… "
+                f"Recherche d'une nouvelle version majeure… "
                 f"{self._check_done_majeure}/{total} "
                 f"({self._check_in_flight_majeure} en cours) : {image}"
             )
@@ -1434,7 +1432,7 @@ class UpdatesPage(QWidget):
         self._check_done_majeure += 1
         self._check_in_flight_majeure = max(0, self._check_in_flight_majeure - 1)
         self._lastcheck_label.setText(
-            f"Vérification d'une MAJ majeure… "
+            f"Recherche d'une nouvelle version majeure… "
             f"{self._check_done_majeure}/{len(self._check_queue_majeure)}"
         )
         self._check_majeure_next(generation)
@@ -1623,7 +1621,7 @@ class UpdatesPage(QWidget):
             self._sys_index.setStyleSheet(f"color:{COLORS['warning']};")
             self._sys_index.setText(
                 "Index APT indisponible : la commande distante a échoué. "
-                "Consulte le journal puis réessaie."
+                "Consultez le journal puis réessayez."
             )
             self._apt_set_controls_enabled(not self._apt_busy)
             return
@@ -1752,11 +1750,11 @@ class UpdatesPage(QWidget):
             apt.build_upgrade_cmd(interactif=self._apt_interactif()),
             "Tout mettre à jour",
             "Installer toutes les mises à jour système en attente ?\n\n"
-            "Les fichiers de configuration que tu as modifiés à la main sont "
+            "Les fichiers de configuration que vous avez modifiés à la main sont "
             "CONSERVÉS (--force-confold). Si APT devait supprimer un paquet, "
             "la commande s'arrêterait sans rien supprimer (--no-remove). "
             "Un redémarrage peut être requis "
-            "ensuite : l'application te le dira, sans jamais le faire elle-même.",
+            "ensuite : l'application vous le dira, sans jamais le faire elle-même.",
             "Mises à jour système appliquées",
             danger=True,
             verifier_dpkg=True,
@@ -1768,7 +1766,7 @@ class UpdatesPage(QWidget):
             show_error(
                 self, "Mises à jour de sécurité",
                 "La liste des paquets n'est pas chargée, ou aucun paquet ne vient "
-                "d'un dépôt « -security ». Clique d'abord sur « Voir la liste ».",
+                "d'un dépôt « -security ». Cliquez d'abord sur « Voir la liste ».",
             )
             return
         try:
@@ -1845,7 +1843,7 @@ class UpdatesPage(QWidget):
         if interactif:
             self._sys_console.append_line(
                 "La console reste disponible : si sudo ou un paquet pose une "
-                "question, saisis ta réponse dans le champ ci-dessous."
+                "question, saisissez votre réponse dans le champ ci-dessous."
             )
 
         handle = self._ssh.stream(
@@ -1933,7 +1931,7 @@ class UpdatesPage(QWidget):
             self._sys_reparer_btn.setVisible(True)
             self._sys_console.append_html(
                 f"<span style='color:{COLORS['danger']}'>dpkg signale des "
-                "paquets incomplets. Utilise « Réparer dpkg » après avoir lu "
+                "paquets incomplets. Utilisez « Réparer dpkg » après avoir lu "
                 "le diagnostic ci-dessous.</span>"
             )
             self._sys_console.append_line(sortie)
@@ -1980,7 +1978,7 @@ class UpdatesPage(QWidget):
             self._sys_console.append_html(
                 f"<span style='color:{COLORS['danger']};'>Un redémarrage du "
                 f"serveur est requis pour terminer ({html.escape(paquets)}). "
-                "Tu peux le déclencher depuis le Tableau de bord → onglet "
+                "Vous pouvez le déclencher depuis le Tableau de bord → onglet "
                 "Supervision → « Redémarrer le serveur » (bouton « Aller "
                 "redémarrer le serveur » ci-dessus) : l'application suivra la "
                 "reconnexion. À faire en connaissance de cause.</span>"
@@ -2002,7 +2000,7 @@ class UpdatesPage(QWidget):
         return confirm_action(
             self,
             "Forcer l'arrêt de la mise à jour",
-            "Fermer brutalement le canal SSH ? Essaie d'abord Ctrl-C. Cette "
+            "Fermer brutalement le canal SSH ? Essayez d'abord Ctrl-C. Cette "
             "fermeture ne garantit pas que le processus distant soit déjà "
             "arrêté et peut laisser dpkg dans un état incomplet.",
             "Fermeture forcée du canal SSH",
@@ -2054,7 +2052,7 @@ class UpdatesPage(QWidget):
             self._fw_meta.setStyleSheet(f"color:{COLORS['warning']};")
             self._fw_meta.setText(
                 "Aucun verdict n'est affiché : la commande fwupd a échoué "
-                "ou sa réponse est illisible. Consulte le journal puis réessaie."
+                "ou sa réponse est illisible. Consultez le journal puis réessayez."
             )
             self._fwupd_remplir_liste(etat)
             self._fwupd_set_controls_enabled(not self._fwupd_busy)
@@ -2138,8 +2136,8 @@ class UpdatesPage(QWidget):
             f"Installer les mises à jour de firmware des {n} appareil(s) en "
             "attente ?\n\n"
             "Celles qui l'exigent s'appliqueront au prochain redémarrage du "
-            "serveur : fwupd ne le redémarre pas (--no-reboot-check), à toi de "
-            "le faire quand ça t'arrange.",
+            "serveur : fwupd ne le redémarre pas (--no-reboot-check), à vous de "
+            "le faire quand ça vous arrange.",
             "Firmwares mis à jour",
         )
 
@@ -2199,7 +2197,7 @@ class UpdatesPage(QWidget):
             self._fw_console.append_html(
                 f"<span style='color:{COLORS['text_secondary']};'>Une ou plusieurs "
                 "mises à jour s'appliqueront au prochain redémarrage du serveur, "
-                "à déclencher toi-même : l'application ne le redémarre pas.</span>"
+                "à déclencher vous-même : l'application ne le redémarre pas.</span>"
             )
             self._evenement("Redémarrage requis pour appliquer un firmware", "info",
                             source="firmware")
@@ -2260,7 +2258,7 @@ class UpdatesPage(QWidget):
         show_error(
             self,
             "Non connecté",
-            "Connecte-toi au serveur (menu Fichier → Se connecter) avant de mettre à jour.",
+            "Connectez-vous au serveur (menu Fichier → Se connecter) avant de mettre à jour.",
         )
         return False
 

@@ -345,8 +345,8 @@ def bloc_ouvrir_a_distance(cle: str, port: int, nom: str) -> str:
         "> **Pas sur le réseau local du serveur ?** Cette adresse ne répond que "
         f"depuis chez vous. Ouvrez {nom} par la connexion SSH déjà en place : "
         f"**{lien_tunnel(cle, port, 'ouvrir ' + nom + ' maintenant')}**. "
-        "Le même geste existe dans le **Tableau de bord** — clic droit sur le "
-        f"conteneur `{cle}`, « Ouvrir dans le navigateur (Tunnel SSH) ». "
+        "Le même geste existe dans le **Tableau de bord** : choisissez "
+        f"l'application `{cle}`, puis « Ouvrir l'interface web ». "
         "L'application redirige alors votre "
         f"`127.0.0.1:{int(port)}` vers le serveur, puis ouvre votre navigateur "
         "dessus : rien n'est exposé sur Internet, et la redirection se ferme "
@@ -370,8 +370,8 @@ def bloc_ouvrir_par_l_appli(cle: str, port: int, nom: str) -> str:
         "réseau local. C'est voulu — une interface d'administration ne s'expose "
         "pas, on va jusqu'à elle. On l'ouvre par la connexion SSH de "
         f"l'application : **{lien_tunnel(cle, port, 'ouvrir ' + nom + ' maintenant')}**. "
-        "Le même geste existe dans le **Tableau de bord** — clic droit sur le "
-        f"conteneur `{cle}`, « Ouvrir dans le navigateur (Tunnel SSH) ». "
+        "Le même geste existe dans le **Tableau de bord** : choisissez "
+        f"l'application `{cle}`, puis « Ouvrir l'interface web ». "
         f"L'application redirige alors votre `127.0.0.1:{int(port)}` vers le "
         "serveur puis ouvre votre navigateur dessus ; la redirection se ferme "
         "avec la connexion."
@@ -387,7 +387,7 @@ def choisir_service_tunnel(
     (barre du haut, la même que le Tableau de bord) et celle, **dédiée**, de la
     page Installation. On préfère celle de l'application : elle survit à la
     fermeture du parcours, et sa redirection apparaît dans le Tableau de bord
-    (« Arrêter la redirection SSH »), donc l'utilisateur peut la refermer.
+    (menu « Plus » → « Arrêter la redirection »), donc l'utilisateur peut la refermer.
 
     **Sauf** si les deux pointent visiblement vers des serveurs différents — cas
     normal d'une installation neuve : l'appli est sur le serveur A, le parcours

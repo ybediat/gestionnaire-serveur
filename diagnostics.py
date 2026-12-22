@@ -136,7 +136,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
         ),
         interpretation=(
             "« running » : le conteneur tourne, la panne est ailleurs (réseau, proxy, "
-            "application elle-même) — passe aux vérifications suivantes. « exited » ou "
+            "application elle-même) — passez aux vérifications suivantes. « exited » ou "
             "« dead » : c'est la cause directe, et le statut donne le code de sortie "
             "entre parenthèses (137 = tué par manque de mémoire, 1 = l'application "
             "s'est arrêtée d'elle-même). Aucune ligne du tout : le conteneur n'existe "
@@ -251,7 +251,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
             "est joignable depuis le réseau. Aucune "
             "ligne : le conteneur ne publie rien — soit c'est voulu (reverse proxy sur "
             "le même réseau Docker), soit la publication a disparu du compose et c'est "
-            "la cause de la panne. Compare avec ce que dit le proxy avant de conclure."
+            "la cause de la panne. Comparez avec ce que dit le proxy avant de conclure."
         ),
         besoin_conteneur=True,
         pour_information=True,
@@ -277,7 +277,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
             "certificat) et pas dans le conteneur. « unhealthy » : le conteneur tourne "
             "mais son application ne répond plus — c'est précisément le cas où "
             "redémarrer aide vraiment. « starting » : le conteneur vient de démarrer, "
-            "attends une minute avant de conclure. « sans healthcheck » : cette image "
+            "attendez une minute avant de conclure. « sans healthcheck » : cette image "
             "n'en propose pas, cette piste ne dit donc rien."
         ),
         motif_probleme=r"unhealthy",
@@ -302,7 +302,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
             f"Au-delà de {diagnostic.SEUIL_DISQUE_PCT} % d'occupation sur n'importe "
             "quel point de montage, considère la piste comme confirmée et traite-la "
             "avant tout le reste : rien d'autre ne sera fiable tant que ce n'est pas "
-            "réglé. Regarde surtout la ligne « / » (le système, où vivent les images "
+            "réglé. Regardez surtout la ligne « / » (le système, où vivent les images "
             "et les logs Docker) et celle qui porte les sauvegardes. Entre 80 et 90 %, "
             "ce n'est pas encore la panne, mais c'est le moment d'agir. Pour savoir "
             "si l'occupation grimpe (la pente, pas le niveau), la règle « Tendance "
@@ -332,7 +332,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
             "compte les fichiers étage par étage depuis la Console : "
             "« sudo du --inodes -x -d1 /var | sort -n » donne le nombre de fichiers de "
             "chaque sous-dossier, et on redescend dans le plus gros jusqu'à tomber "
-            "dessus. Ensuite seulement, vide-le par l'application qui l'a rempli "
+            "dessus. Ensuite seulement, videz-le par l'application qui l'a rempli "
             "(purge du cache, de la file de mails) — ne supprime rien au hasard : un "
             "dossier d'inodes plein est presque toujours un dossier de travail encore "
             "utilisé."
@@ -357,7 +357,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
             "est réellement à court : le noyau va commencer à tuer des processus pour "
             "se dégager de la place — c'est la vérification « Le noyau a-t-il tué des "
             "processus par manque de mémoire ? » qui le dira —, et tout devient lent "
-            "avant de tomber. Regarde aussi "
+            "avant de tomber. Regardez aussi "
             "la ligne « Swap » : un swap entièrement consommé sur une machine qui rame "
             "confirme le manque de mémoire. La réponse est alors de limiter un "
             "conteneur gourmand, pas de redémarrer : « docker stats --no-stream » "
@@ -384,7 +384,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
             "Un « up » de quelques minutes alors que personne n'a redémarré la machine "
             "est une information majeure : le serveur a redémarré tout seul (coupure de "
             "courant, plantage noyau), et c'est peut-être toute l'explication de la "
-            "panne que tu cherches."
+            "panne que vous cherchez."
         ),
         pour_information=True,
     ),
@@ -402,7 +402,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
         ),
         interpretation=(
             "Chaque ligne « Killed process 1234 (nom) » est une victime, avec la date. "
-            "Si le nom correspond à ton service, tu as ta réponse : la machine manque "
+            "Si le nom correspond à votre service, vous avez votre réponse : la machine manque "
             "de mémoire, et redémarrer le conteneur ne fera que repousser le problème "
             "de quelques heures. La vraie réparation est de plafonner la mémoire du "
             "conteneur gourmand : « mem_limit: 512m » sous son service dans le fichier "
@@ -427,13 +427,13 @@ VERIFICATIONS: tuple[Verification, ...] = (
         ),
         interpretation=(
             "« System clock synchronized: yes » et « NTP service: active » : tout va "
-            "bien, écarte la piste. « no » aux deux : l'horloge dérive, et si l'écart "
+            "bien, écartez la piste. « no » aux deux : l'horloge dérive, et si l'écart "
             "dépasse quelques minutes il faut le corriger avant de chercher ailleurs : "
             "depuis la Console, « sudo timedatectl set-ntp true » rebranche la "
             "synchronisation automatique, et l'heure se remet d'aplomb en quelques "
-            "secondes. Vérifie aussi que le fuseau affiché est bien Europe/Paris "
+            "secondes. Vérifiez aussi que le fuseau affiché est bien Europe/Paris "
             "(« sudo timedatectl set-timezone Europe/Paris » sinon), sinon les "
-            "heures de tous les logs seront décalées et tu chercheras un événement à "
+            "heures de tous les logs seront décalées et vous chercherez un événement à "
             "la mauvaise heure."
         ),
         motif_probleme=r"synchronized:\s*no",
@@ -457,7 +457,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
         interpretation=(
             "« active » : le démon tourne, la panne concerne un conteneur en "
             "particulier. « inactive » ou « failed » : c'est Docker entier qui est à "
-            "terre, plus rien ne tourne sur ce serveur. Regarde alors le journal de "
+            "terre, plus rien ne tourne sur ce serveur. Regardez alors le journal de "
             "l'unité (vérification « journal de Docker ») : la raison y est presque "
             "toujours écrite, souvent une erreur de syntaxe dans un fichier de "
             "configuration modifié la veille."
@@ -480,9 +480,9 @@ VERIFICATIONS: tuple[Verification, ...] = (
         ),
         interpretation=(
             f"Un fichier au-delà de {diagnostic.SEUIL_LOG_MO} Mo est anormal ; au-delà "
-            "du gigaoctet, c'est probablement ton problème de disque. Le chemin "
+            "du gigaoctet, c'est probablement votre problème de disque. Le chemin "
             "contient l'identifiant du conteneur, ce qui désigne le bavard. Le vider "
-            "soulage sur le moment mais le fichier repousse : corrige la rotation "
+            "soulage sur le moment mais le fichier repousse : corrigez la rotation "
             "dans l'Audit."
         ),
         seuil=f"taille_log_mo>{diagnostic.SEUIL_LOG_MO}",
@@ -505,7 +505,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
             "sûre : par définition, aucune image pendante ne sert à un conteneur "
             "existant. Le ménage se fait depuis la page Stockage (onglet Docker), qui montre "
             "d'abord ce "
-            "qui sera supprimé. Aucune ligne : rien à récupérer de ce côté, cherche la "
+            "qui sera supprimé. Aucune ligne : rien à récupérer de ce côté, cherchez la "
             "place ailleurs (logs de conteneurs, sauvegardes, cache de build)."
         ),
         pour_information=True,
@@ -527,9 +527,9 @@ VERIFICATIONS: tuple[Verification, ...] = (
         interpretation=(
             "« Accepted publickey » : les connexions par clé fonctionnent. Une rafale "
             "de « Failed password » depuis la même adresse est une attaque banale, sans "
-            "gravité tant que fail2ban fait son travail. « Invalid user » suivi de ton "
+            "gravité tant que fail2ban fait son travail. « Invalid user » suivi de votre "
             "propre nom d'utilisateur est en revanche à regarder. Si le service a "
-            "redémarré récemment sans que tu l'aies demandé, note l'heure et compare "
+            "redémarré récemment sans que vous l'ayez demandé, notez l'heure et comparez "
             "avec le reste du diagnostic. « error: kex_exchange_identification » par "
             "paquets, c'est le bruit de fond d'un serveur exposé : des robots ouvrent "
             "la connexion puis raccrochent. Ce n'est pas une panne, et c'est pourquoi "
@@ -612,8 +612,8 @@ VERIFICATIONS: tuple[Verification, ...] = (
         ),
         interpretation=(
             "« Currently banned » donne le nombre d'adresses bloquées en ce moment, et "
-            "« Banned IP list » les énumère. Si ton adresse publique y figure, tu as "
-            "ton explication — et le Tableau de bord (onglet Supervision) sait la débannir et la mettre "
+            "« Banned IP list » les énumère. Si votre adresse publique y figure, vous avez "
+            "votre explication — et le Tableau de bord (onglet Supervision) sait la débannir et la mettre "
             "en liste "
             "verte pour que ça ne recommence pas. Si la commande ne répond pas, "
             "fail2ban n'est pas installé sur ce serveur, ce qui écarte simplement cette "
@@ -659,15 +659,15 @@ VERIFICATIONS: tuple[Verification, ...] = (
             "l'extérieur."
         ),
         interpretation=(
-            "Compare l'adresse obtenue à l'adresse publique réelle de ta connexion. "
-            "Identiques : le DNS est bon, la panne est ailleurs. Différentes : c'est ta "
-            "réponse — corrige l'enregistrement « A » du nom (celui qui contient "
-            "l'adresse IP) dans l'interface DNS de ton fournisseur de domaine, et "
+            "Comparez l'adresse obtenue à l'adresse publique réelle de votre connexion. "
+            "Identiques : le DNS est bon, la panne est ailleurs. Différentes : c'est votre "
+            "réponse — corrigez l'enregistrement « A » du nom (celui qui contient "
+            "l'adresse IP) dans l'interface DNS de votre fournisseur de domaine, et "
             "compte quelques minutes avant que le changement se propage ; si un client "
             "de DNS dynamique est censé le faire tout seul, c'est lui qu'il faut "
             "réparer, sinon l'adresse redeviendra fausse au prochain changement. "
             "Aucune réponse du tout : le domaine n'existe pas ou "
-            "n'est plus délégué — vérifie qu'il n'a pas simplement expiré."
+            "n'est plus délégué — vérifiez qu'il n'a pas simplement expiré."
         ),
         besoin_domaine=True,
         pour_information=True,
@@ -680,11 +680,11 @@ VERIFICATIONS: tuple[Verification, ...] = (
             "Interroge le serveur en HTTPS et lit la date d'expiration du certificat "
             "qu'il présente. Le renouvellement automatique par Let's Encrypt fonctionne "
             "très bien… jusqu'au jour où il échoue silencieusement. Pour renouveler, "
-            "Let's Encrypt vérifie d'abord que le domaine est bien à toi : il contacte "
-            "ton serveur en HTTP ordinaire, c'est-à-dire sur le port 80 — celui du web "
+            "Let's Encrypt vérifie d'abord que le domaine est bien à vous : il contacte "
+            "votre serveur en HTTP ordinaire, c'est-à-dire sur le port 80 — celui du web "
             "non chiffré, à ne pas confondre avec le 443 qu'utilise HTTPS. Si ce "
             "port-là a été refermé entre-temps, ou si le domaine ne pointe plus vers "
-            "ta connexion, l'opération échoue sans rien dire. On l'apprend alors par un "
+            "votre connexion, l'opération échoue sans rien dire. On l'apprend alors par un "
             "navigateur qui affiche un avertissement en pleine page, et par des "
             "applications mobiles qui refusent de se connecter sans rien expliquer."
         ),
@@ -692,12 +692,12 @@ VERIFICATIONS: tuple[Verification, ...] = (
             f"Moins de {diagnostic.CERT_JOURS_PROBLEME} jours restants : traite-le "
             "immédiatement, le renouvellement automatique a déjà eu plusieurs occasions "
             "d'échouer. Une date déjà passée explique à elle seule toutes les erreurs "
-            "de sécurité des navigateurs. Concrètement : ouvre NGINX Proxy Manager, "
+            "de sécurité des navigateurs. Concrètement : ouvrez NGINX Proxy Manager, "
             "rubrique « SSL Certificates », et redemande le renouvellement du "
             "certificat concerné ; s'il échoue encore, la cause est presque toujours "
             "le port 80 refermé (vérification « Que laisse passer le pare-feu ? ») ou "
             "le domaine qui ne pointe plus ici (vérification « Le domaine pointe-t-il "
-            "bien vers ce serveur ? ») — répare cela d'abord, puis relance le "
+            "bien vers ce serveur ? ») — réparez cela d'abord, puis relancez le "
             "renouvellement. La page Audit surveille ces dates en permanence, règle "
             "« Expiration des certificats TLS ». Plus de trois semaines : la piste est "
             "écartée. Si la commande ne répond rien, le service HTTPS ne répond pas du "
@@ -722,7 +722,7 @@ VERIFICATIONS: tuple[Verification, ...] = (
             "Vérifie que chaque service exposé a bien sa règle : OpenSSH, 80/tcp et "
             "443/tcp au minimum sur un serveur avec reverse proxy. Un port en écoute "
             "mais absent d'ici est bloqué par le pare-feu. « Status: inactive » signifie "
-            "que le pare-feu est éteint : ce n'est pas la cause de ta panne, mais c'est "
+            "que le pare-feu est éteint : ce n'est pas la cause de votre panne, mais c'est "
             "un sujet en soi. Attention aux règles limitées à une adresse source "
             "précise, qui n'ouvrent le port que pour elle."
         ),
@@ -750,7 +750,7 @@ GESTES: tuple[Geste, ...] = (
             "ou « unhealthy », qui repart propre. Ce que ça NE répare PAS : un disque "
             "plein, un manque de mémoire, une base de données absente ou une erreur de "
             "configuration — dans ces cas-là le conteneur retombera en panne dans les "
-            "minutes qui suivent, et tu auras seulement perdu les traces de l'incident. "
+            "minutes qui suivent, et vous aurez seulement perdu les traces de l'incident. "
             "Coupe le service pendant quelques secondes."
         ),
     ),
@@ -762,11 +762,11 @@ GESTES: tuple[Geste, ...] = (
             "TRÈS SENSIBLE. Redémarre le moteur Docker entier. Tous les conteneurs sont "
             "arrêtés, et seuls ceux dont la politique de redémarrage vaut « always » ou "
             "« unless-stopped » reviendront tout seuls : les autres resteront à terre "
-            "jusqu'à ce que tu les relances à la main. Vérifie d'abord la règle "
+            "jusqu'à ce que vous les relanciez à la main. Vérifiez d'abord la règle "
             "« politique de redémarrage » de la page Audit — l'ordre des deux gestes "
             "n'est pas indifférent. Ce que ça NE répare PAS : une erreur de syntaxe "
             "dans le fichier de réglages du démon, `/etc/docker/daemon.json`, qui "
-            "empêchera justement le démon de repartir — relis-le avant de relancer."
+            "empêchera justement le démon de repartir — relisez-le avant de relancer."
         ),
     ),
     Geste(
@@ -809,26 +809,26 @@ GESTES: tuple[Geste, ...] = (
 # rare — c'est tout l'intérêt d'un diagnostic guidé par rapport à une liste de
 # commandes à taper.
 CHECKLIST_SSH: tuple[str, ...] = (
-    "Vérifie d'abord que CE PC a bien accès à Internet (ouvre n'importe quel site). "
+    "Vérifiez d'abord que CE PC a bien accès à Internet (ouvrez n'importe quel site). "
     "Une box redémarrée coupe l'accès des deux côtés, et c'est la moitié des cas.",
     "Teste la joignabilité de la machine : dans PowerShell, "
     "« Test-NetConnection <adresse-du-serveur> -Port 22 ». "
     "« TcpTestSucceeded : True » veut dire que SSH répond et que le problème est "
     "ailleurs (clé, utilisateur, mot de passe).",
     "Cause n°1 — l'adresse du serveur a changé. Sur une box domestique, un "
-    "redémarrage suffit à réattribuer une autre adresse locale. Regarde la liste des "
-    "appareils dans l'interface de ta box, et donne-lui un bail statique — la "
+    "redémarrage suffit à réattribuer une autre adresse locale. Regardez la liste des "
+    "appareils dans l'interface de votre box, et donnez-lui un bail statique — la "
     "réservation d'adresse, dans la rubrique DHCP de la box — pour que ça ne "
     "recommence pas.",
-    "Cause n°2 — ton adresse a été bannie. Après quelques essais ratés, fail2ban "
-    "bloque l'adresse depuis laquelle tu te connectes ; UFW peut aussi ne l'autoriser "
-    "que depuis une liste précise. Essaie depuis une autre connexion (partage de "
+    "Cause n°2 — votre adresse a été bannie. Après quelques essais ratés, fail2ban "
+    "bloque l'adresse depuis laquelle vous vous connectez ; UFW peut aussi ne l'autoriser "
+    "que depuis une liste précise. Essayez depuis une autre connexion (partage de "
     "connexion du téléphone) : si ça passe, c'est ça.",
     "Cause n°3 — le service SSH est arrêté sur le serveur. C'est la plus rare, et "
     "c'est aussi la seule qui demande d'aller sur place.",
-    "Recours final : branche un écran et un clavier sur la machine, connecte-toi "
+    "Recours final : branchez un écran et un clavier sur la machine, connectez-vous "
     "localement, puis « sudo systemctl status ssh » pour l'état du service et "
-    "« sudo fail2ban-client unban <ton-adresse> » pour te débannir. "
+    "« sudo fail2ban-client unban <votre-adresse> » pour vous débannir. "
     "Rien de tout cela ne peut se faire à distance : c'est précisément l'accès "
     "distant qui est cassé.",
 )
@@ -909,7 +909,7 @@ SYMPTOMES: tuple[Symptome, ...] = (
         symptome_id="certificat_https",
         titre="Un site en HTTPS affiche une erreur de certificat",
         description=(
-            "Le navigateur affiche un avertissement de sécurité en pleine page. Saisis "
+            "Le navigateur affiche un avertissement de sécurité en pleine page. Saisissez "
             "le domaine concerné avant de lancer le diagnostic : ces vérifications "
             "interrogent ce domaine précis."
         ),

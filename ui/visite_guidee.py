@@ -61,13 +61,13 @@ DIAPOSITIVES: list[Diapositive] = [
     Diapositive(
         titre="Bienvenue sur Gestionnaire Serveur",
         texte=(
-            "Piloter ton serveur Docker par SSH, sans rien taper en console —"
+            "Piloter votre serveur Docker par SSH, sans rien taper en console —"
             " du tout premier branchement sur un serveur vierge jusqu'à son"
             " administration au jour le jour.\n"
             "\n"
             "•  Chaque action montre la commande exacte avant de l'exécuter\n"
             "•  Le journal, en bas, trace tout ce qui part vers le serveur\n"
-            "•  Cette visite suit l'ordre où tu t'en serviras : d'abord installer"
+            "•  Cette visite suit l'ordre où vous vous en servirez : d'abord installer"
             " et sécuriser, puis les pages du quotidien"
         ),
         image="accueil.png",
@@ -76,14 +76,14 @@ DIAPOSITIVES: list[Diapositive] = [
     Diapositive(
         titre="Installation & guides",
         texte=(
-            "Si le serveur est vierge, commence ici : d'un Ubuntu tout neuf à"
+            "Si le serveur est vierge, commencez ici : d'un Ubuntu tout neuf à"
             " un serveur Docker sécurisé, étape par étape.\n"
             "\n"
             "•  Se branche sur le serveur à installer par une connexion à part :"
             " l'appli peut rester connectée à un autre serveur pendant l'opération\n"
             "•  Chaque étape dit pourquoi, montre la commande exacte, et vérifie"
             " d'abord si c'est déjà fait — relancer un parcours est sans risque\n"
-            "•  L'ordre des étapes est pensé pour ne jamais te couper l'accès au"
+            "•  L'ordre des étapes est pensé pour ne jamais vous couper l'accès au"
             " serveur\n"
             "•  Au-delà de l'installation : des fiches d'usage (publier un service"
             " avec NPM…) et un catalogue de logiciels à déployer"
@@ -97,7 +97,7 @@ DIAPOSITIVES: list[Diapositive] = [
             "Deux onglets : la vue d'ensemble et la supervision fine du"
             " serveur.\n"
             "\n"
-            "•  Vue d'ensemble : un verdict en une phrase (ce qui demande ton"
+            "•  Vue d'ensemble : un verdict en une phrase (ce qui demande votre"
             " attention), des tuiles de tendance (mémoire, disque, charge…) et"
             " les applications avec leur état, leur CPU et leur RAM\n"
             "•  Démarrer, arrêter ou redémarrer le conteneur retenu, voir ses logs,"
@@ -112,15 +112,15 @@ DIAPOSITIVES: list[Diapositive] = [
     Diapositive(
         titre="App'",
         texte=(
-            "Trois onglets pour les logiciels que tu héberges.\n"
+            "Trois onglets pour les logiciels que vous hébergez.\n"
             "\n"
             "•  Applications : les conteneurs groupés par projet Compose, avec"
             " les gestes du quotidien — et la fiche Nextcloud (mode maintenance,"
             " commandes occ) directement dedans quand cette stack est sélectionnée\n"
             "•  Postgres : bases, connexions en cours, entretien geste par geste\n"
-            "•  Mes services : tes propres boutons et routines décrits à la main,"
+            "•  Mes services : vos propres boutons et routines décrits à la main,"
             " plus des exemples intégrés (Paperless…) à essayer avant de construire"
-            " les tiens"
+            " les vôtres"
         ),
         image="apps.png",
         emoji="📦",
@@ -178,10 +178,10 @@ DIAPOSITIVES: list[Diapositive] = [
     Diapositive(
         titre="Mises à jour",
         texte=(
-            "Trois cadres bien distincts — et jamais de redémarrage sans toi.\n"
+            "Trois cadres bien distincts — et jamais de redémarrage sans vous.\n"
             "\n"
-            "•  Conteneurs Docker : « Vérifier » compare tes images à celles du registre ; « Mettre à jour » fait le pull puis recrée la stack, sortie en direct\n"
-            "•  Un badge marque les images épinglées, que la détection ne voit pas vieillir : à surveiller soi-même\n"
+            "•  Conteneurs Docker : « Vérifier les mises à jour » cherche une version plus récente de chaque application ; « Mettre à jour l'application » la télécharge puis redémarre l'application, sortie en direct\n"
+            "•  Un badge marque les applications épinglées sur une version précise : l'appli signale les nouvelles versions sans jamais les installer d'elle-même\n"
             "•  Système (Ubuntu) : l'état se lit sans mot de passe ; trois gestes — actualiser l'index, tout mettre à jour, ou la sécurité seule\n"
             "•  Micrologiciels : le firmware du matériel (BIOS, disques…), via fwupd"
         ),
@@ -191,9 +191,9 @@ DIAPOSITIVES: list[Diapositive] = [
     Diapositive(
         titre="Dépannage",
         texte=(
-            "Pars de ce que tu constates, pas de ce que tu soupçonnes.\n"
+            "Partez de ce que vous constatez, pas de ce que vous soupçonnez.\n"
             "\n"
-            "•  Choisis un symptôme (service muet, disque plein, serveur lent…) : la page enchaîne les vérifications qui s'y rapportent\n"
+            "•  Choisissez un symptôme (service muet, disque plein, serveur lent…) : la page enchaîne les vérifications qui s'y rapportent\n"
             "•  Aucune vérification ne modifie le serveur ; « Tout vérifier » lance un bilan complet, utile même quand tout va bien\n"
             "•  Chaque résultat est expliqué : la commande, la réponse du serveur, comment la lire, et un geste si une piste se confirme\n"
             "•  « Copier le rapport » met tout en forme pour le coller sur un forum"
@@ -213,7 +213,7 @@ DIAPOSITIVES: list[Diapositive] = [
             "•  Ne modifie jamais le serveur : un audit complet se lance sans"
             " réfléchir, même en production\n"
             "•  Les corrections passent par une confirmation explicite — parfois"
-            " seulement affichées, jamais appliquées à ta place\n"
+            " seulement affichées, jamais appliquées à votre place\n"
             "•  Pas de note sur 100 : les règles se comptent, elles ne se"
             " pondèrent pas"
         ),
@@ -232,7 +232,7 @@ DIAPOSITIVES: list[Diapositive] = [
             " de la session en cours, ni la toute dernière clé restante\n"
             "•  La confirmation montre le fichier authorized_keys complet, pas"
             " une commande — le seul endroit de l'appli qui fonctionne ainsi\n"
-            "•  Le verrou maître, le coffre chiffré et les réglages de l'appli sur"
+            "•  Le verrou maître, les mots de passe mémorisés et les réglages de l'appli sur"
             " ce PC sont dans Réglages → Application, pas ici"
         ),
         image="securite.png",

@@ -127,8 +127,9 @@ def _executer(app, args, config, theme) -> int:
     if vault_state == "incomplete" and interactive_lock:
         QMessageBox.critical(
             None,
-            "Coffre incomplet",
-            "Le coffre ne peut pas être ouvert car vault.meta ou vault.enc manque.\n\n"
+            "Mots de passe mémorisés incomplets",
+            "Les mots de passe mémorisés ne peuvent pas être lus car vault.meta "
+            "ou vault.enc manque.\n\n"
             "Aucun fichier n'a été modifié. Restaurez les deux fichiers depuis "
             "la même sauvegarde, puis relancez l'application.",
         )

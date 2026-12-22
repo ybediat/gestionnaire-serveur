@@ -235,7 +235,7 @@ def juger(source, ident: str, mtime: float | None, maintenant: float,
                          grave=local_grave)
     if envoi.mtime is not None:
         age = age_days(envoi.mtime, maintenant)
-        texte = f"coffre hors site, {format_age(envoi.mtime, maintenant)}"
+        texte = f"coffre hors-site, {format_age(envoi.mtime, maintenant)}"
         if age < SEUIL_COFFRE_JOURS:
             return Fraicheur("ok", texte, coffre=True)
         # Les deux sont en retard : on cite la copie la plus récente.

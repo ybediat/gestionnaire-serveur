@@ -150,8 +150,8 @@ _BANDEAU_AVERTISSEMENT_LECTURE = (
     "(.env des stacks, certificats NPM, clé WireGuard…) ne peuvent pas être lus — "
     "l'archive de configuration reste incomplète mais le résultat OK est correct. "
     "« Lancer maintenant » sur CETTE page rejoue ce même script sans sudo : pour une "
-    "archive complète, va sur la page Sauvegardes, onglet Sources de sauvegarde, "
-    "sélectionne « Configuration du serveur » puis clique « Sauvegarder cette "
+    "archive complète, allez sur la page Sauvegardes, onglet Sources de sauvegarde, "
+    "sélectionnez « Configuration du serveur » puis cliquez « Sauvegarder cette "
     "source » — cette action-là demande le mot de passe sudo.</span>"
 )
 
@@ -226,13 +226,13 @@ def refus_compte_auto(compte) -> str | None:
         return None
     return (
         f"Le compte Postgres « {compte.libelle or compte.id} » exige un mot de "
-        "passe connu seulement du coffre : impossible en sauvegarde automatique "
-        "sans stocker ce secret en clair sur le serveur (le coffre chiffré reste "
+        "passe mémorisé seulement sur ce PC : impossible en sauvegarde automatique "
+        "sans stocker ce secret en clair sur le serveur (les mots de passe mémorisés restent "
         "sur ce PC et le script cron tourne seul, appli fermée).\n\n"
-        "Deux solutions : choisis un compte en confiance locale (sans mot de "
-        "passe), ou renseigne sur le compte la « variable d'environnement » du "
+        "Deux solutions : choisissez un compte en confiance locale (sans mot de "
+        "passe), ou renseignez sur le compte la « variable d'environnement » du "
         "conteneur qui contient déjà ce mot de passe (ex. POSTGRES_PASSWORD "
-        "définie par ton compose) — le secret reste alors dans le conteneur. "
+        "définie par votre compose) — le secret reste alors dans le conteneur. "
         "Les dumps avec mot de passe saisi restent possibles manuellement."
     )
 
@@ -1154,7 +1154,7 @@ class PlanificateurPage(QWidget):
 
         # Contenu : les sources du registre (brique 17), une case par source.
         # Leur rotation se règle juste en dessous (panneau « Rotation », brique 36).
-        v.addWidget(QLabel("Sources à sauvegarder (déclarées dans la page Sauvegardes) :"))
+        v.addWidget(QLabel("Sources à sauvegarder (déclarées dans l'onglet « Sauvegarder & historique ») :"))
         self._sources_holder = QWidget()
         self._sources_layout = QVBoxLayout(self._sources_holder)
         self._sources_layout.setContentsMargins(4, 0, 4, 0)
@@ -1240,7 +1240,7 @@ class PlanificateurPage(QWidget):
         comptes = pg_accounts.charger(pg_accounts.pg_accounts_json_path(self._config))
         sources = backup_sources.charger_pour_config(self._config, comptes)
         if not sources:
-            vide = QLabel("Aucune source déclarée — va d'abord dans la page Sauvegardes.")
+            vide = QLabel("Aucune source déclarée — allez d'abord dans la page Sauvegardes.")
             vide.setStyleSheet(f"color:{COLORS['text_secondary']};")
             self._rotation_grid.addWidget(vide, 0, 0, 1, 2)
             self._rotation_btn.setEnabled(False)
@@ -1475,7 +1475,7 @@ class PlanificateurPage(QWidget):
                 widget.deleteLater()
         self._source_checks = {}
         if not sources:
-            vide = QLabel("Aucune source déclarée — va d'abord dans la page Sauvegardes.")
+            vide = QLabel("Aucune source déclarée — allez d'abord dans la page Sauvegardes.")
             vide.setStyleSheet(f"color:{COLORS['text_secondary']};")
             self._sources_layout.addWidget(vide)
             return
@@ -1694,7 +1694,7 @@ class PlanificateurPage(QWidget):
         if not actives:
             show_error(
                 self, "Rien à sauvegarder",
-                "Coche au moins une source : la sauvegarde automatique n'a rien "
+                "Cochez au moins une source : la sauvegarde automatique n'a rien "
                 "à écrire pour l'instant.",
             )
             return
@@ -2011,7 +2011,7 @@ class PlanificateurPage(QWidget):
         if self._ssh.is_connected():
             return True
         show_error(self, "Non connecté",
-                   "Connecte-toi au serveur (menu Fichier → Se connecter) avant de gérer la planification.")
+                   "Connectez-vous au serveur (menu Fichier → Se connecter) avant de gérer la planification.")
         return False
 
     def minimumSizeHint(self) -> QSize:

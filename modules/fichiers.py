@@ -149,13 +149,13 @@ class _DialogueConnexion(QDialog):
         self._mdp.setEchoMode(QLineEdit.Password)
         self._mdp.setPlaceholderText(
             "(inchangé)" if mot_de_passe_enregistre else "demandé à la connexion si laissé vide")
-        self._memoriser = QCheckBox("Mémoriser le mot de passe dans le coffre chiffré")
+        self._memoriser = QCheckBox("Mémoriser le mot de passe (chiffré sur ce PC)")
         self._memoriser.setChecked(mot_de_passe_enregistre and coffre_ouvert)
         self._memoriser.setEnabled(coffre_ouvert)
         if not coffre_ouvert:
             self._memoriser.setToolTip(
-                "Le coffre n'est pas déverrouillé : active le mot de passe maître "
-                "dans Réglages → Application pour pouvoir mémoriser un mot de passe.")
+                "Le verrou de l'application n'est pas ouvert : activez le mot de passe "
+                "maître dans Réglages → Application pour pouvoir mémoriser un mot de passe.")
         self._certificat = QCheckBox("Vérifier le certificat du serveur (recommandé)")
         self._certificat.setChecked(connexion.verifier_certificat)
 
@@ -214,7 +214,7 @@ class _DialogueConnexion(QDialog):
                     "que sur certaines offres.",
             "ftps": "FTP chiffré par TLS : c'est le bon choix sur un hébergement mutualisé "
                     "OVH (port 21).",
-            "ftp": "ATTENTION : ton identifiant et ton mot de passe circulent en clair "
+            "ftp": "ATTENTION : votre identifiant et votre mot de passe circulent en clair "
                    "sur le réseau. À n'utiliser que sur un réseau de confiance, "
                    "ou faute de mieux.",
         }
@@ -338,12 +338,12 @@ class FichiersPage(QWidget):
         )
         self._act_envoyer_fichiers = action(
             "Des fichiers du PC…", self._choisir_envoi,
-            "Envoie un ou plusieurs fichiers de ce PC dans le dossier affiché. Tu peux "
+            "Envoie un ou plusieurs fichiers de ce PC dans le dossier affiché. Vous pouvez "
             "aussi les glisser depuis l'Explorateur Windows.",
         )
         self._act_envoyer_dossier = action(
             "Un dossier du PC…", self._choisir_envoi_dossier,
-            "Envoie un dossier complet de ce PC, sous-dossiers compris. Tu peux aussi "
+            "Envoie un dossier complet de ce PC, sous-dossiers compris. Vous pouvez aussi "
             "le glisser depuis l'Explorateur Windows.",
         )
 
@@ -365,7 +365,7 @@ class FichiersPage(QWidget):
         self._btn_envoyer = self._bouton("Envoyer", "secondary", lambda: None)
         self._btn_envoyer.setToolTip(
             "Envoie des fichiers ou un dossier de ce PC dans le dossier affiché. "
-            "Tu peux aussi les glisser dans la liste.")
+            "Vous pouvez aussi les glisser dans la liste.")
         menu_envoi = QMenu(self._btn_envoyer)
         menu_envoi.setToolTipsVisible(True)
         menu_envoi.addAction(self._act_envoyer_fichiers)
@@ -383,8 +383,8 @@ class FichiersPage(QWidget):
                   self._btn_envoyer, self._btn_actions):
             af.addWidget(b)
         racine.addWidget(actions)
-        aide = QLabel("Double-clique un dossier pour l'ouvrir ; clic droit pour les autres "
-                      "gestes. Glisse des fichiers ou des dossiers depuis l'Explorateur "
+        aide = QLabel("Double-cliquez un dossier pour l'ouvrir ; clic droit pour les autres "
+                      "gestes. Glissez des fichiers ou des dossiers depuis l'Explorateur "
                       "Windows dans la liste pour les envoyer. Un dossier se supprime "
                       "seulement s'il est vide.")
         aide.setWordWrap(True)
@@ -483,7 +483,7 @@ class FichiersPage(QWidget):
                 elif mdp:
                     self._vault.set_secret(fd.cle_secret(nouveau.id), mdp)
             except Exception as exc:  # noqa: BLE001
-                show_error(self, "Coffre", f"Mot de passe non mémorisé : {exc}")
+                show_error(self, "Mot de passe", f"Mot de passe non mémorisé : {exc}")
         if self._courante is not None and self._courante.id == nouveau.id:
             self._deconnecter()    # les paramètres ont changé : on repart propre
         self._recharger_connexions(nouveau.id)
@@ -824,7 +824,7 @@ class FichiersPage(QWidget):
 
     def _envoyer_chemins(self, chemins: list[str]):
         if self._courante is None:
-            QMessageBox.information(self, "Fichiers", "Connecte-toi d'abord à un serveur.")
+            QMessageBox.information(self, "Fichiers", "Connectez-vous d'abord à un serveur.")
             return
         fichiers = [p for p in chemins if os.path.isfile(p)]
         dossiers = [p for p in chemins if os.path.isdir(p)]
@@ -1021,7 +1021,7 @@ class FichiersPage(QWidget):
                 f"Connecté à {self._courante.nom} — {self._courante.utilisateur}@"
                 f"{self._courante.hote} · {self._chemin} · {len(self._entrees)} élément(s)")
         elif not self._connexions:
-            self._etat.setText("Aucune connexion. Clique sur « Nouvelle… » pour en ajouter une.")
+            self._etat.setText("Aucune connexion. Cliquez sur « Nouvelle… » pour en ajouter une.")
         else:
             self._etat.setText("Non connecté.")
         clair = connecte and self._courante.protocole == "ftp"

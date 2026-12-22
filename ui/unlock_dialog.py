@@ -183,7 +183,7 @@ class UnlockDialog(QDialog):
             return
         if result == CORRUPT_VAULT:
             self._status_lbl.setText(
-                "Le coffre est incomplet ou illisible. Aucun secret n'a été modifié."
+                "Les mots de passe mémorisés sont incomplets ou illisibles. Aucun secret n'a été modifié."
             )
             self._status_lbl.setStyleSheet(f"color: {COLORS['danger']};")
             self._btn_quit.setEnabled(True)

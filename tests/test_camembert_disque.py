@@ -25,8 +25,9 @@ def test_disque_systeme_une_part_par_partition_avec_occupation():
     assert [p.libelle for p in parts] == ["/boot/efi", "/"]
     racine = parts[1]
     assert racine.taille == 49900683264
-    # 12 884 901 888 / 48 420 556 800 de la partition (≈ 27 %).
-    assert racine.pourcentage == 27
+    # 46 482 735 104 / 48 420 556 800 de la partition (≈ 96 %, comme le
+    # Tableau de bord de la démo).
+    assert racine.pourcentage == 96
     # Pas d'espace non alloué notable sur ce disque.
     assert all(p.genre != GENRE_NON_ALLOUE for p in parts)
 

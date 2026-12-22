@@ -151,12 +151,11 @@ class OngletApplication(QWidget):
         aide = QLabel(
             "Le verrou protège l'ouverture de l'application par un mot de passe "
             "maître (l'appli donne un accès root au serveur). Il est optionnel. "
-            "Une fois activé, tu peux mémoriser le mot de passe SSH dans un "
-            "coffre chiffré (scrypt + Fernet) au lieu de le retaper à chaque "
-            "lancement.\n\n"
+            "Une fois activé, vous pouvez mémoriser le mot de passe SSH, chiffré "
+            "sur ce PC, au lieu de le retaper à chaque lancement.\n\n"
             "Le mot de passe maître n'est jamais stocké en clair et n'est pas "
-            "récupérable : si tu l'oublies pour de bon, il faudra désactiver le "
-            "verrou (tu perdras les secrets mémorisés)."
+            "récupérable : si vous l'oubliez pour de bon, il faudra désactiver le "
+            "verrou (vous perdrez les mots de passe mémorisés)."
         )
         aide.setWordWrap(True)
         aide.setStyleSheet(f"color:{COLORS['text_light']}; border:none;")
@@ -178,8 +177,8 @@ class OngletApplication(QWidget):
         self._oublier_btn = QPushButton("Oublier le mot de passe")
         apply_button_style_to_widget(self._oublier_btn, "secondary")
         self._oublier_btn.setToolTip(
-            "Referme le coffre pour cette session sans rien supprimer : les "
-            "secrets redeviennent illisibles jusqu'à ta prochaine saisie du "
+            "Referme le verrou pour cette session sans rien supprimer : les "
+            "secrets redeviennent illisibles jusqu'à votre prochaine saisie du "
             "mot de passe maître. Évite d'avoir à désactiver le verrou et "
             "relancer l'application."
         )
@@ -234,7 +233,7 @@ class OngletApplication(QWidget):
                        if sys.platform == "win32"
                        else "protégés par le trousseau du système")
         elif mecanisme == MECANISME_DPAPI:
-            libelle = "protégés par ton compte Windows (DPAPI)"
+            libelle = "protégés par votre compte Windows (DPAPI)"
         else:
             libelle = "stockés en clair (aucun trousseau disponible)"
         etat = QLabel(libelle)
@@ -277,23 +276,23 @@ class OngletApplication(QWidget):
         v.addLayout(export_row)
 
         aide = QLabel(
-            "L'export sert à changer de PC : la protection étant liée à ta session "
+            "L'export sert à changer de PC : la protection étant liée à votre session "
             "Windows, les fichiers ne seraient pas lisibles ailleurs — l'export "
             "les déchiffre donc, mais le fichier obtenu est protégé par un mot de "
-            "passe que tu choisis (jamais mémorisé nulle part). Sur le nouveau PC : "
+            "passe que vous choisissez (jamais mémorisé nulle part). Sur le nouveau PC : "
             "« Importer un export… » avec ce mot de passe écrit directement les "
             "fichiers dans le dossier de données (plus besoin de dézipper à la "
-            "main) ; redémarre ensuite l'application pour voir les serveurs "
+            "main) ; redémarrez ensuite l'application pour voir les serveurs "
             "importés — les fichiers sont re-protégés automatiquement.\n\n"
             "Sans le mot de passe, le fichier exporté ne se lit pas : traite-le "
             "quand même comme un document sensible et efface-le une fois la "
             "migration faite.\n\n"
             "Les clés privées SSH ne sont PAS dans l'export par défaut : une clé "
-            "privée en clair ouvre un shell sur ton serveur, c'est bien plus "
+            "privée en clair ouvre un shell sur votre serveur, c'est bien plus "
             "dangereux que la cartographie. Sans elles, la connexion ne "
-            "fonctionnera pas sur le nouveau PC tant que tu ne les auras pas "
+            "fonctionnera pas sur le nouveau PC tant que vous ne les aurez pas "
             "recopiées à la main (elles vivent dans « cles/ » du dossier de "
-            "données, et dans « ~/.ssh/id_gestionnaire »). Coche la case pour "
+            "données, et dans « ~/.ssh/id_gestionnaire »). Cochez la case pour "
             "les emporter dans l'export lors d'une migration volontaire."
         )
         aide.setWordWrap(True)
@@ -356,9 +355,9 @@ class OngletApplication(QWidget):
         self._ssh_toggle.blockSignals(False)
         self._ssh_toggle.setEnabled(unlocked)
         self._ssh_hint.setText(
-            "Le mot de passe sera chiffré dans le coffre au prochain login SSH réussi."
+            "Le mot de passe sera mémorisé, chiffré, à la prochaine connexion SSH réussie."
             if unlocked
-            else "Ouvre d'abord le coffre pour pouvoir mémoriser le mot de passe SSH."
+            else "Activez d'abord le verrou pour pouvoir mémoriser le mot de passe SSH."
         )
 
     # ------------------------------------------------- actions du verrou
@@ -372,7 +371,7 @@ class OngletApplication(QWidget):
             return
         nouveau, confirmation = values
         if not nouveau:
-            show_error(self, "Mot de passe vide", "Choisis un mot de passe maître.")
+            show_error(self, "Mot de passe vide", "Choisissez un mot de passe maître.")
             return
         if nouveau != confirmation:
             show_error(self, "Confirmation", "Les deux mots de passe diffèrent.")
@@ -392,7 +391,7 @@ class OngletApplication(QWidget):
             return
         actuel, nouveau, confirmation = values
         if not nouveau:
-            show_error(self, "Mot de passe vide", "Choisis un nouveau mot de passe.")
+            show_error(self, "Mot de passe vide", "Choisissez un nouveau mot de passe.")
             return
         if nouveau != confirmation:
             show_error(self, "Confirmation", "Les deux mots de passe diffèrent.")
@@ -413,15 +412,15 @@ class OngletApplication(QWidget):
             return
         if not confirm_action(
             self, "Oublier le mot de passe maître",
-            "Refermer le coffre pour cette session ? Les secrets mémorisés "
-            "(mot de passe SSH…) redeviendront illisibles jusqu'à ta prochaine "
+            "Refermer le verrou pour cette session ? Les secrets mémorisés "
+            "(mot de passe SSH…) redeviendront illisibles jusqu'à votre prochaine "
             "saisie du mot de passe maître.\n\n"
             "Le verrou reste activé : aucun fichier n'est supprimé.",
             "# action locale — la clé de déchiffrement est retirée de la mémoire",
         ):
             return
         self._vault.lock()
-        journal.info("Coffre refermé (mot de passe maître oublié pour la session).")
+        journal.info("Verrou refermé (mot de passe maître oublié pour la session).")
         self._refresh_etat()
 
     def _disable(self):
@@ -470,16 +469,16 @@ class OngletApplication(QWidget):
             bloc = "\n".join(f"  {cible}" for _, cible in cles)
             detail_cles = (
                 f"\n\nET tes clés privées SSH ({len(cles)} fichier(s)) :\n{bloc}\n"
-                "⚠ Une clé privée dans cet export ouvre un shell sur ton "
+                "⚠ Une clé privée dans cet export ouvre un shell sur votre "
                 "serveur : traite ce fichier comme un mot de passe, et efface-le "
                 "dès la migration faite."
             )
         elif cles:
             detail_cles = (
-                f"\n\nPAS tes clés privées SSH ({len(cles)} fichier(s) détecté(s)) : "
-                "sur le nouveau PC, la connexion ne fonctionnera pas tant que tu "
-                "ne les auras pas recopiées à la main (elles vivent dans « cles/ » "
-                "et dans « ~/.ssh/id_gestionnaire »). Coche « Inclure mes clés "
+                f"\n\nPAS vos clés privées SSH ({len(cles)} fichier(s) détecté(s)) : "
+                "sur le nouveau PC, la connexion ne fonctionnera pas tant que vous "
+                "ne les aurez pas recopiées à la main (elles vivent dans « cles/ » "
+                "et dans « ~/.ssh/id_gestionnaire »). Cochez « Inclure mes clés "
                 "privées SSH » pour les emporter."
             )
         else:
@@ -488,11 +487,11 @@ class OngletApplication(QWidget):
                 "connecte sans doute par mot de passe."
             )
         description = (
-            "Écrire une copie de tes fichiers de configuration dans un export "
+            "Écrire une copie de vos fichiers de configuration dans un export "
             "protégé par un mot de passe (à choisir juste après), pour migrer "
             "vers un autre PC.\n\n"
-            "Il contiendra (les fichiers du coffre restent en plus chiffrés par "
-            f"ton mot de passe maître) :\n{liste}{detail_cles}"
+            "Il contiendra (les mots de passe mémorisés restent en plus chiffrés par "
+            f"votre mot de passe maître) :\n{liste}{detail_cles}"
         )
         if not confirm_action(self, "Exporter", description,
                               "# action locale (sur ce PC) — aucune commande n'est "
@@ -506,7 +505,7 @@ class OngletApplication(QWidget):
         mot_de_passe, confirmation = values
         if not mot_de_passe:
             show_error(self, "Mot de passe vide",
-                       "Choisis un mot de passe pour protéger l'export.")
+                       "Choisissez un mot de passe pour protéger l'export.")
             return
         if mot_de_passe != confirmation:
             show_error(self, "Confirmation", "Les deux mots de passe diffèrent.")

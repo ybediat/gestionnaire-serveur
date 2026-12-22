@@ -364,7 +364,7 @@ def message_droits(directory: str, user: str, stderr: str = "") -> str:
     `sudo` (action privilégiée que l'appli s'interdit). On explique le
     pourquoi et on donne la commande à lancer une seule fois.
     """
-    user = user or "ton utilisateur"
+    user = user or "votre utilisateur"
     detail = ""
     lignes_err = [l.strip() for l in (stderr or "").splitlines() if l.strip()]
     if lignes_err:
@@ -380,7 +380,7 @@ def message_droits(directory: str, user: str, stderr: str = "") -> str:
         f"(r), écriture (w) et traversée (x). Ici « {user} » tombe dans « les "
         "autres » et n'a que la lecture : il voit le dossier mais ne peut pas y "
         "créer de fichier.\n\n"
-        "— Vérifier par toi-même —\n"
+        "— Vérifier par vous-même —\n"
         f"    ls -ld {directory}\n"
         "« ls -ld » affiche les droits et le propriétaire du DOSSIER lui-même (le "
         "« -d » = le dossier, pas son contenu). Une sortie comme "
@@ -391,7 +391,7 @@ def message_droits(directory: str, user: str, stderr: str = "") -> str:
         "« chown » = « change owner » (changer le propriétaire) ; « -R » l'applique "
         "au dossier ET à tout son contenu ; « sudo » exécute en administrateur, car "
         "seul root peut redonner la propriété d'un dossier qui lui appartient.\n\n"
-        "Une fois fait, reviens ici et relance l'opération qui a échoué. L'appli ne "
-        "lance pas cette commande à ta place : changer les droits d'un dossier "
+        "Une fois fait, revenez ici et relancez l'opération qui a échoué. L'appli ne "
+        "lance pas cette commande à votre place : changer les droits d'un dossier "
         "système est une action d'administration à faire en connaissance de cause."
     )

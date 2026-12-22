@@ -936,14 +936,14 @@ def _juger_porte_de_secours(sorties, contexte) -> ResultatRegle:
         lignes.append(
             "\nLes clés ci-dessus, ce PC ne les a pas. Ce peut être une clé de "
             "secours rangée ailleurs (le but), mais aussi une vieille clé "
-            "oubliée ou celle de quelqu'un d'autre : ouvre la page Sécurité et "
-            "vérifie que tu les reconnais toutes."
+            "oubliée ou celle de quelqu'un d'autre : ouvrez la page Sécurité et "
+            "vérifiez que vous les reconnaissez toutes."
         )
     renvoi = (
         "\nCette règle n'a AUCUN geste — comme « configuration SSH », et pour "
         "la même raison : la parade se joue en plusieurs temps et hors du "
         "serveur. Page Sécurité → « Créer une clé de secours… » : elle génère "
-        "une paire, l'autorise, teste une vraie connexion, puis te fait sortir "
+        "une paire, l'autorise, teste une vraie connexion, puis vous fait sortir "
         "la clé de ce PC."
     )
 

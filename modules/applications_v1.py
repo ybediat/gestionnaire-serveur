@@ -426,7 +426,7 @@ def commande_envoi_fichier(
             "    docker inspect --format '{{range .Mounts}}{{.Source}}{{println}}{{end}}' $ids"
             ' | while IFS= read -r m; do if [ "$m" = "$t" ]; then exit 4; fi; done || { '
             'echo "Refus : un conteneur en marche monte ce fichier. '
-            'Arrête l\'application puis recommence." >&2; exit 4; }\n'
+            'Arrêtez l\'application puis recommencez." >&2; exit 4; }\n'
             "  fi\n"
         ))
         + "fi\n"
@@ -509,7 +509,7 @@ def inventaire_dossier_local(dossier: str, annulation=None) -> InventaireDossier
         inv.erreur = "Ce dossier ne peut pas être envoyé (nom ou emplacement invalide)."
         return inv
     if _est_lien(dossier):
-        inv.erreur = "Ce dossier est un lien : choisis le dossier réel."
+        inv.erreur = "Ce dossier est un lien : choisissez le dossier réel."
         return inv
     inv.entrees.append((dossier, inv.nom, True))
     inv.dossiers = 1
@@ -703,8 +703,8 @@ def commande_envoi_dossier(
         'echo "Refus : le chemin passe par un lien symbolique." >&2; exit 3; fi\n'
         + _garde_zone_sh("$t", disque)
         + 'if [ -e "$t" ] || [ -L "$t" ]; then '
-        'echo "Refus : « $n » existe déjà dans ce dossier. Renomme ton dossier '
-        'ou supprime l\'existant d\'abord." >&2; exit 3; fi\n'
+        'echo "Refus : « $n » existe déjà dans ce dossier. Renommez votre dossier '
+        'ou supprimez l\'existant d\'abord." >&2; exit 3; fi\n'
         'l=$(tar -tzf "$s") || { echo "Refus : archive illisible." >&2; exit 3; }\n'
         "printf '%s\\n' \"$l\" | while IFS= read -r m; do "
         'case "$m" in "$n"|"$n"/*) ;; *) exit 3;; esac; '
@@ -962,7 +962,7 @@ def commande_suppression_stockage(
         'case "$s/" in "$r"/*) exit 4;; esac; '
         'case "$r/" in "$s"/*) exit 4;; esac; done || { '
         'echo "Refus : un conteneur en marche utilise ce dossier. '
-        'Arrête l\'application puis recommence." >&2; exit 4; }; fi; '
+        'Arrêtez l\'application puis recommencez." >&2; exit 4; }; fi; '
         'rm -rf -- "$r"'
     )
     return "sudo sh -c " + shlex.quote(script)
@@ -985,7 +985,7 @@ def _corps_suppression_fichier(disque: str) -> str:
             "docker inspect --format '{{range .Mounts}}{{.Source}}{{println}}{{end}}' $ids"
             ' | while IFS= read -r s; do if [ "$s" = "$r" ]; then exit 4; fi; done || { '
             'echo "Refus : un conteneur en marche monte ce fichier. '
-            'Arrête l\'application puis recommence." >&2; exit 4; }; fi; '
+            'Arrêtez l\'application puis recommencez." >&2; exit 4; }; fi; '
         ))
         + 'rm -f -- "$r"'
     )
@@ -1038,7 +1038,7 @@ def _corps_suppression_dossier_vide(disque: str) -> str:
             "docker inspect --format '{{range .Mounts}}{{.Source}}{{println}}{{end}}' $ids"
             ' | while IFS= read -r s; do case "$s" in "$r"|"$r"/*) exit 4;; esac; done || { '
             'echo "Refus : un conteneur en marche utilise ce dossier. '
-            'Arrête l\'application puis recommence." >&2; exit 4; }; fi; '
+            'Arrêtez l\'application puis recommencez." >&2; exit 4; }; fi; '
         ))
         + 'rmdir -- "$r"'
     )
@@ -1201,7 +1201,7 @@ def commande_renommage(
             "  docker inspect --format '{{range .Mounts}}{{.Source}}{{println}}{{end}}' $ids"
             ' | while IFS= read -r m; do case "$m" in "$r"|"$r"/*) exit 4;; esac; done || { '
             'echo "Refus : un conteneur en marche utilise cet élément. '
-            'Arrête l\'application puis recommence." >&2; exit 4; }\n'
+            'Arrêtez l\'application puis recommencez." >&2; exit 4; }\n'
             "fi\n"
         ))
         + 'mv -T -n -- "$r" "$t" || exit 1\n'
@@ -1570,7 +1570,7 @@ class ExplorateurStockage(QDialog):
         self._act_envoyer_dossier = action(
             "Un dossier du PC…",
             lambda: self._geste(self._envoyer_dossier, lambda: self._chemin),
-            "Envoie un dossier complet de ce PC, sous-dossiers compris. Tu peux aussi "
+            "Envoie un dossier complet de ce PC, sous-dossiers compris. Vous pouvez aussi "
             "le glisser depuis l'Explorateur Windows.",
         )
         for act in (self._act_renommer, self._act_supprimer, self._act_nouveau_dossier,
@@ -1602,7 +1602,7 @@ class ExplorateurStockage(QDialog):
         apply_button_style_to_widget(self._envoyer_btn, "secondary")
         self._envoyer_btn.setToolTip(
             "Envoie un fichier ou un dossier de ce PC dans le dossier affiché. "
-            "Tu peux aussi les glisser dans la liste."
+            "Vous pouvez aussi les glisser dans la liste."
         )
         menu_envoi = QMenu(self._envoyer_btn)
         menu_envoi.setToolTipsVisible(True)
@@ -1782,7 +1782,7 @@ class ExplorateurStockage(QDialog):
         self._place.setText(f"Place libre ici : {place}" if place else "")
         if type_racine == "f":
             self._info.setText(
-                "Ce stockage est un fichier. Sélectionne-le ou double-clique dessus "
+                "Ce stockage est un fichier. Sélectionnez-le ou double-cliquez dessus "
                 "pour l'éditer."
             )
         elif type_racine == "l":
@@ -1953,8 +1953,8 @@ class ExplorateurStockage(QDialog):
             QMessageBox.information(
                 self, "Un élément à la fois",
                 "Dépose un seul fichier ou un seul dossier à la fois. Pour envoyer "
-                "plusieurs fichiers d'un coup, regroupe-les dans un dossier sur ton PC "
-                "puis dépose ce dossier.",
+                "plusieurs fichiers d'un coup, regroupez-les dans un dossier sur votre PC "
+                "puis déposez ce dossier.",
             )
             return
         local = chemins[0]
@@ -1980,7 +1980,7 @@ class ExplorateurStockage(QDialog):
         if not self._est_dans_racine(chemin) or (
             chemin == self._racine and self._racine_type != "d"
         ):
-            return "Ce fichier est le stockage lui-même : utilise « Supprimer le stockage »."
+            return "Ce fichier est le stockage lui-même : utilisez « Supprimer le stockage »."
         return motif_suppression_refusee(chemin, "bind", self._stacks_dir)
 
     def _chemin_selection(self) -> str:
@@ -2212,7 +2212,7 @@ class ExplorateurStockage(QDialog):
         if not erreur and existe:
             erreur = (
                 f"« {nom} » existe déjà dans {self._chemin}. Un dossier n'est jamais "
-                "fusionné ni remplacé : renomme ton dossier sur le PC, ou supprime "
+                "fusionné ni remplacé : renommez votre dossier sur le PC, ou supprimez "
                 "l'existant d'abord."
             )
         taille_archive = taille_max_archive(inventaire)
@@ -2995,7 +2995,7 @@ class ExplorateurStockage(QDialog):
                 "la faire planter, ou laisser des fichiers à moitié écrits — une "
                 "base de données, par exemple, peut en sortir corrompue.\n\n"
                 "Arrête d'abord l'application avec le bouton « Arrêter » de sa "
-                "fiche, puis reviens ici supprimer le stockage. Au prochain "
+                "fiche, puis revenez ici supprimer le stockage. Au prochain "
                 "démarrage, selon sa configuration, Docker recréera un dossier "
                 "vide (l'application repartira de zéro) ou refusera de démarrer "
                 "tant que le dossier manque."
@@ -3418,8 +3418,8 @@ class ApplicationsV1Page(QWidget):
                 f"Cette application embarque une base PostgreSQL (conteneur "
                 f"« {conteneur} »). Bases, comptes, droits et entretien se gèrent "
                 "dans l'onglet Postgres : le bouton l'ouvre avec ce conteneur "
-                "déjà sélectionné. Rien n'est lu sur le serveur tant que tu n'y "
-                "cliques pas sur « Se connecter »."
+                "déjà sélectionné. Rien n'est lu sur le serveur tant que vous n'y "
+                "cliquez pas sur « Se connecter »."
             )
         self._carte_postgres.setVisible(bool(conteneur))
 

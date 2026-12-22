@@ -130,8 +130,8 @@ class ConsoleInteractive(QWidget):
 
         self._mask_chk = QCheckBox("Masquer ma saisie")
         self._mask_chk.setToolTip(
-            "Le serveur n'affiche déjà plus ce que tu tapes quand il demande un "
-            "mot de passe ; cette case le masque aussi sur TON écran."
+            "Le serveur n'affiche déjà plus ce que vous tapez quand il demande un "
+            "mot de passe ; cette case le masque aussi sur VOTRE écran."
         )
         self._mask_chk.toggled.connect(self._apply_mask)
         reply.addWidget(self._mask_chk)

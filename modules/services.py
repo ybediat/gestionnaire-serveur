@@ -372,7 +372,7 @@ class ServicesPage(RechargeDiffereeMixin, QWidget):
 
         service = self._current
         if service is None:
-            hint = QLabel("Sélectionne un service, ou clique « Ajouter » pour en créer un.")
+            hint = QLabel("Sélectionnez un service, ou cliquez « Ajouter » pour en créer un.")
             hint.setStyleSheet(f"color:{COLORS['text_light']};")
             hint.setWordWrap(True)
             self._right_layout.addWidget(hint)
@@ -971,7 +971,7 @@ class ServicesPage(RechargeDiffereeMixin, QWidget):
         show_error(
             self,
             "Non connecté",
-            "Connecte-toi au serveur (menu Fichier → Se connecter) avant d'agir sur un service.",
+            "Connectez-vous au serveur (menu Fichier → Se connecter) avant d'agir sur un service.",
         )
         return False
 
@@ -1046,7 +1046,7 @@ class ServiceEditor(QDialog):
 
         # Avertissement.
         warn = QLabel(
-            "⚠ Ces commandes s'exécutent en root sur le serveur. Vérifie-les avant "
+            "⚠ Ces commandes s'exécutent en root sur le serveur. Vérifiez-les avant "
             "d'enregistrer."
         )
         warn.setWordWrap(True)

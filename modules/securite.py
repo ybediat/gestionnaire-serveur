@@ -118,7 +118,7 @@ from ui.helpers import (
 
 _AIDE = (
     "Cette page gère les clés SSH autorisées sur le serveur : qui peut ouvrir "
-    "une session. Le verrou de l'application, le coffre chiffré et l'export des "
+    "une session. Le verrou de l'application, les mots de passe mémorisés et l'export des "
     "fichiers locaux ont déménagé dans Réglages → onglet « Application »."
 )
 
@@ -127,10 +127,10 @@ _AIDE_CLES = (
     "Les clés autorisées sont les seules à pouvoir ouvrir une session SSH sur ce "
     "serveur. Deux situations arrivent à tout le monde : « j'ai un nouveau PC » "
     "et « j'ai perdu mon portable, je dois révoquer sa clé ».\n\n"
-    "L'application ne peut pas te verrouiller dehors : la clé qui sert à ta "
+    "L'application ne peut pas vous verrouiller dehors : la clé qui sert à votre "
     "connexion actuelle ne peut pas être révoquée, la dernière clé non plus, une "
     "copie horodatée du fichier est faite avant chaque modification, et le "
-    "nouveau fichier t'est montré en entier avant d'être écrit."
+    "nouveau fichier vous est montré en entier avant d'être écrit."
 )
 
 # Couleur du texte de qualité, par niveau rendu par `core.cles_ssh`.
@@ -344,7 +344,7 @@ class SecuritePage(QWidget):
             self._cles = []
             self._remplir_arbre()
             self._cles_etat.setText(
-                "Non connecté : connecte-toi au serveur (menu Fichier → Se connecter) pour voir "
+                "Non connecté : connectez-vous au serveur (menu Fichier → Se connecter) pour voir "
                 "les clés autorisées."
             )
             return
@@ -496,7 +496,7 @@ class SecuritePage(QWidget):
         show_error(
             self,
             "Non connecté",
-            "Connecte-toi au serveur (menu Fichier → Se connecter) avant de modifier les clés.",
+            "Connectez-vous au serveur (menu Fichier → Se connecter) avant de modifier les clés.",
         )
         return False
 
@@ -570,7 +570,7 @@ class SecuritePage(QWidget):
         elif self._cible.compte_de_session:
             reste = (
                 f"Il restera {len(nouvelles)} clé(s) autorisée(s), dont celle que "
-                "tu utilises en ce moment si tu es connecté par clé."
+                "vous utilisez en ce moment si vous êtes connecté par clé."
             )
         else:
             reste = f"Il restera {len(nouvelles)} clé(s) autorisée(s)."
@@ -722,9 +722,9 @@ class SecuritePage(QWidget):
         boite.setIcon(QMessageBox.Information)
         boite.setText(f"Clé {verbe}. Copie de sauvegarde : {self._derniere_copie}")
         boite.setInformativeText(
-            "Ne ferme pas cette session tout de suite : teste d'abord une "
+            "Ne fermez pas cette session tout de suite : testez d'abord une "
             "nouvelle connexion par clé, dans une session séparée. Si elle "
-            "échoue, ta session actuelle est encore là pour rattraper."
+            "échoue, votre session actuelle est encore là pour rattraper."
         )
         tester = boite.addButton("Tester la connexion…", QMessageBox.AcceptRole)
         plus_tard = boite.addButton("Plus tard", QMessageBox.RejectRole)
@@ -754,7 +754,7 @@ class SecuritePage(QWidget):
         boite.setText(f"Clé privée : {prive}\nClé publique : {prive}.pub")
         boite.setInformativeText(
             "La clé privée ne quitte jamais ce PC : rien n'a été envoyé au "
-            "serveur. La phrase de passe, si tu en as mis une, n'est mémorisée "
+            "serveur. La phrase de passe, si vous en avez mis une, n'est mémorisée "
             "nulle part.\n\n"
             + (
                 "Étape suivante : autoriser la clé publique sur le serveur, puis "
@@ -935,7 +935,7 @@ class SecuritePage(QWidget):
                 self, "Clé de secours : test échoué",
                 message + "\n\nLa clé est autorisée sur le serveur, mais la "
                 "connexion de test n'a pas abouti — ne compte pas encore "
-                "dessus. Vérifie la clé, puis relance « Tester la connexion… ».",
+                "dessus. Vérifiez la clé, puis relancez « Tester la connexion… ».",
             )
             return
         self._proposer_sortie_cle_secours(self._secours_prive, self._secours_nom)
@@ -954,9 +954,9 @@ class SecuritePage(QWidget):
             "ce PC : deux clés dans le même tiroir ne font qu'une porte.\n\n"
             "Où la mettre : une clé USB rangée à un autre endroit, ou un "
             "gestionnaire de mots de passe (Vaultwarden est au catalogue). "
-            "Recopie les DEUX fichiers, vérifie que tu peux les rouvrir, PUIS "
-            "reviens ici.\n\n"
-            "Une fois la copie faite ailleurs, tu peux effacer la copie locale : "
+            "Recopiez les DEUX fichiers, vérifiez que vous pouvez les rouvrir, PUIS "
+            "revenez ici.\n\n"
+            "Une fois la copie faite ailleurs, vous pouvez effacer la copie locale : "
             "l'audit « porte de secours » ne passe au vert que quand ce PC ne "
             "détient plus le fichier. Pour retester cette clé plus tard, il "
             "faudra la remettre le temps du test."
@@ -1016,7 +1016,7 @@ class SecuritePage(QWidget):
                 pass
         QMessageBox.information(
             self, "Fait",
-            "La copie locale est supprimée. Relance l'audit « porte de "
+            "La copie locale est supprimée. Relancez l'audit « porte de "
             "secours » pour confirmer que le serveur a maintenant un accès qui "
             "ne dépend pas de ce PC.",
         )
@@ -1046,9 +1046,9 @@ class _AjoutCleDialog(QDialog):
         layout = QVBoxLayout(self)
 
         avertissement = QLabel(
-            "Colle ici ta clé <b>publique</b> — le contenu du fichier « .pub », "
-            "une seule ligne.<br>Ne colle jamais ta clé privée : elle ne doit "
-            "pas quitter ton PC."
+            "Collez ici votre clé <b>publique</b> — le contenu du fichier « .pub », "
+            "une seule ligne.<br>Ne collez jamais votre clé privée : elle ne doit "
+            "pas quitter votre PC."
         )
         avertissement.setWordWrap(True)
         avertissement.setStyleSheet(f"color:{COLORS['text_secondary']};")

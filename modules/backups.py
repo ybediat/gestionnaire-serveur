@@ -1075,27 +1075,13 @@ class _Op:
 # ============================================================================
 #                                  PAGE
 # ============================================================================
+# La restauration se fait uniquement depuis la page Restauration (intégrité,
+# sauvegarde de sécurité, double confirmation). Cette page n'y renvoie que par
+# un lien : plus aucune commande de restauration à recopier à la main.
 _RESTORE_TEXT = (
-    "La restauration reste manuelle en v1 (à taper en SSH, après avoir copié le "
-    "fichier sur le serveur si besoin) :\n\n"
-    "• Base Postgres (.dump, format custom) :\n"
-    "    docker exec -i <postgres> sh -lc 'pg_restore -U \"$POSTGRES_USER\" "
-    "-d <base> --clean' < base_AAAAMMJJ-HHMMSS.dump\n\n"
-    "• Dump global (all_*.sql.gz) :\n"
-    "    gunzip -c all_*.sql.gz | docker exec -i <postgres> sh -lc "
-    "'psql -U \"$POSTGRES_USER\"'\n\n"
-    "• Base MariaDB (maria-all_*.sql.gz, --all-databases) :\n"
-    "    gunzip -c maria-all_*.sql.gz | docker exec -i <conteneur-db> sh -lc "
-    "'export MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\"; mariadb -uroot'\n\n"
-    "• Base MongoDB (mongo-all_*.archive.gz, mongodump --archive --gzip) :\n"
-    "    gunzip -c mongo-all_*.archive.gz | docker exec -i <conteneur-mongo> sh -lc "
-    "'mongorestore --archive --username admin --password \"$MONGO_INITDB_ROOT_PASSWORD\" "
-    "--authenticationDatabase admin --drop'\n\n"
-    "• Archive Nextcloud (.tar.gz) — Nextcloud en maintenance d'abord :\n"
-    "    gunzip -c nextcloud_*.tar.gz | docker exec -i <nextcloud> "
-    "tar xf - -C /var/www/html\n\n"
-    "Vérifie toujours la version de Nextcloud et lance la routine post-mise à "
-    "jour après une restauration d'archive."
+    "Pour remettre une sauvegarde en place, passez par la page Restauration : "
+    "elle vérifie l'archive, garde une copie de l'état actuel et vous demande "
+    "confirmation avant d'écrire quoi que ce soit."
 )
 
 _COL_CAT, _COL_FILE, _COL_TYPE, _COL_DATE, _COL_SIZE = range(5)
@@ -1227,8 +1213,8 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._download_btn = QPushButton("Télécharger…")
         apply_button_style_to_widget(self._download_btn, "secondary")
         self._download_btn.setToolTip(
-            "Coche plusieurs sauvegardes pour les télécharger à la suite, "
-            "ou sélectionne une seule ligne."
+            "Cochez plusieurs sauvegardes pour les télécharger à la suite, "
+            "ou sélectionnez une seule ligne."
         )
         self._download_btn.clicked.connect(self._download_selected)
         file_actions.addWidget(self._download_btn)
@@ -1321,7 +1307,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         apply_button_style_to_widget(self._source_emporter_btn, "secondary")
         self._source_emporter_btn.setToolTip(
             "Écrit un paquet complet (données, base, compose et .env, carte "
-            "d'identité) dans un dossier de ton choix — une clé USB montée sur "
+            "d'identité) dans un dossier de votre choix — une clé USB montée sur "
             "le serveur, par exemple — pour remonter cette application sur une "
             "autre machine."
         )
@@ -1353,7 +1339,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._bases_layout = QVBoxLayout(self._bases_holder)
         self._bases_layout.setContentsMargins(4, 0, 4, 0)
         self._bases_layout.setSpacing(2)
-        self._bases_hint = QLabel("Clique « Lister les bases » pour choisir.")
+        self._bases_hint = QLabel("Cliquez « Lister les bases » pour choisir.")
         self._bases_hint.setStyleSheet(f"color:{COLORS['text_light']};")
         self._bases_layout.addWidget(self._bases_hint)
         v.addWidget(self._bases_holder)
@@ -1385,7 +1371,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
 
         aide = QLabel(
             "Dump complet (MariaDB, MongoDB, Redis ou InfluxDB) du conteneur "
-            "d'une source déclarée (page Sources, à gauche)."
+            "d'une source déclarée (cadre « Sources de sauvegarde »)."
         )
         aide.setStyleSheet(f"color:{COLORS['text_secondary']};")
         aide.setWordWrap(True)
@@ -1406,36 +1392,21 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         return box
 
     def _build_restore_panel(self) -> QWidget:
+        """Renvoi vers la page Restauration (seul endroit où l'on restaure)."""
         holder = QWidget()
-        v = QVBoxLayout(holder)
+        v = QHBoxLayout(holder)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(4)
-
-        self._restore_toggle = QPushButton("▸ Comment restaurer une sauvegarde")
-        self._restore_toggle.setCheckable(True)
-        self._restore_toggle.setStyleSheet(
-            f"QPushButton {{ text-align:left; border:none; background:transparent; "
-            f"color:{COLORS['primary']}; font-weight:600; padding:4px; }}"
-        )
-        self._restore_toggle.toggled.connect(self._toggle_restore)
-        v.addWidget(self._restore_toggle)
-
-        self._restore_body = QLabel(_RESTORE_TEXT)
-        self._restore_body.setWordWrap(True)
-        self._restore_body.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self._restore_body.setStyleSheet(
-            f"background:{COLORS['bg_alt']}; color:{COLORS['text_secondary']}; "
-            f"border:1px solid {COLORS['border']}; border-radius:6px; padding:8px; "
-            f"font-family:Consolas, monospace;"
-        )
-        self._restore_body.setVisible(False)
-        v.addWidget(self._restore_body)
+        v.setSpacing(8)
+        texte = QLabel(_RESTORE_TEXT)
+        texte.setWordWrap(True)
+        texte.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        v.addWidget(texte, 1)
+        self._restore_btn = QPushButton("Ouvrir la page Restauration →")
+        apply_button_style_to_widget(self._restore_btn, "secondary")
+        self._restore_btn.clicked.connect(
+            lambda: self._services.open_page("restauration"))
+        v.addWidget(self._restore_btn, 0, Qt.AlignVCenter)
         return holder
-
-    def _toggle_restore(self, checked: bool):
-        self._restore_body.setVisible(checked)
-        arrow = "▾" if checked else "▸"
-        self._restore_toggle.setText(f"{arrow} Comment restaurer une sauvegarde")
 
     # ------------------------------------------------- cycle de vie de la page
     def showEvent(self, event):
@@ -2148,7 +2119,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
                 self, "Emporter cette application",
                 "Cette source ne vise aucun conteneur (c'est le cas de la source "
                 "« configuration », qui archive des chemins de l'hôte) : il n'y a "
-                "pas d'application à emporter ici. Utilise la page Restauration "
+                "pas d'application à emporter ici. Utilisez la page Restauration "
                 "→ « Extraire pour relecture… » pour la configuration du serveur.",
             )
             return
@@ -2165,7 +2136,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
             show_error(
                 self, "Recherche des supports",
                 "Impossible d'identifier le disque système. Par sécurité, aucun "
-                "disque n'est proposé. Rebranche le support puis réessaie.",
+                "disque n'est proposé. Rebranchez le support puis réessayez.",
             )
             return
         root_source = parse_findmnt_source(result.stdout)
@@ -2189,9 +2160,9 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         if not supports:
             show_error(
                 self, "Aucun support externe trouvé",
-                "Branche une clé USB ou un disque externe sur le SERVEUR, attends "
-                "quelques secondes, puis clique de nouveau sur « Emporter cette "
-                "application… ». Tu n'as rien à monter ni aucun chemin à saisir.",
+                "Branchez une clé USB ou un disque externe sur le SERVEUR, attendez "
+                "quelques secondes, puis cliquez de nouveau sur « Emporter cette "
+                "application… ». Vous n'avez rien à monter ni aucun chemin à saisir.",
             )
             return
         dev = TransportPicker.choisir(self, supports, devices, mode="ecrire")
@@ -2251,14 +2222,14 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
                     show_error(
                         self, "Support inutilisable",
                         "Ce support ne contient aucun système de fichiers reconnu. "
-                        "Formate-le d'abord depuis ton système habituel, puis réessaie. "
+                        "Formatez-le d'abord depuis votre système habituel, puis réessayez. "
                         "Aucune donnée n'a été modifiée.",
                     )
                     return
                 mount_source = mount_dev.path
                 mount_fstype = mount_dev.fstype
                 nettoyage = [
-                    _Op("Démontage du support (tu pourras le débrancher)",
+                    _Op("Démontage du support (vous pourrez le débrancher)",
                         build_safe_umount_cmd(mount_source, support),
                         always=True, is_check=False),
                 ]
@@ -2463,7 +2434,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         )
         etat_montage = (
             f"L'application va le monter temporairement sur {support}, puis le démonter "
-            "pour que tu puisses le débrancher."
+            "pour que vous puissiez le débrancher."
             if monte_par_appli else
             f"Il est déjà monté sur {support} : l'application l'utilisera à cet "
             "emplacement et le laissera monté."
@@ -2656,7 +2627,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
             return
         bases = self._selected_bases()
         if not bases:
-            show_error(self, "Aucune base", "Coche au moins une base à sauvegarder.")
+            show_error(self, "Aucune base", "Cochez au moins une base à sauvegarder.")
             return
         source = self._pg_source()
         if source is None:
@@ -2751,7 +2722,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         if moteur is None:
             show_error(self, "Aucune source",
                        "Déclare d'abord une source avec une base MariaDB, MongoDB, "
-                       "Redis ou InfluxDB (page Sources).")
+                       "Redis ou InfluxDB (cadre « Sources de sauvegarde »).")
             return
         libelle_moteur = _MOTEUR_PAR_CLE[moteur].libelle
         destination = self._destination()
@@ -2926,7 +2897,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
                 # le seul exemplaire (un paquet a déjà effacé ses morceaux).
                 self._console.append_line(
                     "⚠ Le contrôle d’intégrité n’a pas pu aller au bout : le fichier "
-                    "est conservé, vérifie-le depuis la page Restauration."
+                    "est conservé, vérifiez-le depuis la page Restauration."
                 )
         self._settle_op(op, ok=ok, code=result.exit_code)
 
@@ -3313,7 +3284,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         show_error(
             self,
             "Non connecté",
-            "Connecte-toi au serveur (menu Fichier → Se connecter) avant de sauvegarder.",
+            "Connectez-vous au serveur (menu Fichier → Se connecter) avant de sauvegarder.",
         )
         return False
 
@@ -3467,7 +3438,7 @@ class _MemberPicker(QDialog):
         self.setWindowTitle("Extraire un fichier")
         adapter_dialogue_ecran(self, 560, 420, largeur_min=340, hauteur_min=260)
         v = QVBoxLayout(self)
-        v.addWidget(QLabel("Choisis le fichier à extraire vers ce PC :"))
+        v.addWidget(QLabel("Choisissez le fichier à extraire vers ce PC :"))
         self._list = QListWidget()
         self._list.addItems(membres)
         self._list.itemDoubleClicked.connect(lambda _i: self.accept())
@@ -3545,7 +3516,7 @@ class _MountPicker(QDialog):
     def _maj_apercu(self, _checked=False):
         resultat = self._calculer()
         if resultat is None:
-            self._apercu.setText("Coche au moins un montage.")
+            self._apercu.setText("Cochez au moins un montage.")
             self._btn_ok.setEnabled(False)
             return
         base, chemins = resultat
@@ -3927,7 +3898,7 @@ class _SourceForm(QDialog):
         if (not self._arc_check.isChecked() and not self._base_check.isChecked()
                 and not self._autre_check.isChecked() and self._archive_hote is None):
             show_error(self, "Aucune composante",
-                       "Coche au moins une composante (archive, base Postgres, "
+                       "Cochez au moins une composante (archive, base Postgres, "
                        "ou autre base — MariaDB/MongoDB/Redis/InfluxDB).")
             return
         if self._arc_check.isChecked() and not self._arc_conteneur.currentText().strip():

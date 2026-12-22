@@ -59,7 +59,7 @@ def test_hebdomadaire_reste_verte_puis_passe_en_retard():
 @pytest.mark.parametrize("mtime", [None, MAINTENANT - 40 * JOUR])
 def test_coffre_recent_suffit(mtime):
     f = fr.juger(_source(), "opencloud", mtime, MAINTENANT, 8, _etat(REUSSI))
-    assert (f.niveau, f.detail) == ("ok", "coffre hors site, il y a 8 h")
+    assert (f.niveau, f.detail) == ("ok", "coffre hors-site, il y a 8 h")
 
 
 @pytest.mark.parametrize("etat, motif", [
@@ -155,7 +155,7 @@ def test_la_copie_la_plus_recente_est_citee():
     f = fr.juger(_source(), "opencloud", MAINTENANT - 9 * JOUR, MAINTENANT, 8, etat)
     assert (f.niveau, f.detail, f.grave) == ("warning", "il y a 9 j", False)
     f = fr.juger(_source(), "opencloud", MAINTENANT - 40 * JOUR, MAINTENANT, 8, etat)
-    assert (f.detail, f.grave) == ("coffre hors site, il y a 30 j", True)
+    assert (f.detail, f.grave) == ("coffre hors-site, il y a 30 j", True)
 
 
 def test_base_partagee_l_echec_d_une_voisine_ne_compte_pas():

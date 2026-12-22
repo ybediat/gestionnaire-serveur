@@ -262,7 +262,7 @@ def motif_nom_pris(nom: str, existants: list[str], quoi: str) -> str:
     if nom and nom in existants:
         return (
             f"{quoi} « {nom} » existe déjà. L'assistant ne reprend pas un objet "
-            "existant : donne-lui un autre nom, ou utilise les gestes du volet "
+            "existant : donnez-lui un autre nom, ou utilisez les gestes du volet "
             "« Créer » un par un."
         )
     return ""
@@ -648,7 +648,7 @@ class _PreparerBaseDialog(QDialog):
         )
         self._public.setChecked(True)
         boite.addWidget(self._public)
-        self._dedie = QRadioButton("Un schéma dédié, au nom de ton choix :")
+        self._dedie = QRadioButton("Un schéma dédié, au nom de votre choix :")
         boite.addWidget(self._dedie)
         self._schema = QLineEdit()
         self._schema.setPlaceholderText("ex. facturation")
@@ -1057,7 +1057,7 @@ class _MotDePasseDialog(QDialog):
             self._avert.setText(
                 "C'est le rôle avec lequel cette page est connectée : après le "
                 "changement, il faudra mettre à jour le compte déclaré (page "
-                "Sauvegardes) et le coffre, sinon la prochaine connexion échouera."
+                "Sauvegardes) et le mot de passe mémorisé, sinon la prochaine connexion échouera."
             )
 
     def _valider(self):
@@ -1246,8 +1246,8 @@ class PostgresPage(QWidget):
         boite = cadre.layout()
 
         explication = texte_carte(
-            "Choisis le conteneur et le compte, puis « Se connecter ». Rien ne "
-            "s'exécute tant que tu n'as pas cliqué : changer un sélecteur "
+            "Choisissez le conteneur et le compte, puis « Se connecter ». Rien ne "
+            "s'exécute tant que vous n'avez pas cliqué : changer un sélecteur "
             "n'envoie aucune commande au serveur.",
             secondaire=True,
         )
@@ -1552,7 +1552,7 @@ class PostgresPage(QWidget):
                 "changer un mot de passe, installer une extension) sont "
                 "indisponibles avec ce compte : son mot de passe occupe déjà "
                 "l'entrée standard, par laquelle le SQL doit passer pour rester "
-                "hors du journal. Utilise un compte sans mot de passe ou en "
+                "hors du journal. Utilisez un compte sans mot de passe ou en "
                 "mode $VAR."
             )
         return ""
@@ -1602,7 +1602,7 @@ class PostgresPage(QWidget):
         elif compte.mdp_env:
             self._chip_compte.setText(f"🔑 ${compte.mdp_env}")
         elif compte.requiert_mdp:
-            self._chip_compte.setText("🔑 coffre/saisie")
+            self._chip_compte.setText("🔑 mémorisé/saisi")
         else:
             self._chip_compte.setText("sans mot de passe")
 
@@ -1737,7 +1737,7 @@ class PostgresPage(QWidget):
 
     def _on_cible_changee(self, *_args):
         self._invalider_cible(
-            "Cible modifiée : clique sur « Se connecter / actualiser » pour la valider."
+            "Cible modifiée : cliquez sur « Se connecter / actualiser » pour la valider."
         )
 
     def _invalider_cible(self, message: str):
@@ -1769,7 +1769,7 @@ class PostgresPage(QWidget):
     def _require_connected(self) -> bool:
         if not self._ssh.is_connected():
             show_error(self, "Pas de connexion",
-                       "Connecte-toi au serveur avant d'interroger Postgres.")
+                       "Connectez-vous au serveur avant d'interroger Postgres.")
             return False
         return True
 
@@ -1816,7 +1816,7 @@ class PostgresPage(QWidget):
         conteneur = self._conteneur()
         if not conteneur:
             show_error(self, "Conteneur manquant",
-                       "Choisis ou saisis le nom du conteneur Postgres.")
+                       "Choisissez ou saisissez le nom du conteneur Postgres.")
             return
         # Un nouveau cycle de connexion rend caducs tous les retours du cycle
         # précédent, même si la cible n'a pas changé.
@@ -2033,7 +2033,7 @@ class PostgresPage(QWidget):
         roles = self._noms_roles()
         if not roles:
             show_error(self, "Rôles inconnus",
-                       "La liste des rôles n'a pas pu être lue : reconnecte-toi.")
+                       "La liste des rôles n'a pas pu être lue : reconnectez-vous.")
             return
         identifiants = self._identifiants()
         defaut = identifiants[0] if identifiants else ""
@@ -2070,7 +2070,7 @@ class PostgresPage(QWidget):
         description = (
             f"Créer le rôle « {nom} ».\n\n"
             "Le mot de passe part par l'entrée standard : il n'apparaît ni dans "
-            "la commande, ni dans le journal, ni dans l'historique. Note-le "
+            "la commande, ni dans le journal, ni dans l'historique. Notez-le "
             "maintenant, l'appli ne le mémorise pas."
         )
         # Un seul chemin d'écriture par script pour toute la page (unifié le
@@ -2091,8 +2091,8 @@ class PostgresPage(QWidget):
             self,
             f"Rôle « {nom} » créé",
             "Note son mot de passe : l'appli ne l'a pas mémorisé. S'il doit "
-            "servir aux sauvegardes, déclare un compte correspondant dans la "
-            "page Sauvegardes, ou passe par une variable d'environnement du "
+            "servir aux sauvegardes, déclarez un compte correspondant dans la "
+            "page Sauvegardes, ou passez par une variable d'environnement du "
             "conteneur ($VAR).",
         )
 
@@ -2102,7 +2102,7 @@ class PostgresPage(QWidget):
         bases, roles = self._noms_bases(), self._noms_roles()
         if not bases or not roles:
             show_error(self, "Listes incomplètes",
-                       "Les bases ou les rôles n'ont pas pu être lus : reconnecte-toi.")
+                       "Les bases ou les rôles n'ont pas pu être lus : reconnectez-vous.")
             return
         dialog = _DroitsDialog(self, bases, roles, self._base_selectionnee())
         if dialog.exec() != QDialog.Accepted:
@@ -2202,7 +2202,7 @@ class PostgresPage(QWidget):
                 self, "Rien n'a été exécuté",
                 "psql n'a renvoyé aucune étiquette d'ordre : le script n'est pas "
                 "arrivé jusqu'à lui, et RIEN n'a été écrit sur le serveur. "
-                "L'objet que tu voulais créer n'existe pas.",
+                "L'objet que vous vouliez créer n'existe pas.",
             )
             self._evenement(echec or f"Échec : {libelle.lower()}", "probleme",
                             "le script n'a atteint aucun ordre")
@@ -2218,7 +2218,7 @@ class PostgresPage(QWidget):
             return
         if not self._roles:
             show_error(self, "Rôles inconnus",
-                       "La liste des rôles n'a pas pu être lue : reconnecte-toi. "
+                       "La liste des rôles n'a pas pu être lue : reconnectez-vous. "
                        "Sans elle, l'assistant ne peut pas vérifier qu'un nom "
                        "n'est pas déjà pris.")
             return
@@ -2265,7 +2265,7 @@ class PostgresPage(QWidget):
             f"- base : `{base}`\n"
             f"- rôle : `{role}`\n"
             f"- schéma : `{schema}`\n"
-            "- mot de passe : celui que tu viens de saisir — l'appli ne le "
+            "- mot de passe : celui que vous venez de saisir — l'appli ne le "
             "réaffichera jamais.\n\n"
             "**Depuis où s'y connecter :**\n\n"
             "- une application qui tourne dans un conteneur du même réseau "
@@ -2279,9 +2279,9 @@ class PostgresPage(QWidget):
         )
         motif = (
             "Le compte sera ajouté à la page Sauvegardes, et son mot de passe "
-            "rangé dans le coffre."
+            "mémorisé (chiffré sur ce PC)."
             if coffre_ouvert else
-            "Le coffre est verrouillé : le compte sera déclaré, mais son mot de "
+            "Le verrou de l'application est fermé : le compte sera déclaré, mais son mot de "
             "passe devra être saisi à la première utilisation."
         )
         dialog = _BilanPreparationDialog(self, texte, True, motif)
@@ -2316,8 +2316,8 @@ class PostgresPage(QWidget):
         self._recharger_comptes()
         self._evenement(
             f"Compte Postgres « {libelle} » déclaré pour les sauvegardes", "info",
-            "mot de passe rangé dans le coffre" if au_coffre
-            else "mot de passe non mémorisé (coffre verrouillé)",
+            "mot de passe mémorisé" if au_coffre
+            else "mot de passe non mémorisé (verrou de l'application fermé)",
         )
         show_error(
             self, "Compte déclaré",
@@ -2333,7 +2333,7 @@ class PostgresPage(QWidget):
         bases, roles = self._noms_bases(), self._noms_roles()
         if not bases or not roles:
             show_error(self, "Listes incomplètes",
-                       "Les bases ou les rôles n'ont pas pu être lus : reconnecte-toi.")
+                       "Les bases ou les rôles n'ont pas pu être lus : reconnectez-vous.")
             return
         proprietaires = {ligne[0]: proprietaire_de(ligne[0], self._bases)
                          for ligne in self._bases if ligne}
@@ -2369,7 +2369,7 @@ class PostgresPage(QWidget):
         roles = self._noms_roles()
         if not roles:
             show_error(self, "Rôles inconnus",
-                       "La liste des rôles n'a pas pu être lue : reconnecte-toi.")
+                       "La liste des rôles n'a pas pu être lue : reconnectez-vous.")
             return
         dialog = _CreerSchemaDialog(self, base, roles, proprietaire_de(base, self._bases))
         if dialog.exec() != QDialog.Accepted:
@@ -2401,7 +2401,7 @@ class PostgresPage(QWidget):
         if not schemas or not roles:
             show_error(self, "Listes incomplètes",
                        "Les schémas de cette base ou les rôles n'ont pas encore "
-                       "été lus : resélectionne la base et laisse la lecture finir.")
+                       "été lus : resélectionnez la base et laissez la lecture finir.")
             return
         proprietaires = {ligne[0]: proprietaire_de(ligne[0], self._schemas)
                          for ligne in self._schemas if ligne}

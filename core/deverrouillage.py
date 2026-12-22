@@ -424,7 +424,7 @@ class Deverrouillage:
 
         if not channel.exit_status_ready():
             journal.err("↳ déverrouillage distant : délai dépassé")
-            return False, "Délai dépassé sans réponse claire du serveur. Réessaie."
+            return False, "Délai dépassé sans réponse claire du serveur. Réessayez."
 
         code = channel.recv_exit_status()
         if code == 0:
@@ -435,7 +435,7 @@ class Deverrouillage:
         # `texte_recu` sert SEULEMENT à choisir entre les deux messages
         # génériques ci-dessous, jamais à composer le message retourné.
         if _ECHEC_RE.search(texte_recu):
-            return False, "Passphrase refusée par le serveur. Réessaie."
+            return False, "Passphrase refusée par le serveur. Réessayez."
         return False, f"Le déverrouillage a échoué (code {code}). Réessaie."
 
 

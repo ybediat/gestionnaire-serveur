@@ -539,6 +539,12 @@ class _SudoConnexionDialog(QDialog):
         adapter_dialogue_ecran(self, 460, 220, largeur_min=320, hauteur_min=200)
         self.ne_plus_demander = False
         self._build()
+        # Le texte passe sur plusieurs lignes : la hauteur demandée plus haut
+        # le coupait. On laisse la fenêtre grandir jusqu'à sa hauteur utile.
+        self.layout().activate()
+        utile = self.layout().totalHeightForWidth(self.width())
+        if utile > self.height():
+            self.resize(self.width(), utile)
 
     def _build(self):
         layout = QVBoxLayout(self)
@@ -546,10 +552,10 @@ class _SudoConnexionDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
 
         info = QLabel(
-            "Ce serveur nécessite les droits root pour certaines actions "
-            "(Docker, sauvegardes, pare-feu...).\n\n"
-            "Tu peux saisir le mot de passe sudo maintenant ou l'ignorer pour l'instant "
-            "(il sera demandé lors de la première action nécessaire)."
+            "Certaines actions demandent les droits root (Docker, sauvegardes, "
+            "pare-feu…).\n\n"
+            "Saisissez le mot de passe sudo maintenant, ou plus tard : il sera "
+            "demandé à la première action qui en a besoin."
         )
         info.setWordWrap(True)
         info.setStyleSheet(f"color: {COLORS['text_primary']}; font-size: 13px;")
@@ -765,7 +771,7 @@ class SettingsDialog(QDialog):
         self._mdp_oublier_btn = QPushButton("Oublier")
         apply_button_style_to_widget(self._mdp_oublier_btn, "danger")
         self._mdp_oublier_btn.setToolTip(
-            "Efface le mot de passe gardé en mémoire et dans le coffre. "
+            "Efface le mot de passe gardé en mémoire et parmi les mots de passe mémorisés. "
             "Il sera redemandé à la prochaine connexion.")
         self._mdp_oublier_btn.clicked.connect(self._oublier_mdp_ssh_clic)
         mdp_row.addWidget(self._mdp_changer_btn)
@@ -845,12 +851,12 @@ class SettingsDialog(QDialog):
             "Pourquoi ce mot de passe n'est pas enregistré comme les autres\n\n"
             "Le critère n'est pas « c'est un mot de passe sudo », c'est : est-ce "
             "que le garder donne PLUS que ce dont on dispose déjà ?\n\n"
-            "• Connexion par mot de passe (cas courant) — le coffre peut déjà "
-            "contenir le mot de passe SSH, et sur une Ubuntu ordinaire c'est le "
+            "• Connexion par mot de passe (cas courant) — l'appli peut déjà avoir mémorisé "
+            "le mot de passe SSH, et sur une Ubuntu ordinaire c'est le "
             "même secret que sudo. L'appli le réutilise donc directement : "
             "aucune saisie de plus, et aucun secret supplémentaire écrit "
             "quelque part.\n\n"
-            "• Connexion par clé SSH — le coffre ne contient alors rien qui "
+            "• Connexion par clé SSH — l'appli ne mémorise alors rien qui "
             "donne un shell sur le serveur. Y écrire le mot de passe sudo "
             "ferait passer celui qui l'ouvre de rien du tout à root : dans ce "
             "cas seulement, il est demandé une fois par session et vit en "
@@ -869,7 +875,7 @@ class SettingsDialog(QDialog):
         self._sudo_oublier_btn = QPushButton("Oublier le mot de passe")
         apply_button_style_to_widget(self._sudo_oublier_btn, "danger")
         self._sudo_oublier_btn.setToolTip(
-            "À utiliser si tu t'es trompé en le tapant : sans cela, le mauvais "
+            "À utiliser si vous vous êtes trompé en le tapant : sans cela, le mauvais "
             "mot de passe reste en mémoire jusqu'à la déconnexion."
         )
         self._sudo_oublier_btn.clicked.connect(self._oublier_sudo)
@@ -888,7 +894,7 @@ class SettingsDialog(QDialog):
         oubli_box = QVBoxLayout()
         oubli_aide = QLabel(
             "Efface ce que l'appli a retenu de ce serveur : clés d'hôte, mots de "
-            "passe du coffre, historique et données locales, réglages liés à "
+            "passe mémorisés, historique et données locales, réglages liés à "
             "l'installation, chemins des clés privées. Les adresses, ports, "
             "comptes et chemins serveur sont conservés."
         )
@@ -960,7 +966,7 @@ class SettingsDialog(QDialog):
         infos = {
             "cle": ("Authentification par clé privée — aucun mot de passe.",
                     COLORS["text_secondary"], False, False),
-            "coffre": ("Enregistré dans le coffre chiffré, réutilisé à chaque "
+            "coffre": ("Mémorisé (chiffré sur ce PC), réutilisé à chaque "
                        "connexion.", COLORS["success"], True, True),
             "memoire": ("Gardé en mémoire pour cette session.",
                         COLORS["success"], True, True),
@@ -996,12 +1002,12 @@ class SettingsDialog(QDialog):
         elif origine == "ssh":
             texte = ("Le <b>mot de passe de connexion SSH</b> est réutilisé pour "
                      "sudo : c'est le même compte, donc en principe le même mot "
-                     "de passe — rien de plus ne t'est demandé. Si ce serveur le "
+                     "de passe — rien de plus ne vous est demandé. Si ce serveur le "
                      "refuse, il sera oublié et redemandé séparément.")
             couleur = COLORS["success"]
         elif connu:
             texte = ("Mot de passe sudo <b>saisi</b>, gardé en mémoire pour cette "
-                     "session. S'il a été refusé, oublie-le et saisis-le à nouveau.")
+                     "session. S'il a été refusé, oubliez-le et saisissez-le à nouveau.")
             couleur = COLORS["success"]
         else:
             texte = ("Aucun mot de passe sudo en mémoire : il sera demandé à la "
@@ -1076,7 +1082,7 @@ class SettingsDialog(QDialog):
         ssh = self._services.ssh
         host = self._host.text().strip()
         if not host:
-            show_error(self, "Hôte manquant", "Renseigne l'hôte SSH avant de tester.")
+            show_error(self, "Hôte manquant", "Renseignez l'hôte SSH avant de tester.")
             return
         port = int(self._port.value())
         user = self._user.text().strip()
@@ -1307,7 +1313,7 @@ class ProfilsDialog(QDialog):
         dossier = self._config.chemin_donnees(profil_id)
         description = (
             f"Supprimer définitivement le serveur « {nom} » de l'application ?\n\n"
-            "Sont effacés SUR CE PC : ses réglages, ses secrets du coffre "
+            "Sont effacés SUR CE PC : ses réglages, ses mots de passe mémorisés "
             "(mot de passe SSH, passphrase, historique de console) et son dossier "
             f"de données local :\n{dossier}\n\n"
             "Le serveur distant n'est pas touché : aucune commande ne lui est envoyée."
@@ -2915,7 +2921,7 @@ class MainWindow(QMainWindow):
         host = self._config.get("host")
         if not host:
             show_error(self, "Configuration manquante",
-                       "Renseigne l'hôte SSH dans les Réglages avant de te connecter.")
+                       "Renseignez l'hôte SSH dans les Réglages avant de vous connecter.")
             return False
         port = self._config.get("port")
         user = self._config.get("user")
@@ -2955,7 +2961,7 @@ class MainWindow(QMainWindow):
         if not sans_saisie or not reconnexion_auto_permise(
                 self._derniere_reconnexion_auto, maintenant):
             self.evenement("accueil", "Connexion au serveur perdue", "probleme")
-            journal.info("Pas de reconnexion automatique : utilise « Se connecter ».")
+            journal.info("Pas de reconnexion automatique : utilisez « Se connecter ».")
             return
         self._derniere_reconnexion_auto = maintenant
         self.evenement("accueil", "Connexion au serveur perdue, reconnexion automatique")
@@ -3149,7 +3155,7 @@ class MainWindow(QMainWindow):
         boite.setIcon(QMessageBox.Warning)
         boite.setText("Le serveur a refusé le mot de passe SSH.")
         boite.setInformativeText(
-            "Le mot de passe mémorisé a été oublié. Tu peux le ressaisir "
+            "Le mot de passe mémorisé a été oublié. Vous pouvez le ressaisir "
             "maintenant, ou plus tard depuis Réglages → Connexion.")
         ressaisir = boite.addButton("Ressaisir…", QMessageBox.AcceptRole)
         boite.addButton("Plus tard", QMessageBox.RejectRole)
@@ -3285,7 +3291,7 @@ class MainWindow(QMainWindow):
         if not self._relancer():
             QMessageBox.warning(
                 None, "Redémarrage",
-                "L'application n'a pas pu se relancer seule. Rouvre-la : "
+                "L'application n'a pas pu se relancer seule. Rouvrez-la : "
                 "le nouveau thème sera appliqué.",
             )
 
@@ -3333,10 +3339,11 @@ class MainWindow(QMainWindow):
                        if p["id"] == self._config.profil_actif_id()), {})
         if oubli_serveur.coffre_bloque(self._vault):
             # Sinon le mot de passe de l'ancienne machine resterait dans le coffre.
-            show_error(parent_widget, "Coffre verrouillé",
-                       "Les secrets de ce serveur sont dans le coffre, qui est verrouillé : "
-                       "ils ne pourraient pas être effacés.\n\n"
-                       "Déverrouille-le (Réglages → Application), puis recommence.")
+            show_error(parent_widget, "Verrou de l'application fermé",
+                       "Les mots de passe mémorisés pour ce serveur sont sous le verrou "
+                       "de l'application, qui est fermé : ils ne pourraient pas être "
+                       "effacés.\n\n"
+                       "Ouvrez-le (Réglages → Application), puis recommencez.")
             return False
 
         adresses = [f"{h}:{p}" for h, p in oubli_serveur.adresses_ssh(profil)
@@ -3346,7 +3353,7 @@ class MainWindow(QMainWindow):
             "Sont effacés SUR CE PC :\n"
             "• les clés d'hôte mémorisées pour : "
             f"{', '.join(adresses) if adresses else '(aucune adresse renseignée)'} ;\n"
-            "• ses secrets du coffre (mot de passe SSH, passphrase, historique de console) ;\n"
+            "• ses mots de passe mémorisés (mot de passe SSH, passphrase, historique de console) ;\n"
             "• son historique et ses données locales ;\n"
             "• ses réglages liés à l'installation (disque de sauvegarde, jetons, "
             "déverrouillage distant…) et les chemins vers ses clés privées SSH.\n\n"
@@ -3373,12 +3380,12 @@ class MainWindow(QMainWindow):
 
         lignes = [
             f"Clés d'hôte oubliées : {len(resultat.cles_hote)}.",
-            "Secrets du coffre effacés." if resultat.secrets_purges
-            else "Aucun secret à effacer dans le coffre.",
+            "Mots de passe mémorisés effacés." if resultat.secrets_purges
+            else "Aucun mot de passe mémorisé à effacer.",
             "Données locales effacées." if resultat.donnees_locales
             else "Aucune donnée locale à effacer.",
             f"Réglages remis à zéro : {len(resultat.reglages)}.",
-            "Adresses, ports et comptes conservés : reconnecte-toi quand "
+            "Adresses, ports et comptes conservés : reconnectez-vous quand "
             "le nouveau serveur est prêt.",
         ]
         if resultat.erreurs:
@@ -3422,10 +3429,10 @@ class MainWindow(QMainWindow):
                 f"{noms}\n\n"
                 "Cause la plus probable : ils viennent d'un autre PC ou d'un autre "
                 "compte utilisateur, ou le trousseau du système a été vidé. La "
-                "protection est liée à ton compte sur ce PC. Pour "
-                "récupérer ces données, refais un « Exporter en clair » depuis "
-                "l'ancien PC (page Sécurité) et dépose le contenu du zip dans le "
-                "dossier de données.",
+                "protection est liée à votre compte sur ce PC. Pour "
+                "récupérer ces données, faites un « Exporter… » depuis l'ancien PC "
+                "(Fichier → Réglages… → onglet « Application »), puis ici "
+                "« Importer un export… » au même endroit.",
             )
         if protection_disponible():
             return
@@ -3443,8 +3450,8 @@ class MainWindow(QMainWindow):
             "session de bureau avec un trousseau (GNOME Keyring ou KWallet). Les "
             "fichiers de configuration seront stockés en clair dans :\n\n"
             f"{dossier_donnees()}\n\n"
-            "L'application fonctionne normalement. Tes mots de passe, eux, restent "
-            "chiffrés dans le coffre (page Sécurité). Ce message ne sera plus "
+            "L'application fonctionne normalement. Vos mots de passe mémorisés, eux, "
+            "restent chiffrés (Réglages → Application). Ce message ne sera plus "
             "affiché.",
         )
         self._config.set("avertissement_fichiers_clair", True)
@@ -3491,12 +3498,12 @@ class MainWindow(QMainWindow):
         boite.setIcon(QMessageBox.Question)
         boite.setText("Par où veux-tu commencer ?")
         boite.setInformativeText(
-            "• Pas encore de serveur : le parcours « Base saine » t'accompagne "
+            "• Pas encore de serveur : le parcours « Base saine » vous accompagne "
             "depuis l'installation d'Ubuntu sur la machine jusqu'à un serveur "
             "sécurisé.\n"
-            "• Déjà un serveur : renseigne sa connexion SSH dans les Réglages.\n"
+            "• Déjà un serveur : renseignez sa connexion SSH dans les Réglages.\n"
             "• Juste découvrir : l'appli redémarre avec un serveur simulé, "
-            "rien n'est envoyé nulle part. Ferme-la pour en sortir."
+            "rien n'est envoyé nulle part. Fermez-la pour en sortir."
         )
         pas_de_serveur = boite.addButton("Je n'ai pas encore de serveur",
                                          QMessageBox.AcceptRole)
@@ -3514,7 +3521,7 @@ class MainWindow(QMainWindow):
             if self._relancer(["--fake"]) is False:
                 QMessageBox.warning(
                     None, "Découverte",
-                    "Le mode découverte n'a pas pu démarrer. Relance l'appli "
+                    "Le mode découverte n'a pas pu démarrer. Relancez l'appli "
                     "avec l'option --fake.",
                 )
 
@@ -3657,8 +3664,8 @@ class MainWindow(QMainWindow):
         else:
             detail = (
                 "Le serveur a refusé le mot de passe sudo : il vient d'être "
-                "oublié.\n\nL'action en cours a échoué — relance-la, la saisie "
-                "sera redemandée. Tu peux aussi le saisir tout de suite dans "
+                "oublié.\n\nL'action en cours a échoué — relancez-la, la saisie "
+                "sera redemandée. Vous pouvez aussi le saisir tout de suite dans "
                 "Réglages → Droits root (sudo)."
             )
         show_error(self, "Mot de passe sudo refusé", detail)
@@ -3687,9 +3694,9 @@ class MainWindow(QMainWindow):
         boite.setText(f"La clé d'hôte de « {hostname} » a changé depuis la dernière connexion.")
         empreinte = re.search(r"SHA256:[A-Za-z0-9+/]+", message or "")
         boite.setInformativeText(
-            "C'est attendu si tu as réinstallé le serveur, changé de disque ou "
+            "C'est attendu si vous avez réinstallé le serveur, changé de disque ou "
             "restauré une sauvegarde système — mais c'est aussi, plus rarement, "
-            "le signe d'une usurpation sur le réseau. Ne confirme que si tu es "
+            "le signe d'une usurpation sur le réseau. Ne confirmez que si vous êtes "
             "sûr de la raison."
             + (f"\n\nEmpreinte de la nouvelle clé :\n{empreinte.group(0)}\n"
                "À comparer avec ce qu'affiche, sur le serveur lui-même :\n"

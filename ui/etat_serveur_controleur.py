@@ -475,7 +475,7 @@ class EtatServeurControleur(QObject):
         self._config.set("backup_remote_enabled", apres)
         if avant and not apres:
             self._evenement(
-                "sauvegardes", "Copie hors-site considérée comme non configurée",
+                "sauvegardes", "Copie vers le second serveur considérée comme non configurée",
                 "info", "La clé d'envoi vers le second serveur n'existe plus sur ce "
                 "serveur. Rejouez le parcours « Sauvegarde vers un second serveur » "
                 "pour la remettre en place.",
@@ -493,7 +493,7 @@ class EtatServeurControleur(QObject):
             "Le serveur a peut-être été réinstallé, ou la connexion utilise un "
             "autre compte.\n\n"
             "« Repartir de zéro » oublie ce que ce PC savait de l'installation "
-            "(disques, copie hors-site, sources de sauvegarde, choix des parcours…). "
+            "(disques, copie vers le second serveur, sources de sauvegarde, choix des parcours…). "
             "Les adresses, comptes et préférences sont gardés.\n\n"
             "« Garder ce que je sais » recopie sur le serveur l'état connu de ce PC."
         )

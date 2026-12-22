@@ -640,7 +640,7 @@ class NextcloudPage(QWidget):
         show_error(
             self,
             "Non connecté",
-            "Connecte-toi au serveur (menu Fichier → Se connecter) avant d'agir sur Nextcloud.",
+            "Connectez-vous au serveur (menu Fichier → Se connecter) avant d'agir sur Nextcloud.",
         )
         return False
 

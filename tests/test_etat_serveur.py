@@ -118,6 +118,29 @@ def test_decider():
     assert es.decider(absent, "0123456789abcdef") == es.ACTION_DEMANDER
 
 
+def test_fichier_parcours_seul_compte_comme_absent():
+    # Posé par la page des parcours sur une machine neuve : la question
+    # « serveur recréé ? » doit toujours être posée si ce PC connaissait un
+    # autre serveur, et une migration normale a lieu sinon.
+    contenu = {"format": es.FORMAT, "revision": 2,
+               "reglages": {"etat_parcours": {"p": {"etapes": {"a": "en_place"}}}},
+               "fichiers": {}}
+    assert es.parcours_seul(contenu)
+    lecture = es.Lecture(present=True, contenu=contenu)
+    assert es.decider(lecture, "0123456789abcdef") == es.ACTION_DEMANDER
+    assert es.decider(lecture, "") == es.ACTION_MIGRER
+    # Avec un identifiant ou d'autres réglages : un vrai fichier de l'appli.
+    assert not es.parcours_seul({**contenu, "id": "0123456789abcdef"})
+    assert not es.parcours_seul({**contenu, "reglages": {"backup_dir": "/srv"}})
+    assert es.decider(es.Lecture(present=True, contenu={**contenu, "id": "0123456789abcdef"}),
+                      "fedcba9876543210") == es.ACTION_ADOPTER
+
+
+def test_contenu_sans_identifiant():
+    texte = es.contenu_a_ecrire(es.Instantane({"etat_parcours": {}}, {}), "", 1, "x")
+    assert "\"id\"" not in texte
+
+
 def test_copie_hors_site_deduite_de_la_cle():
     # Le cas d'origine : un réglage resté « actif » alors que la clé n'existe plus.
     assert not es.deduire_copie_distante(False, "46.0.0.1")

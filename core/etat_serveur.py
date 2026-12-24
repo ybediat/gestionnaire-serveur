@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core import chemins_serveur
+from core import etat_parcours
 from core.fichiers_proteges import est_enveloppe
 from core.profils import CHAMPS_OUBLIES, PROFIL_DEFAULTS
 
@@ -93,6 +94,8 @@ CLES_SERVEUR: tuple[str, ...] = (
     "backup_remote_retention_posee",
     # Moniteur Push d'Uptime Kuma et choix faits dans les parcours.
     "kuma_push_url", "voies_parcours",
+    # État des parcours, étape par étape (24/12/2026, `core/etat_parcours.py`).
+    "etat_parcours",
     "install_domaine", "install_apps_data_external", "install_apps_data_root",
 )
 
@@ -112,6 +115,8 @@ CLES_PC: tuple[str, ...] = (
     "install_host", "install_port", "install_user", "install_key_path",
     "install_second_host", "install_second_port", "install_second_user",
     "install_second_key_path",
+    # Carte « Reprendre » de la bibliothèque des parcours : propre à ce PC.
+    "parcours_reprise",
     "dropbear_host", "dropbear_user", "dropbear_key_path",
     # Identifiant du serveur tel que ce PC l'a vu en dernier, et celui noté
     # par « Oublier ce serveur ».
@@ -346,6 +351,8 @@ def valeur_acceptable(cle: str, valeur: Any) -> bool:
     if isinstance(defaut, dict):
         if not isinstance(valeur, dict) or not _json_sain(valeur):
             return False
+        if cle == etat_parcours.CLE:
+            return etat_parcours.valide(valeur)
         if cle == "voies_parcours":
             return all(isinstance(v, str) for v in valeur.values())
         return True
@@ -485,6 +492,15 @@ def fusionner_trois(local: Instantane, base: Instantane | None,
         valeur_serveur = serveur[nom]
         if valeur_serveur == valeur_locale:
             return valeur_locale
+        if nom == etat_parcours.CLE and nom not in prioritaires:
+            # Fusion plus fine, étape par étape : deux PC qui vérifient deux
+            # parcours différents ne s'écrasent pas (core/etat_parcours.py).
+            fusion, garde = etat_parcours.fusionner(
+                valeur_locale, base_dict.get(nom) if base_dict is not None else None,
+                valeur_serveur)
+            if garde:
+                gardees.append(nom)
+            return fusion
         modifiee_ici = nom in prioritaires or (
             ecrit_ici and base_dict is not None and nom in base_dict
             and base_dict[nom] != valeur_locale)
@@ -579,6 +595,11 @@ def contenu_a_ecrire(instantane: Instantane, id_serveur: str, rev: int,
         "reglages": instantane.reglages,
         "fichiers": instantane.fichiers,
     }
+    if not id_serveur:
+        # Sans identifiant (fichier posé par la page des parcours sur une
+        # machine que l'appli n'a pas encore vue) : c'est le contrôleur de
+        # l'appli qui le tirera au sort, à sa première connexion.
+        del donnees["id"]
     return json.dumps(donnees, indent=1, ensure_ascii=False, sort_keys=False) + "\n"
 
 
@@ -631,11 +652,26 @@ ACTION_DEMANDER = "demander"          # fichier disparu alors qu'on le connaissa
 ACTION_ILLISIBLE = "illisible"        # fichier présent mais cassé : on n'écrase pas
 
 
+def parcours_seul(contenu: dict | None) -> bool:
+    """Fichier posé par la page des parcours seule, sur une machine que l'appli
+    n'avait pas encore enregistrée : sans identifiant, il ne porte que l'état
+    des parcours. Pour l'appli, c'est encore « pas de fichier » (première
+    connexion ou serveur recréé), mais avec un état des parcours à reprendre."""
+    if not isinstance(contenu, dict) or identifiant(contenu):
+        return False
+    reglages = contenu.get("reglages")
+    fichiers = contenu.get("fichiers")
+    return (isinstance(reglages, dict) and set(reglages) <= {"etat_parcours"}
+            and not fichiers)
+
+
 def decider(lecture: Lecture, id_local: str) -> str:
-    if lecture.present:
+    if lecture.present and not parcours_seul(lecture.contenu):
         return ACTION_ILLISIBLE if lecture.contenu is None else ACTION_ADOPTER
     # Absent : jamais vu (migration) ou disparu (serveur recréé, autre compte SSH,
     # dossier effacé). Dans le second cas, on demande avant de toucher à rien.
+    # Un fichier « parcours seul » compte comme absent : sinon une machine neuve
+    # préparée par la page des parcours serait adoptée sans la question.
     return ACTION_DEMANDER if str(id_local or "").strip() else ACTION_MIGRER
 
 

@@ -138,6 +138,14 @@ PROFIL_DEFAULTS: dict[str, Any] = {
     # installé dessus. Jamais modifié en place (`core.parcours.memoriser_voie`
     # écrit toujours un nouveau dict). Aucun secret : de simples identifiants.
     "voies_parcours": {},
+    # État des parcours (24/12/2026) : ce que la dernière vérification a trouvé,
+    # étape par étape — PAR SERVEUR, rangé sur le serveur (`core.etat_parcours`).
+    # Jamais modifié en place. Aucun secret : des identifiants et 4 valeurs.
+    "etat_parcours": {},
+    # Bibliothèque des parcours (24/12/2026) : carte « Reprendre », le dernier
+    # parcours ouvert et son étape, avec l'hôte visé (`core.bibliotheque_parcours
+    # .repere_reprise`). Reste sur ce PC ; aucun secret : des identifiants.
+    "parcours_reprise": {},
     # Assistant d'installation (brique 12) : connexion au serveur CIBLE, dédiée et
     # distincte de la connexion principale ci-dessus (on installe un serveur neuf
     # pendant que l'appli reste branchée sur l'ancien). JAMAIS de secret ici : le
@@ -266,6 +274,10 @@ CHAMPS_OUBLIES = (
     "kuma_push_url",
     # Voie choisie par parcours = ce qui était installé dessus.
     "voies_parcours",
+    # Étapes trouvées en place sur l'ancienne machine.
+    "etat_parcours",
+    # Dernier parcours ouvert sur l'ancienne machine : plus rien à reprendre.
+    "parcours_reprise",
     # dropbear-initramfs : posé sur l'ancienne machine, à reposer sur la neuve.
     "dropbear_port",
     "dropbear_key_path",

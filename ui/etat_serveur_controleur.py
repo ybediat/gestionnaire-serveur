@@ -30,11 +30,12 @@ zéro », « Oublier ce serveur »).
 from __future__ import annotations
 
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QMessageBox
 
+from core import etat_parcours as ep
 from core import etat_serveur as es
 from core.journal import journal
 from core.backup_distant import chemin_cle_distante
@@ -73,6 +74,9 @@ class EtatServeurControleur(QObject):
         # (ou d'un autre profil) est ignorée.
         self._generation = 0
         self._pret = False
+        # Dernière lecture réussie du fichier d'état (UTC) : la bibliothèque des
+        # parcours l'affiche (« État lu sur le serveur le … »). None : pas encore.
+        self.lu_le: datetime | None = None
         self._profil_id = ""
         self._revision = 0
         self._id_serveur = ""
@@ -80,6 +84,9 @@ class EtatServeurControleur(QObject):
         self._inconnus = es.Instantane()
         self._ecriture_en_cours = False
         self._a_repousser = False
+        # Vrai jusqu'à la première écriture d'un fichier qu'on vient de créer
+        # (y compris par-dessus un fichier « parcours seul », de révision > 0).
+        self._premiere_ecriture = False
         self._echec_signale = False
         self._conflit_vu = False
         self._relecture_tentee = False
@@ -287,12 +294,34 @@ class EtatServeurControleur(QObject):
             self._revision = 0
             self._dernier = None
             self._inconnus = es.Instantane()
+            self._premiere_ecriture = True
+            if lecture.present:
+                # Fichier « parcours seul » (es.parcours_seul) : on l'écrase à
+                # sa révision, et l'état des parcours qu'il porte est repris.
+                self._revision = es.revision(lecture.contenu)
+                if self._reprendre_etat_parcours(lecture.contenu):
+                    pages_a_refaire = True
         if self._deduire(lecture):
             pages_a_refaire = reseau = True
         self._pret = True
+        self.lu_le = datetime.now(timezone.utc)
         if pages_a_refaire:
             self._rafraichir_pages(reseau)
         self._planifier(immediat=True)
+
+    def _reprendre_etat_parcours(self, contenu: dict) -> bool:
+        """État des parcours d'un fichier « parcours seul » : fusionné dans le
+        profil (il décrit CETTE machine, quelle que soit la réponse à la
+        question). Vrai si le profil a changé."""
+        valeur = (contenu.get("reglages") or {}).get(ep.CLE)
+        if not valeur or not ep.valide(valeur):
+            return False
+        local = self._config.get(ep.CLE) or {}
+        fusion, _garde = ep.fusionner(local if ep.valide(local) else {}, None, valeur)
+        if fusion == local:
+            return False
+        self._config.regler_profil(self._profil_id, {ep.CLE: fusion})
+        return True
 
     def _reponse_pour_ce_profil(self) -> bool | None:
         """Réponse donnée pendant une reconnexion, réutilisée une seule fois."""
@@ -564,7 +593,7 @@ class EtatServeurControleur(QObject):
                                 {**self._inconnus.fichiers, **instantane.fichiers})
         contenu = es.contenu_a_ecrire(complet, self._id_serveur,
                                       self._revision + 1, horodatage)
-        premiere_fois = self._revision == 0
+        premiere_fois = self._revision == 0 or self._premiere_ecriture
         self._ecriture_en_cours = True
         compteurs = dict(self._compteurs_ecriture)
         self._ssh.run_async(
@@ -616,6 +645,7 @@ class EtatServeurControleur(QObject):
                 # L'état remis à zéro est arrivé sur le serveur.
                 self._config.set("oubli_id_serveur", "")
             if premiere_fois:
+                self._premiere_ecriture = False
                 self._evenement("accueil", "Réglages du serveur enregistrés sur le serveur",
                                 "reussite", "Tout PC qui s'y connecte les relira.")
             if self._a_repousser:

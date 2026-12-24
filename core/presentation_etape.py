@@ -1,13 +1,16 @@
 """core/presentation_etape.py — ce que la page « Dérouler » dit d'une étape (sans Qt).
 
-Trois questions auxquelles l'écran doit répondre d'un coup d'œil, et dont la
+Questions auxquelles l'écran doit répondre d'un coup d'œil, et dont la
 réponse se calcule à partir des champs que le moteur connaît déjà — aucun champ
 nouveau dans les parcours :
 
-* **Où en suis-je ?** → `situation_etape` (chapitre, numéro, total) ;
+* **Où en suis-je ?** → `situation_etape` (chapitre, numéro, total),
+  `segments_chapitres` (barre de progression segmentée, cliquable) ;
 * **Qui agit, et avec quelle prudence ?** → `pastilles_etape` ;
 * **Que va faire le bouton ?** → `ruban_action` (les `legende` des commandes,
-  reprises en une phrase juste au-dessus du bouton, selon l'état de l'étape).
+  reprises en une phrase), puis `barre_action` : la barre collée en bas de
+  l'écran, ses boutons et son bouton principal, selon l'état de l'étape ;
+* **Comment se disposer ?** → `agencement` : une seule règle, la largeur.
 
 Fonctions pures : testées directement par pytest, la page ne fait que les afficher.
 """
@@ -15,9 +18,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Mapping, Sequence
 
-from core.parcours import Etape, Etat
+from core.parcours import Etape, Etat, est_en_place
 
 # Au-delà, le ruban résume (« … et 2 autres ») : il doit rester d'un coup d'œil.
 LIGNES_RUBAN_MAX = 3
@@ -76,6 +79,10 @@ def chapitres(visibles: Sequence[Etape]) -> list[Chapitre]:
 # ============================================================================
 #                  QUI AGIT, AVEC QUELLE PRUDENCE ? (pastilles)
 # ============================================================================
+# Libellé de la pastille « sensible » : la page la colore en mise en garde.
+PASTILLE_CONFIRMATION = "Vous confirmerez avant"
+
+
 def pastilles_etape(etape: Etape) -> tuple[str, ...]:
     """Libellés courts : qui agit (l'appli ou vous), puis les mises en garde."""
     if etape.type == "manuelle":
@@ -85,9 +92,9 @@ def pastilles_etape(etape: Etape) -> tuple[str, ...]:
     else:
         pastilles = ["L'appli le fait"]
     if etape.optionnelle:
-        pastilles.append("Optionnelle")
+        pastilles.append("Facultative")
     if etape.sensible:
-        pastilles.append("Demande confirmation")
+        pastilles.append(PASTILLE_CONFIRMATION)
     return tuple(pastilles)
 
 
@@ -116,7 +123,8 @@ def _borner(lignes: list[str]) -> tuple[str, ...]:
     if len(lignes) <= LIGNES_RUBAN_MAX:
         return tuple(lignes)
     reste = len(lignes) - (LIGNES_RUBAN_MAX - 1)
-    return (*lignes[: LIGNES_RUBAN_MAX - 1], f"… et {reste} autres commandes (voir ci-dessous).")
+    return (*lignes[: LIGNES_RUBAN_MAX - 1],
+            f"… et {reste} autres commandes (voir l'onglet « Ce que l'appli va faire »).")
 
 
 def _lignes_commandes(etape: Etape, legendes: Sequence[str]) -> list[str]:
@@ -125,7 +133,7 @@ def _lignes_commandes(etape: Etape, legendes: Sequence[str]) -> list[str]:
     lignes = []
     for rang in range(len(etape.commandes)):
         legende = texte_brut(legendes[rang]) if rang < len(legendes) else ""
-        lignes.append(legende or f"Lance la commande {rang + 1} (voir ci-dessous).")
+        lignes.append(legende or f"Lance la commande {rang + 1} (voir l'onglet des commandes).")
     return lignes
 
 
@@ -173,8 +181,8 @@ def ruban_action(
     if etape.type == "manuelle":
         lignes = ["Suivez la consigne ci-dessus, hors de l'application."]
         if etape.blocs:
-            lignes = ["Copiez les blocs ci-dessous aux endroits indiqués."]
-        lignes.append("Puis cochez « C'est fait ».")
+            lignes = ["Copiez les blocs de l'onglet « À coller » aux endroits indiqués."]
+        lignes.append("Puis cliquez « C'est fait ».")
         return RubanAction("À vous de jouer", tuple(lignes), "cocher")
 
     titre = "Relancer va :" if etat == Etat.ECHOUEE else "Exécuter va :"
@@ -188,3 +196,376 @@ def ruban_action(
     if etape.sensible:
         lignes.append("Une confirmation vous sera demandée avant.")
     return RubanAction(titre, tuple(lignes), "executer")
+
+
+# ============================================================================
+#            BARRE DE PROGRESSION SEGMENTÉE (un segment par chapitre)
+# ============================================================================
+# États où l'étape n'attend plus rien de l'utilisateur. Plus large que
+# « en place » : une étape passée ou non concernée ne bloque pas un chapitre.
+_RESOLUS = frozenset(
+    {Etat.DEJA_FAIT, Etat.REUSSIE, Etat.COCHEE, Etat.NON_CONCERNEE, Etat.PASSEE}
+)
+
+
+def est_resolue(etat: Etat | None) -> bool:
+    """Vrai si l'étape ne demande plus rien (en place, passée, non concernée)."""
+    return etat in _RESOLUS
+
+
+@dataclass(frozen=True)
+class Segment:
+    titre: str      # titre du chapitre ("" : étapes d'avant le premier chapitre)
+    fait: int       # étapes en place (le vert de la barre)
+    total: int
+    courant: bool   # chapitre de l'étape affichée, mis en avant
+
+
+def segments_chapitres(
+    chaps: Sequence[Chapitre], etats: Mapping[str, Etat], etape_courante: str | None
+) -> list[Segment]:
+    """Un segment par chapitre : combien d'étapes en place, et lequel est le courant.
+
+    `etats` : l'état connu de chaque étape (absente = non vérifiée). Le compte
+    suit `est_en_place`, comme le compteur « N/M en place » du moteur.
+    """
+    return [
+        Segment(
+            c.titre,
+            sum(1 for eid in c.etape_ids if est_en_place(etats.get(eid))),
+            len(c.etape_ids),
+            etape_courante in c.etape_ids,
+        )
+        for c in chaps
+    ]
+
+
+def etape_cible_du_chapitre(chapitre: Chapitre, etats: Mapping[str, Etat]) -> str:
+    """Où mène un clic sur un chapitre : sa première étape qui attend encore
+    quelque chose, ou sa première étape si tout est déjà réglé (relecture)."""
+    for eid in chapitre.etape_ids:
+        if not est_resolue(etats.get(eid)):
+            return eid
+    return chapitre.etape_ids[0]
+
+
+# ============================================================================
+#                 ENCHAÎNEMENT : OÙ VA-T-IL S'ARRÊTER ?
+# ============================================================================
+def prochain_arret(
+    visibles: Sequence[Etape],
+    etats: Mapping[str, Etat],
+    apres: str | None,
+    second_connecte: bool = True,
+) -> str | None:
+    """Titre de l'étape où « Enchaîner » s'arrêtera, après l'étape `apres` (exclue).
+
+    Mêmes règles que l'enchaînement de la page : une étape résolue est sautée ;
+    il s'arrête sur une étape **manuelle** (à faire soi-même) et sur une étape
+    d'un autre serveur tant que celui-ci n'est pas connecté. `None` : il ira
+    jusqu'au bout du parcours (sauf échec ou confirmation refusée).
+    """
+    vu = apres is None
+    for etape in visibles:
+        if not vu:
+            vu = etape.etape_id == apres
+            continue
+        if est_resolue(etats.get(etape.etape_id)):
+            continue
+        if etape.type == "manuelle":
+            return etape.titre
+        if etape.cible != "primaire" and not second_connecte:
+            return etape.titre
+    return None
+
+
+@dataclass(frozen=True)
+class Enchainement:
+    rang: int                 # étape lancée par l'enchaînement (1 = première)
+    total: int                # étapes qui restaient à faire au départ
+    arret: str | None         # `prochain_arret`, None = jusqu'au bout
+
+
+# ============================================================================
+#                   BARRE D'ACTION (collée en bas, une ligne)
+# ============================================================================
+# Rôles des boutons : la page a un bouton par rôle et ne fait que montrer ceux
+# que la barre demande, dans l'ordre donné, avec le style donné.
+#   passer · echec_manuelle · verifier · executer · cocher · decocher · suivant
+#   reessayer · copier_bilan · lire_aide · arreter_enchainement · arreter
+# Styles : "principal" (le seul bouton plein), "succes" (principal vert, étape
+# en place), "secondaire", "discret".
+@dataclass(frozen=True)
+class Bouton:
+    role: str
+    libelle: str
+    style: str
+    actif: bool = True
+    info: str = ""            # info-bulle ("" : celle de la page, s'il y en a une)
+
+
+# « Arrêter » : ce qu'il fait, d'après `DeroulementParcours.etat_arret`.
+INFO_ARRET = {
+    "possible": ("Interrompt la commande en cours et ne lance pas les suivantes. "
+                 "« Vérifier » dira ensuite où en est le serveur."),
+    "sans_coupure": ("La commande en cours peut aller à son terme (elle reçoit ses "
+                     "données sans terminal) ; les suivantes ne partiront pas. "
+                     "« Vérifier » dira ensuite où en est le serveur."),
+    "verification": "Vérification en cours, quelques secondes.",
+    "impossible": ("Cette étape ne peut pas être interrompue en cours de route : "
+                   "attendez sa fin."),
+}
+
+
+def bouton_arreter(arret: str, titre_ailleurs: str = "") -> Bouton:
+    """Le bouton « Arrêter » ; actif seulement pendant les commandes."""
+    actif = arret in ("possible", "sans_coupure")
+    info = INFO_ARRET.get(arret, INFO_ARRET["impossible"])
+    if titre_ailleurs:
+        info = f"Arrête l'étape qui s'exécute : « {titre_ailleurs} ». {info}"
+    return Bouton("arreter", "Arrêter", "secondaire", actif, info)
+
+
+@dataclass(frozen=True)
+class BarreAction:
+    mode: str                 # a_faire · manuelle · en_cours · en_place · terminee · echouee · enchainement · sans_connexion
+    icone: str                # "", "✓", "!", "↻"
+    resume: str               # une ligne (élidée par la page)
+    detail: str               # texte complet, en info-bulle
+    boutons: tuple[Bouton, ...]
+
+    def principal(self) -> Bouton | None:
+        """Le bouton plein de la barre — jamais plus d'un (règle testée)."""
+        return next((b for b in self.boutons if b.style in ("principal", "succes")), None)
+
+
+CONSIGNE_SANS_CONNEXION = (
+    "Connectez-vous pour exécuter : cliquez sur l'adresse du serveur, en haut à droite."
+)
+
+
+def premiere_phrase(markdown: str) -> str:
+    """Première phrase d'un texte markdown, en texte brut (bilan en une ligne)."""
+    texte = texte_brut(markdown)
+    m = re.search(r"[.!?…](?=\s|$)", texte)
+    return texte[: m.end()] if m else texte
+
+
+def _jointure(lignes: Sequence[str]) -> str:
+    return " · ".join(ligne.rstrip(".") for ligne in lignes if ligne)
+
+
+def _phrase_terminee(etat: Etat) -> str:
+    return {
+        Etat.REUSSIE: "C'est en place.",
+        Etat.DEJA_FAIT: "Déjà en place sur ce serveur.",
+        Etat.COCHEE: "C'est fait.",
+        Etat.PASSEE: "Étape passée.",
+        Etat.NON_CONCERNEE: "Ne concerne pas ce serveur.",
+    }[etat]
+
+
+def barre_action(
+    etape: Etape,
+    etat: Etat,
+    *,
+    arret: str = "",
+    en_cours_ailleurs: str = "",
+    **kw,
+) -> BarreAction:
+    """Ce que montre la barre d'action pour l'étape affichée (`_barre_action`).
+
+    `arret` : ce que ferait « Arrêter » pour l'étape qui s'exécute
+    (`DeroulementParcours.etat_arret`). `en_cours_ailleurs` : titre de l'étape
+    qui s'exécute quand ce n'est pas celle affichée — « Arrêter » vise
+    toujours celle-là, et reste donc à portée depuis n'importe quelle étape."""
+    barre = _barre_action(etape, etat, arret=arret, **kw)
+    if (en_cours_ailleurs and etat != Etat.EN_COURS and kw.get("enchainement") is None
+            and barre.mode != "sans_connexion"):
+        barre = BarreAction(barre.mode, barre.icone, barre.resume, barre.detail,
+                            (bouton_arreter(arret, en_cours_ailleurs), *barre.boutons))
+    return barre
+
+
+def _barre_action(
+    etape: Etape,
+    etat: Etat,
+    *,
+    legendes: Sequence[str] = (),
+    titre_suivante: str | None = None,
+    connecte: bool = True,
+    suivante_lisible: bool = True,
+    enchainement: Enchainement | None = None,
+    bilan: str = "",
+    aide_echec: bool = False,
+    raison: str = "",
+    commande: tuple[int, int, str] | None = None,
+    arret: str = "",
+) -> BarreAction:
+    """Ce que montre la barre d'action pour l'étape affichée.
+
+    `connecte` : connexion prête ET moteur construit (sinon : lecture seule).
+    `suivante_lisible` : sans connexion, l'étape suivante peut-elle encore se
+    lire (seules les étapes manuelles du début le peuvent). `bilan` : texte du
+    bilan, déjà substitué. `raison` : dernière ligne utile de l'activité du
+    serveur, pour dire en bref pourquoi une étape a échoué.
+    `commande` : (rang, total, légende) de la commande qui tourne, s'il y en a
+    une ; `arret` : ce que ferait « Arrêter » (`bouton_arreter`).
+    """
+    progression = ""
+    if etat == Etat.EN_COURS and commande is not None:
+        rang, total, legende = commande
+        progression = f"Commande {rang} sur {total}"
+        if legende:
+            progression += f" · {legende.rstrip('.')}"
+    # 1) Enchaînement en cours : la barre ne parle que de lui.
+    if enchainement is not None:
+        arret = enchainement.arret or "fin du parcours"
+        resume = (f"Enchaînement · étape {enchainement.rang} sur {enchainement.total}"
+                  f" · prochain arrêt : {arret}")
+        if progression:
+            resume += f" · {progression[0].lower()}{progression[1:]}"
+        return BarreAction("enchainement", "↻", resume, resume, (
+            Bouton("arreter_enchainement", "Arrêter l'enchaînement", "secondaire"),))
+
+    # 2) En cours : ce qui tourne (« Commande k sur n · légende » quand le
+    #    moteur le dit), et « Arrêter » — grisé si l'étape ne sait pas s'arrêter.
+    if etat == Etat.EN_COURS:
+        ruban = ruban_action(etape, etat, legendes, titre_suivante)
+        lignes = ruban.lignes or ("L'appli travaille sur le serveur.",)
+        arreter = (bouton_arreter(arret),)
+        if progression:
+            return BarreAction("en_cours", "↻", progression,
+                               "\n".join((progression, *lignes)), arreter)
+        return BarreAction("en_cours", "↻", "En cours · " + _jointure(lignes),
+                           "\n".join(lignes), arreter)
+
+    suivant = (Bouton("suivant", f"Étape suivante : {titre_suivante}", "principal")
+               if titre_suivante else None)
+
+    # 3) Étape résolue : le bilan en une ligne, la suite en bouton principal.
+    if est_resolue(etat):
+        en_place = est_en_place(etat)
+        phrase = _phrase_terminee(etat)
+        resume = phrase
+        if bilan and en_place:
+            resume = f"{phrase} {premiere_phrase(bilan)}"
+        if not titre_suivante:
+            resume += " C'était la dernière étape."
+        boutons = []
+        if etat == Etat.COCHEE and connecte:
+            boutons.append(Bouton("decocher", "Décocher", "discret"))
+        if bilan and en_place:
+            boutons.append(Bouton("copier_bilan", "Copier le bilan", "secondaire"))
+        if suivant is not None:
+            boutons.append(Bouton(suivant.role, suivant.libelle,
+                                  "succes" if en_place else "principal",
+                                  connecte or suivante_lisible))
+        detail = texte_brut(bilan) if (bilan and en_place) else resume
+        return BarreAction("en_place" if en_place else "terminee", "✓" if en_place else "–",
+                           resume, detail, tuple(boutons))
+
+    manuelle = etape.type == "manuelle"
+    verifiable = bool(etape.check or etape.condition)
+
+    # 4) Lecture sans connexion : on lit, on n'agit pas.
+    if not connecte:
+        if manuelle:
+            ruban = ruban_action(etape, etat, legendes, titre_suivante)
+            boutons = (Bouton("suivant", suivant.libelle, "principal", suivante_lisible),) \
+                if suivant is not None else ()
+            resume = _jointure(ruban.lignes[:1]) or ruban.titre
+            if not suivante_lisible:
+                resume = CONSIGNE_SANS_CONNEXION
+            return BarreAction("sans_connexion", "", resume,
+                               "\n".join((*ruban.lignes, CONSIGNE_SANS_CONNEXION)), boutons)
+        boutons = [Bouton("verifier", "Vérifier", "secondaire", False),
+                   Bouton("executer", "Exécuter…" if etape.sensible else "Exécuter",
+                          "principal", False)]
+        return BarreAction("sans_connexion", "", CONSIGNE_SANS_CONNEXION,
+                           CONSIGNE_SANS_CONNEXION, tuple(boutons))
+
+    # 5) Échec : la raison en bref, l'aide à portée, et réessayer.
+    if etat == Etat.ECHOUEE:
+        resume = "Échec · " + (raison or "l'étape n'a pas abouti : voir l'activité du serveur.")
+        boutons = []
+        if aide_echec:
+            boutons.append(Bouton("lire_aide", "Lire l'aide", "secondaire"))
+        if manuelle:
+            if verifiable:
+                boutons.append(Bouton("verifier", "Vérifier", "secondaire"))
+            boutons.append(Bouton("cocher", "C'est fait", "principal"))
+        else:
+            boutons.append(Bouton("reessayer", "Réessayer…" if etape.sensible else "Réessayer",
+                                  "principal"))
+        return BarreAction("echouee", "!", resume, raison or resume, tuple(boutons))
+
+    ruban = ruban_action(etape, etat, legendes, titre_suivante)
+    detail = "\n".join(ruban.lignes)
+
+    # 6) Étape à faire soi-même.
+    if manuelle:
+        boutons = []
+        if aide_echec:
+            boutons.append(Bouton("echec_manuelle", "Ça n'a pas marché", "discret"))
+        if verifiable:
+            boutons.append(Bouton("verifier", "Vérifier", "secondaire"))
+        boutons.append(Bouton("cocher", "C'est fait", "principal"))
+        return BarreAction("manuelle", "", f"{ruban.titre} · {_jointure(ruban.lignes)}",
+                           detail, tuple(boutons))
+
+    # 7) Étape que l'appli exécute (commandes ou geste guidé).
+    boutons = []
+    if etape.optionnelle:
+        boutons.append(Bouton("passer", "Passer", "discret"))
+    boutons.append(Bouton("verifier", "Vérifier", "secondaire"))
+    boutons.append(Bouton("executer", "Exécuter…" if etape.sensible else "Exécuter", "principal"))
+    return BarreAction("a_faire", "", f"{ruban.titre} {_jointure(ruban.lignes)}", detail,
+                       tuple(boutons))
+
+
+# ============================================================================
+#                 DISPOSITION : UNE SEULE RÈGLE, LA LARGEUR
+# ============================================================================
+# Largeur de la page (px) à partir de laquelle le rail des étapes reste ouvert à
+# gauche ; en dessous, un bouton « Étapes » l'ouvre en tiroir.
+SEUIL_RAIL = 1100
+# À partir de cette largeur, le lexique s'ouvre à droite de la lecture ; en
+# dessous, en petit panneau juste au-dessus de la barre d'action.
+SEUIL_LEXIQUE_A_DROITE = 1360
+# En dessous, « Tout vérifier » et « Enchaîner » passent dans le menu « ⋯ » :
+# la barre du haut doit tenir sur une ligne.
+SEUIL_BARRE_COMPLETE = 900
+
+
+@dataclass(frozen=True)
+class Agencement:
+    rail: bool
+    lexique_a_droite: bool
+    barre_complete: bool
+    taille_titre: int          # px, titre de l'étape
+
+
+def agencement(largeur: int) -> Agencement:
+    """La disposition de l'écran d'étape pour une largeur de page donnée."""
+    if largeur >= SEUIL_LEXIQUE_A_DROITE:
+        taille = 28
+    elif largeur >= SEUIL_RAIL:
+        taille = 25
+    else:
+        taille = 22
+    return Agencement(
+        rail=largeur >= SEUIL_RAIL,
+        lexique_a_droite=largeur >= SEUIL_LEXIQUE_A_DROITE,
+        barre_complete=largeur >= SEUIL_BARRE_COMPLETE,
+        taille_titre=taille,
+    )
+
+
+_NUMERO_EN_TETE = re.compile(r"^\s*\d+\s*[-–.)]\s*")
+
+
+def titre_sans_numero(titre: str) -> str:
+    """« 1 - Base saine (…) » → « Base saine (…) » : le numéro d'ordre conseillé
+    sert dans la liste des parcours, pas en tête de l'écran d'étape."""
+    return _NUMERO_EN_TETE.sub("", titre or "", count=1)

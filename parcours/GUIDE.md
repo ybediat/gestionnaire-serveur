@@ -21,7 +21,10 @@ FAKE_CHECKS: list[tuple[str, str]]  # (regex de check/condition, marqueur requis
 ```
 
 Puis on ajoute son `<id>` à `PARCOURS_IDS` dans [`parcours/__init__.py`](__init__.py)
-(l'ordre de la liste = l'ordre d'affichage ; le sélecteur groupe par `categorie`).
+(l'ordre de la liste = l'ordre d'affichage). La bibliothèque des parcours range chaque
+parcours dans une famille d'après `FAMILLES_PARCOURS`, dans le même fichier : un parcours
+d'installation absent de cette table va dans « Ajouter des services », une fiche d'usage
+dans « Fiches d'usage ».
 Un fichier absent ou en erreur est **ignoré silencieusement** — aucune régression
 sur les autres parcours.
 
@@ -39,9 +42,9 @@ from core.parcours import BlocAColler, Commande, Etape, Parcours
 |---|---|
 | `parcours_id` | identifiant (= nom du fichier), stable |
 | `titre` | libellé dans le sélecteur |
-| `description` | markdown affiché en tête (peut contenir des liens `lexique:`, cf. §7) |
+| `description` | markdown : son premier intertitre (`### …`) sert d'accroche sur la carte de la bibliothèque ; le tout s'affiche par « … › Présentation du parcours » (liens `lexique:` permis, cf. §7) |
 | `etapes` | `tuple[Etape, ...]`, dans l'ordre |
-| `categorie` | `"installation"` (défaut) ou `"usage"` (fiche d'usage) — groupe le sélecteur |
+| `categorie` | `"installation"` (défaut) ou `"usage"` (fiche d'usage, montrée en pastille dans « Fiches d'usage ») |
 
 ### `Etape`
 
@@ -53,10 +56,10 @@ Champs **obligatoires** : `etape_id`, `titre`, `explication`. Tout le reste a un
 | `titre` | — | libellé dans la liste des étapes |
 | `sous-titre` | — | libellé de sous titre dans la liste des étapes |
 | `explication` | — | markdown : le **pourquoi**, puis le comment (niveau « détail ») |
-| `essentiel` | `""` | 2-4 phrases toujours visibles ; s'il est rempli, `explication` passe dans une carte « En détail » repliable |
-| `aller_plus_loin` | `""` | markdown, carte repliée par défaut (contexte, alternatives) |
+| `essentiel` | `""` | 2-4 phrases toujours visibles, en tête de lecture ; s'il est rempli, `explication` passe dans l'onglet « Pourquoi » |
+| `aller_plus_loin` | `""` | markdown, onglet « Aller plus loin » (contexte, alternatives) |
 | `aide_echec` | `""` | markdown, affiché **seulement** quand l'étape est en échec |
-| `bilan` | `""` | markdown, affiché quand l'étape est réussie / déjà faite. Sur une REUSSIE « fraîche » (pas un simple `verifier()`), la page le fait aussi surgir en **popup copiable** (`modules/installation.py`, `_BilanDialog`) — c'est le bon endroit pour un rappel qu'on ne veut pas voir manqué (ex. « il reste tel geste à faire à la main »), pas seulement une confirmation de succès |
+| `bilan` | `""` | markdown, affiché quand l'étape est réussie / déjà faite. La page l'affiche en entier, en encadré de réussite **en tête de lecture**, le résume en une ligne dans la barre d'action (sa première phrase) et propose « Copier le bilan » — c'est le bon endroit pour un rappel qu'on ne veut pas voir manqué (ex. « il reste tel geste à faire à la main »), pas seulement une confirmation de succès |
 | `section` | `""` | titre de chapitre inséré **avant** cette étape dans la liste |
 | `type` | `"commandes"` | `"commandes"` \| `"manuelle"` \| `"speciale"` (§4) |
 | `cible` | `"primaire"` | `"primaire"` \| `"replica"` \| `"locale"` (parcours multi-serveurs) |
@@ -76,7 +79,7 @@ Champs **obligatoires** : `etape_id`, `titre`, `explication`. Tout le reste a un
 |---|---|---|
 | `shell` | — | la commande **telle qu'un humain la taperait** (`sudo` visible, cf. §5) |
 | `timeout` | `120` | secondes ; monter à `600` pour `apt upgrade` & co |
-| `legende` | `""` | **une** ligne (pas de `\n`), « ce que fait cette commande », affichée sous elle **et reprise dans le ruban « Exécuter va : … » collé au bouton** : l'écrire comme une phrase qui se comprend seule (sans commande, sans « voir ci-dessus ») |
+| `legende` | `""` | **une** ligne (pas de `\n`), « ce que fait cette commande », affichée en titre de la commande (onglet « Ce que l'appli va faire ») **et reprise dans le résumé « Exécuter va : … » de la barre d'action, collée en bas de l'écran** : l'écrire comme une phrase qui se comprend seule (sans commande, sans « voir ci-dessus ») |
 | `decortique` | `()` | couples `(mot, explication)` propres à cette commande, en plus du dictionnaire partagé `parcours/decorticage.py` (mots expliqués au survol) |
 | `lisible` | `""` | pour une commande-script (`sudo sh -c '…'`) : le même script réécrit ligne par ligne, commenté, montré à la place du mot à mot |
 | `entree` | `""` | données envoyées sur l'**entrée standard** du programme : c'est là que passe un secret (mot de passe généré, requête SQL qui en contient un), jamais dans `shell`. Jetons substitués ; avec `sudo`, le moteur place le mot de passe sudo d'abord, sur sa propre ligne |
@@ -188,7 +191,7 @@ contrôle des `requiert` → `commandes` en séquence → `verification` → ét
   l'écriture du fichier, et dites dans `bilan` ce qu'il reste à faire à la main
   (éditer, puis déployer soi-même via Dockge ou `docker compose … up -d`).
 - **`"manuelle"`** : aucune commande — une consigne à suivre hors de l'appli
-  (brancher un écran, lancer un installateur), avec une case « C'est fait ».
+  (brancher un écran, lancer un installateur), avec un bouton « C'est fait ».
   Mettre l'`explication` ; laisser `commandes` vide. Pour un geste manuel guidé
   où l'assistant fournit des fichiers à coller, remplir `blocs` avec des
   `BlocAColler`. Une étape manuelle peut aussi avoir un `check` : le bouton

@@ -760,6 +760,25 @@ class DeroulementParcours(QObject):
     progression = Signal(int, int)
     # voie_id (ou "") — la voie affichée a changé (parcours à embranchement).
     voie_change = Signal(str)
+    # (etape_id, Etat) — comme `etat_change`, mais seulement quand l'état vient
+    # d'un CONSTAT (condition, check, exécution, geste de la personne) : c'est
+    # lui que l'état rangé sur le serveur retient (`core/etat_parcours.py`).
+    # Un « à faire » posé faute de mot de passe sudo ou de connexion n'est pas
+    # un constat : il ne doit pas effacer un « en place » rangé.
+    etat_constate = Signal(str, object)
+    # « Tout vérifier » est allé au bout de la liste (message de bilan).
+    verification_terminee = Signal()
+    # « Tout vérifier » s'est arrêté sur une panne (connexion perdue, délai,
+    # mot de passe sudo refusé) : le motif. Rien n'a été constaté pour les
+    # étapes qui restaient, ni pour celle où la panne a eu lieu.
+    verification_interrompue = Signal(str)
+    # (etape_id, rang, total, légende) — commande `rang` sur `total` de l'étape
+    # qui démarre (« Commande 2 sur 3 · Installe Docker »). Légende substituée,
+    # "" si la commande n'en a pas.
+    commande_progression = Signal(str, int, int, str)
+    # (etape_id, phase) — l'exécution change de phase (« sondes », « commandes »,
+    # « verification ») : la page regrise ou réactive « Arrêter ».
+    phase_change = Signal(str, str)
 
     def __init__(
         self,
@@ -806,6 +825,16 @@ class DeroulementParcours(QObject):
         self._sudo_pws: dict[str, str] = {}      # mot de passe sudo par cible (mémoire)
         self._replica_password = alea_hex(24)    # secret de réplication partagé
         self._jetons_dyn: dict[str, str] = {}    # jetons produits par une action `speciale`
+        # Exécution en cours (une étape à la fois) : son id, le flux de la
+        # commande qui tourne, et « Arrêter » demandé ou non.
+        self._execution_id: str | None = None
+        self._flux_en_cours = None
+        self._arret_demande = False
+        # Phase de l'exécution en cours : "sondes" (condition, check,
+        # prérequis), "commandes" ou "verification" (contrôle final).
+        self._phase = ""
+        # La commande qui tourne reçoit-elle des données sur stdin (sans pty) ?
+        self._commande_sur_stdin = False
 
     # ------------------------------------------------------------ accès état & cible
     @property
@@ -862,7 +891,7 @@ class DeroulementParcours(QObject):
             etape.etape_id,
             f"Cible « {cible} » non connectée — opération annulée.",
         )
-        self._set(etape.etape_id, Etat.A_FAIRE)
+        self._set(etape.etape_id, Etat.A_FAIRE, constate=False)
         if suite is not None:
             suite()
 
@@ -942,10 +971,38 @@ class DeroulementParcours(QObject):
 
         essayer(0)
 
-    def _set(self, etape_id: str, etat: Etat) -> None:
+    def _set(self, etape_id: str, etat: Etat, constate: bool = True) -> None:
+        if etat != Etat.EN_COURS and etape_id == self._execution_id:
+            self._execution_id = None
+            self._phase = ""
         self._etats[etape_id] = etat
         self.etat_change.emit(etape_id, etat)
+        if constate:
+            self.etat_constate.emit(etape_id, etat)
         self._emettre_progression()
+
+    def amorcer(self, etats: dict[str, Etat]) -> None:
+        """Reprend des états DÉCLARÉS par la personne lors d'une session
+        précédente (étape manuelle cochée, étape passée), lus dans l'état rangé
+        sur le serveur. Seulement sur une étape encore « non vérifiée », sans
+        signal d'état (ce n'est pas un nouveau constat) ; la progression suit.
+        Les autres souvenirs (« en place », « à faire ») ne sont jamais repris :
+        ils se revérifient. Une étape manuelle qui a un check non plus : pour
+        elle, c'est le check qui fait foi (le « C'est fait » rangé ne sert que
+        d'affichage jusqu'à la vérification)."""
+        change = False
+        for etape_id, etat in etats.items():
+            if etat not in (Etat.COCHEE, Etat.PASSEE):
+                continue
+            etape = self._map.get(etape_id)
+            if etat == Etat.COCHEE and (etape is None or etape.check):
+                continue
+            if self._etats.get(etape_id) != Etat.NON_VERIFIEE:
+                continue
+            self._etats[etape_id] = etat
+            change = True
+        if change:
+            self._emettre_progression()
 
     def _emettre_progression(self) -> None:
         # Les étapes d'une autre voie ne comptent pas : elles ne sont pas affichées.
@@ -1205,37 +1262,88 @@ class DeroulementParcours(QObject):
 
     def _verifier_suite(self, etapes: list[Etape], i: int) -> None:
         if i >= len(etapes):
+            self.verification_terminee.emit()
             return
         etape = etapes[i]
         suite = lambda: self._verifier_suite(etapes, i + 1)  # noqa: E731
         if etape.type == "manuelle" and not (etape.condition or etape.check):
             return suite()
-        self._verifier_condition(etape, suite)
+        # Une panne arrête tout : les étapes suivantes ne sont pas vérifiées.
+        self._verifier_condition(etape, suite, panne=self.verification_interrompue.emit)
 
-    def _verifier_condition(self, etape: Etape, suite: Callable[[], None]) -> None:
+    # ------------------------------------------------------------ pannes
+    @staticmethod
+    def motif_technique(res, cmd: str) -> str:
+        """Le résultat dit-il quelque chose du SERVEUR, ou seulement de la
+        liaison ? "" pour un vrai constat (code 0 ou code d'échec ordinaire) ;
+        sinon le motif d'une panne, qui ne doit JAMAIS être pris pour un constat
+        (« non concernée », « à faire ») ni rangé sur le serveur :
+        - code -1 : connexion perdue, délai dépassé, erreur locale (SshService) ;
+        - code 255 : celui de ssh quand la liaison elle-même a échoué ;
+        - mot de passe sudo refusé ou absent (`est_refus_sudo`)."""
+        from core.ssh import est_refus_sudo  # import local : pas de cycle au chargement
+
+        texte = f"{res.stderr or ''}\n{res.stdout or ''}"
+        if res.exit_code in (-1, 255):
+            if "pas de réponse du serveur" in texte.casefold():
+                return "pas de réponse du serveur dans le délai"
+            return "connexion au serveur perdue"
+        if est_refus_sudo(cmd, texte):
+            return "mot de passe sudo refusé ou non fourni"
+        return ""
+
+    def _verification_impossible(self, etape: Etape, motif: str,
+                                 panne: Callable[[str], None] | None) -> None:
+        """Panne pendant une vérification : l'état de l'étape ne change pas."""
+        self.sortie.emit(etape.etape_id, f"Vérification impossible : {motif}.")
+        if panne is not None:
+            panne(motif)
+
+    def _echec_technique(self, etape_id: str, motif: str) -> None:
+        """Panne pendant une exécution : échec affiché, rien de constaté."""
+        self.sortie.emit(etape_id, motif)
+        self._set(etape_id, Etat.ECHOUEE, constate=False)
+
+    def _verifier_condition(self, etape: Etape, suite: Callable[[], None],
+                            panne: Callable[[str], None] | None = None) -> None:
         if not etape.condition:
-            return self._verifier_check(etape, suite)
+            return self._verifier_check(etape, suite, panne)
         cmd, inp = self._preparer(etape.condition, etape.etape_id)
 
         def apres(res):
+            motif = self.motif_technique(res, cmd)
+            if motif:
+                return self._verification_impossible(etape, motif, panne)
             if res.exit_code != 0:
                 self._set(etape.etape_id, Etat.NON_CONCERNEE)
                 return suite()
-            self._verifier_check(etape, suite)
+            self._verifier_check(etape, suite, panne)
 
         ssh = self._service_pour_etape(etape)
         if ssh is None:
             return self._signaler_cible_indisponible(etape, suite)
         ssh.run_async(cmd, apres, input_data=inp)
 
-    def _verifier_check(self, etape: Etape, suite: Callable[[], None]) -> None:
+    def _verifier_check(self, etape: Etape, suite: Callable[[], None],
+                        panne: Callable[[str], None] | None = None) -> None:
+        passee = self._etats.get(etape.etape_id) == Etat.PASSEE
         if not etape.check:
-            self._set(etape.etape_id, Etat.A_FAIRE)
+            # Sans check, rien ne prouve que l'étape est faite. Une étape
+            # passée le reste : « Passer » est un choix, pas un constat.
+            if not passee:
+                self._set(etape.etape_id, Etat.A_FAIRE)
             return suite()
         cmd, inp = self._preparer(etape.check, etape.etape_id)
 
         def apres(res):
-            self._set(etape.etape_id, Etat.DEJA_FAIT if res.exit_code == 0 else Etat.A_FAIRE)
+            motif = self.motif_technique(res, cmd)
+            if motif:
+                return self._verification_impossible(etape, motif, panne)
+            if res.exit_code == 0:
+                self._set(etape.etape_id, Etat.DEJA_FAIT)
+            elif not passee:
+                # Un check négatif ne change pas une étape passée en « à faire ».
+                self._set(etape.etape_id, Etat.A_FAIRE)
             suite()
 
         ssh = self._service_pour_etape(etape)
@@ -1254,10 +1362,81 @@ class DeroulementParcours(QObject):
             return
         if self._etape_a_besoin_sudo(etape) and not self._assurer_sudo(etape):
             self.sortie.emit(etape_id, "Mot de passe sudo requis — action annulée.")
-            self._set(etape_id, Etat.A_FAIRE)
+            self._set(etape_id, Etat.A_FAIRE, constate=False)
             return
+        self._execution_id = etape_id
+        self._arret_demande = False
+        self._changer_phase(etape_id, "sondes")
         self._set(etape_id, Etat.EN_COURS)
         self._exec_condition(etape)
+
+    # ------------------------------------------------------------ arrêt
+    MOTIF_ARRET = "Arrêtée à votre demande."
+
+    def _changer_phase(self, etape_id: str, phase: str) -> None:
+        if phase != self._phase:
+            self._phase = phase
+            self.phase_change.emit(etape_id, phase)
+
+    def parcours_etape_titre(self, etape_id: str) -> str:
+        etape = self._map.get(etape_id)
+        return etape.titre if etape is not None else ""
+
+    def etape_en_execution(self) -> str | None:
+        """L'étape qui s'exécute (une à la fois), quelle que soit celle affichée."""
+        if self._execution_id and self._etats.get(self._execution_id) == Etat.EN_COURS:
+            return self._execution_id
+        return None
+
+    # Ce que peut « Arrêter », pour la barre d'action (`etat_arret`).
+    ARRET_POSSIBLE = "possible"              # commande sous pty : interrompue
+    ARRET_SANS_COUPURE = "sans_coupure"      # commande sur stdin : peut finir
+    ARRET_VERIFICATION = "verification"      # sondes / contrôle final : attendre
+    ARRET_IMPOSSIBLE = "impossible"          # étape spéciale
+
+    def etat_arret(self, etape_id: str) -> str:
+        """"" si l'étape ne s'exécute pas ; sinon ce que ferait « Arrêter »."""
+        etape = self._map.get(etape_id)
+        if etape is None or self.etape_en_execution() != etape_id:
+            return ""
+        if etape.type != "commandes":
+            return self.ARRET_IMPOSSIBLE
+        if self._phase != "commandes" or self._arret_demande:
+            return self.ARRET_VERIFICATION
+        # Sans pty (données sur stdin : mot de passe sudo, entrée), fermer le
+        # canal n'interrompt pas forcément le programme distant.
+        return self.ARRET_SANS_COUPURE if self._commande_sur_stdin else self.ARRET_POSSIBLE
+
+    def peut_arreter(self, etape_id: str) -> bool:
+        """« Arrêter » est-il possible pour cette étape, là, maintenant ?
+
+        Seulement pendant ses COMMANDES : pas pendant les sondes (condition,
+        check, prérequis) ni le contrôle final, qui durent quelques secondes ;
+        jamais pour une étape `speciale`, dont l'action (clé, dialogue, envoi…)
+        ne sait pas s'interrompre proprement."""
+        return self.etat_arret(etape_id) in (self.ARRET_POSSIBLE, self.ARRET_SANS_COUPURE)
+
+    def arreter(self, etape_id: str) -> bool:
+        """Demande l'arrêt de l'étape en cours (bouton « Arrêter »).
+
+        On n'enchaîne plus la commande suivante ; la commande qui tourne est
+        arrêtée proprement par son flux (`handle.stop()`, fermeture du canal :
+        aucune commande de plus n'est envoyée au serveur). L'étape passe en
+        ÉCHOUÉE avec le motif « Arrêtée à votre demande » ; le prochain
+        « Vérifier » dira où en est vraiment le serveur. Faux si rien à arrêter.
+        """
+        if not self.peut_arreter(etape_id):
+            return False
+        self._arret_demande = True
+        flux = self._flux_en_cours
+        if flux is not None:
+            flux.stop()      # `finished` suivra : `on_done` conclut l'arrêt
+        return True
+
+    def _conclure_arret(self, etape_id: str) -> None:
+        self._arret_demande = False
+        self.sortie.emit(etape_id, self.MOTIF_ARRET)
+        self._set(etape_id, Etat.ECHOUEE)
 
     def _exec_condition(self, etape: Etape) -> None:
         if not etape.condition:
@@ -1265,6 +1444,9 @@ class DeroulementParcours(QObject):
         cmd, inp = self._preparer(etape.condition, etape.etape_id)
 
         def apres(res):
+            motif = self.motif_technique(res, cmd)
+            if motif:
+                return self._echec_technique(etape.etape_id, f"Vérification impossible : {motif}.")
             if res.exit_code != 0:
                 self._set(etape.etape_id, Etat.NON_CONCERNEE)
                 return
@@ -1284,6 +1466,9 @@ class DeroulementParcours(QObject):
         cmd, inp = self._preparer(etape.check, etape.etape_id)
 
         def apres(res):
+            motif = self.motif_technique(res, cmd)
+            if motif:
+                return self._echec_technique(etape.etape_id, f"Vérification impossible : {motif}.")
             if res.exit_code == 0:
                 self._set(etape.etape_id, Etat.DEJA_FAIT)
                 return
@@ -1349,7 +1534,11 @@ class DeroulementParcours(QObject):
         # « Exécuter » de la personne. Refusé → le check échouera et on bloquera.
         if self._etape_a_besoin_sudo(prerequis):
             self._assurer_sudo(prerequis)
-        self._verifier_condition(prerequis, suite)
+        self._verifier_condition(
+            prerequis, suite,
+            panne=lambda motif: self._echec_technique(
+                etape.etape_id, f"Prérequis non vérifié ({prerequis.titre}) : {motif}."),
+        )
 
     def _refuser_requiert(self, etape: Etape, manquants: list[str]) -> None:
         """Bloque l'étape ou poursuit une fois ses prérequis tous en place."""
@@ -1385,21 +1574,35 @@ class DeroulementParcours(QObject):
         self._exec_commandes(etape, list(etape.commandes))
 
     def _exec_commandes(self, etape: Etape, restantes: list[Commande]) -> None:
+        if self._arret_demande and self._execution_id == etape.etape_id:
+            # Arrêt demandé avant la commande suivante (ou pendant les sondes
+            # qui précèdent la première) : on n'en lance plus aucune.
+            return self._conclure_arret(etape.etape_id)
         if not restantes:
             return self._exec_verification(etape)
+        self._changer_phase(etape.etape_id, "commandes")
         commande = restantes.pop(0)
+        total = len(etape.commandes)
+        self.commande_progression.emit(
+            etape.etape_id, total - len(restantes), total,
+            self.texte_substitue(etape, commande.legende) if commande.legende else "",
+        )
         cmd, inp = self._preparer(commande.shell, etape.etape_id, commande.entree)
+        self._commande_sur_stdin = inp is not None
         ssh = self._service_pour_etape(etape)
         if ssh is None:
             return self._signaler_cible_indisponible(etape)
         etape_id = etape.etape_id
         delai_ms = max(int(commande.timeout), 1) * 1000
+        # Dernières lignes reçues : un refus du mot de passe sudo s'y lit.
+        dernieres: list[str] = []
 
         # `stream()` n'a pas l'équivalent du timeout de `run()` (settimeout du
         # canal côté paramiko) : sans ce filet, une commande qui ne répond plus
-        # laisserait l'étape « en cours » indéfiniment — cette console n'a pas
-        # de bouton Stop. Le délai se réarme à chaque ligne reçue (silence, pas
-        # durée totale), comme le comportement qu'il remplace.
+        # laisserait l'étape « en cours » indéfiniment, faute de réponse. Le
+        # délai se réarme à chaque ligne reçue (silence, pas durée totale),
+        # comme le comportement qu'il remplace. « Arrêter » (`arreter`) est
+        # l'autre sortie, à la main.
         delai = QTimer(self)
         delai.setSingleShot(True)
 
@@ -1408,20 +1611,33 @@ class DeroulementParcours(QObject):
             delai.deleteLater()
             handle.line_received.disconnect(on_line)
             handle.finished.disconnect(on_done)
+            if self._flux_en_cours is handle:
+                self._flux_en_cours = None
 
         def on_line(ligne):
             self.sortie.emit(etape_id, ligne)
+            dernieres.append(ligne)
+            del dernieres[:-20]
             delai.start(delai_ms)
 
         def on_delai():
             _detacher()
             handle.stop()
-            self.sortie.emit(etape_id, "Délai dépassé sans réponse du serveur.")
-            self._set(etape_id, Etat.ECHOUEE)
+            # Panne de liaison, pas un constat : l'état rangé ne bouge pas.
+            self._echec_technique(etape_id, "Délai dépassé sans réponse du serveur.")
 
         def on_done(code):
             _detacher()
+            if self._arret_demande and self._execution_id == etape_id:
+                # Fin du flux arrêté (code -1), ou commande finie juste au
+                # moment de l'arrêt : dans les deux cas, on s'arrête là.
+                return self._conclure_arret(etape_id)
             if code != 0:
+                from core.ssh import CommandResult  # import local : pas de cycle
+                motif = self.motif_technique(
+                    CommandResult(code, "\n".join(dernieres), "", 0.0), cmd)
+                if motif:
+                    return self._echec_technique(etape_id, f"Interrompue : {motif}.")
                 self._set(etape_id, Etat.ECHOUEE)
                 return
             self._exec_commandes(etape, restantes)
@@ -1429,6 +1645,7 @@ class DeroulementParcours(QObject):
         delai.timeout.connect(on_delai)
         delai.start(delai_ms)
         handle = ssh.stream(cmd, input_data=inp)
+        self._flux_en_cours = handle
         handle.line_received.connect(on_line)
         handle.finished.connect(on_done)
 
@@ -1436,9 +1653,15 @@ class DeroulementParcours(QObject):
         if not etape.verification:
             self._set(etape.etape_id, Etat.REUSSIE)
             return
+        self._changer_phase(etape.etape_id, "verification")
         cmd, inp = self._preparer(etape.verification, etape.etape_id)
 
         def apres(res):
+            motif = self.motif_technique(res, cmd)
+            if motif:
+                # Les commandes ont tourné, mais on ne sait pas si elles ont
+                # abouti : échec affiché, rien de rangé ; « Vérifier » dira.
+                return self._echec_technique(etape.etape_id, f"Vérification impossible : {motif}.")
             texte = (res.stdout or "") + (res.stderr or "")
             if texte.strip():
                 self.sortie.emit(etape.etape_id, texte.rstrip())

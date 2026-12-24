@@ -263,6 +263,19 @@ FONT_PT = 14        # taille de police de base de l'interface (px, via QSS)
 FONT_PT_SM = 13     # texte secondaire / libellés denses
 FONT_PT_TITRE = 22  # titre de page
 FONT_PT_KPI = 20    # grand chiffre d'une tuile d'indicateur
+# Compléments (page des parcours, 24/12/2026) : mêmes rôles partout, plutôt que
+# des calculs sur les jetons ci-dessus dans chaque page.
+PAD_XS = 4          # marge interne serrée (bandeaux d'une ligne)
+GAP_SM = 8          # petit espacement (éléments d'une même ligne, pastilles)
+GAP_MD = 12         # espacement moyen
+GAP_LG = 16         # espacement large (marge d'un bloc mis en avant)
+GAP_XL = 18         # entre deux rangées de cartes
+FONT_PT_XS = 12     # mentions, compteurs, pastilles
+FONT_PT_CARTE = 15  # titre d'une carte
+FONT_PT_MOYEN = 16  # titre d'une carte mise en avant, texte de lecture agrandi
+FONT_PT_SECTION = 18  # titre de section dans une page
+TAILLE_ICONE_CARTE = 22  # côté de l'icône d'une carte (px)
+BORDURE_ACCENT = 4  # liseré de couleur à gauche d'un bandeau ou d'une carte
 MONO_FAMILY = "'Cascadia Mono', 'Consolas', 'Courier New', monospace"
 
 # Pile de polices de l'interface. La famille réellement chargée depuis

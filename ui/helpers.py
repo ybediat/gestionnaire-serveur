@@ -1079,55 +1079,99 @@ class BarreProgressionChapitres(QWidget):
     Chaque segment a une largeur proportionnelle à son nombre d'étapes et se remplit
     au fur et à mesure ; au survol, une infobulle donne « Chapitre : fait/total ».
     Remplace la barre unique : elle dit AUSSI où sont les chapitres terminés.
+
+    Écran d'étape refait le 24/12/2026 : un segment peut être marqué **courant**
+    (4e valeur de `set_segments`, dessiné plus épais, liseré d'accent) et, avec
+    `cliquable=True`, un clic sur un segment émet `chapitre_clique(rang)` — la
+    page y mène à la première étape non faite du chapitre.
     """
+
+    chapitre_clique = Signal(int)
 
     _HAUTEUR = 6
     _ECART = 3
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, cliquable: bool = False):
         super().__init__(parent)
-        self._segments: list[tuple[str, int, int]] = []   # (titre, fait, total)
-        self.setFixedHeight(self._HAUTEUR)
+        # (titre, fait, total, courant)
+        self._segments: list[tuple[str, int, int, bool]] = []
+        self._rangs: list[int] = []    # rang d'origine de chaque segment gardé
+        self._cliquable = cliquable
+        # Cliquable : une zone de clic plus haute que le trait dessiné.
+        self._epaisseur = self._HAUTEUR + 4 if cliquable else self._HAUTEUR
+        self.setFixedHeight(self._epaisseur + 8 if cliquable else self._HAUTEUR)
+        if cliquable:
+            self.setCursor(Qt.PointingHandCursor)
 
-    def set_segments(self, segments: list[tuple[str, int, int]]) -> None:
-        self._segments = [(t, f, n) for t, f, n in segments if n > 0]
+    def set_segments(self, segments) -> None:
+        """`segments` : (titre, fait, total) ou (titre, fait, total, courant)."""
+        self._segments, self._rangs = [], []
+        for rang, seg in enumerate(segments):
+            titre, fait, total = seg[0], seg[1], seg[2]
+            courant = bool(seg[3]) if len(seg) > 3 else False
+            if total > 0:
+                self._segments.append((titre, fait, total, courant))
+                self._rangs.append(rang)
         self.update()
 
     def _rectangles(self) -> list[QRectF]:
-        total = sum(n for _t, _f, n in self._segments)
+        total = sum(s[2] for s in self._segments)
         if not total:
             return []
         libre = max(1.0, self.width() - self._ECART * (len(self._segments) - 1))
+        haut = (self.height() - self._epaisseur) / 2
         rects, x = [], 0.0
-        for _t, _f, n in self._segments:
-            largeur = libre * n / total
-            rects.append(QRectF(x, 0, largeur, self._HAUTEUR))
+        for seg in self._segments:
+            largeur = libre * seg[2] / total
+            rects.append(QRectF(x, haut, largeur, self._epaisseur))
             x += largeur + self._ECART
         return rects
 
     def paintEvent(self, _event) -> None:
         peintre = QPainter(self)
         peintre.setRenderHint(QPainter.Antialiasing)
-        peintre.setPen(Qt.NoPen)
-        rayon = self._HAUTEUR / 2
-        for (_t, fait, n), rect in zip(self._segments, self._rectangles()):
-            peintre.setBrush(QColor(COLORS["border"]))
+        for (_t, fait, n, courant), rect in zip(self._segments, self._rectangles()):
+            # Segment non courant : trait plus fin, centré dans la même bande.
+            if self._cliquable and not courant:
+                rect = rect.adjusted(0, 2, 0, -2)
+            rayon = rect.height() / 2
+            peintre.setPen(Qt.NoPen)
+            peintre.setBrush(QColor(COLORS["primary_soft"] if courant else COLORS["border"]))
             peintre.drawRoundedRect(rect, rayon, rayon)
             if fait:
                 rempli = QRectF(rect)
-                rempli.setWidth(max(self._HAUTEUR, rect.width() * min(fait, n) / n))
+                rempli.setWidth(max(rect.height(), rect.width() * min(fait, n) / n))
                 peintre.setBrush(QColor(COLORS["success"]))
                 peintre.drawRoundedRect(rempli, rayon, rayon)
+            if courant:
+                peintre.setPen(QPen(QColor(COLORS["primary"]), 1.5))
+                peintre.setBrush(Qt.NoBrush)
+                peintre.drawRoundedRect(rect.adjusted(0.75, 0.75, -0.75, -0.75), rayon, rayon)
         peintre.end()
+
+    def _rang_sous(self, x: float) -> int:
+        for rang, rect in zip(self._rangs, self._rectangles()):
+            if rect.left() <= x <= rect.right() + self._ECART:
+                return rang
+        return -1
+
+    def mousePressEvent(self, evenement) -> None:
+        if self._cliquable and evenement.button() == Qt.LeftButton:
+            rang = self._rang_sous(evenement.position().x())
+            if rang >= 0:
+                self.chapitre_clique.emit(rang)
+                return
+        super().mousePressEvent(evenement)
 
     def event(self, evenement) -> bool:
         if evenement.type() == QEvent.ToolTip:
             x = evenement.pos().x()
-            for (titre, fait, n), rect in zip(self._segments, self._rectangles()):
+            for (titre, fait, n, _c), rect in zip(self._segments, self._rectangles()):
                 if rect.left() <= x <= rect.right() + self._ECART:
+                    suite = " — cliquer pour y aller" if self._cliquable else ""
                     QToolTip.showText(
                         evenement.globalPos(),
-                        f"{titre or 'Début du parcours'} : {fait}/{n}", self,
+                        f"{titre or 'Début du parcours'} : {fait}/{n}{suite}", self,
                     )
                     return True
             QToolTip.hideText()

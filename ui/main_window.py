@@ -208,6 +208,10 @@ class AppServices:
     # ce dernier mélangeait adresse de secours, clé, mots de passe en mémoire et
     # historique des deux machines (relecture du 06/12/2026).
     ajouter_serveur: Callable[[dict], str] = None
+    # Date (UTC) de la dernière lecture réussie du fichier d'état du serveur
+    # (`EtatServeurControleur.lu_le`), ou None : la bibliothèque des parcours
+    # l'affiche dans son bandeau. Accès défensif (peut être None).
+    etat_serveur_lu_le: Callable[[], object] = None
 
 
 # Couleurs des états SSH pour la pastille de la barre de statut.
@@ -1779,6 +1783,7 @@ class MainWindow(QMainWindow):
             reconnecter=self.reconnecter,
             ajouter_serveur=self.ajouter_serveur,
             reverifier_pages=lambda: self._maj_pages_conditionnelles(self._ssh_state),
+            etat_serveur_lu_le=lambda: self._etat_serveur_controleur.lu_le,
         )
 
         self.setMenuBar(_MenuBarDeplacable(self))

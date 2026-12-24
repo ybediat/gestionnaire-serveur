@@ -29,7 +29,15 @@ from core.backup_storage import destination_sauvegarde
 from core.fuseau import fuseau_du_pc
 
 from PySide6.QtCore import Qt, QSize, QThreadPool, QTimer, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontMetrics
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QDesktopServices,
+    QFont,
+    QGuiApplication,
+    QKeySequence,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QBoxLayout,
     QCheckBox,
@@ -45,29 +53,50 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
-    QStackedWidget,
-    QTabWidget,
+    QTabBar,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
 from common_styles import (
+    BORDURE_ACCENT,
     COLORS,
+    FONT_PT_CARTE,
+    FONT_PT_MOYEN,
+    FONT_PT_SECTION,
+    FONT_PT_XS,
+    GAP_LG,
+    GAP_MD,
+    GAP_SM,
+    GAP_XL,
+    PAD_XS,
+    TAILLE_ICONE_CARTE,
     FONT_PT,
     FONT_PT_SM,
     GAP,
+    PAD_H,
+    PAD_V,
     RADIUS,
     RADIUS_PILL,
+    RADIUS_SM,
+    _button_style,
     apply_button_style_to_widget,
     apply_title_style_to_label,
 )
 from core import authelia, chemins_serveur, pangolin, reseaux
+from core import bibliotheque_parcours as bp
+from core import etat_parcours as ep
+from core.bibliotheque_parcours import hote_normalise
+from ui.etat_parcours_magasin import MagasinEtatParcours
 from core.lexique import definition as definition_lexique
 from core.cles_ssh import (
     ErreurCles,
@@ -149,10 +178,23 @@ from parcours.sauvegarde_distante import CHEMIN_CLE
 from core import kuma
 from core.docker_api import parse_docker_ps
 from core.parcours_fake import FakeParcoursSsh
-from core.presentation_etape import chapitres, pastilles_etape, ruban_action, situation_etape
+from core.presentation_etape import (
+    PASTILLE_CONFIRMATION,
+    Enchainement,
+    agencement,
+    barre_action,
+    chapitres,
+    etape_cible_du_chapitre,
+    est_resolue,
+    pastilles_etape,
+    prochain_arret,
+    segments_chapitres,
+    situation_etape,
+    titre_sans_numero,
+)
 from core.ssh import FakeSshService, _Runnable, make_ssh_service
 from modules.coffre_parcours import ActionsCoffre
-from custom_widgets import SafeComboBox
+from custom_widgets import SegmentedSwitch
 from ui.champ_emplacement import ChampEmplacement, demander_emplacement
 
 # Dossier de réception choisi avant la règle unique des emplacements (22/12/2026),
@@ -186,35 +228,50 @@ from ui.helpers import (
     show_error,
     BarreProgressionChapitres,
     CarteRepliable,
+    _appliquer_ombre_carte,
     bouton_copier,
     render_markdown,
-    carte,
 )
 
-# Largeur (px) de fenêtre à partir de laquelle masquer le sommaire libère assez
-# de place pour y loger la console plutôt que de la laisser sous le détail
-# (voir InstallationPage._appliquer_agencement).
-_SEUIL_GRAND_ECRAN = 1400
+# Écran d'étape (24/12/2026) : largeurs fixes du rail des étapes et du panneau
+# Lexique quand il est à droite, largeur maximale de la colonne de lecture
+# (~65-85 caractères par ligne), hauteur du lexique quand il est sous la lecture.
+# Les seuils de largeur, eux, vivent dans `core.presentation_etape` (testés).
+_LARGEUR_RAIL = 280
+# Largeur du bandeau de la bibliothèque à partir de laquelle « État lu sur le
+# serveur le … » s'écrit en clair (en dessous : dans la bulle de la ligne).
+_LARGEUR_ETAT_LU = 1000
+_LARGEUR_LEXIQUE = 300
+_LARGEUR_LECTURE = 760
+_HAUTEUR_LEXIQUE_BAS = 170
 
-# Largeur (px) en dessous de laquelle les cartes Serveur Primaire / Second
-# serveur (page Préparer) repassent en onglets plutôt que de rester empilées
-# l'une au-dessus de l'autre — sous ce seuil, les deux cartes empilées ne
-# tiennent plus avec le reste de la page sans provoquer un ascenseur vertical
-# gênant (voir InstallationPage._appliquer_agencement_connexions).
-_SEUIL_PETIT_ECRAN_PREPARER = 1200
+# Onglets de lecture d'une étape, dans l'ordre d'affichage.
+_ONGLET_POURQUOI, _ONGLET_COMMANDES, _ONGLET_BLOCS, _ONGLET_PLUS_LOIN, _ONGLET_ECHEC = range(5)
 
-# Sous cette largeur utile, les connexions et la carte du parcours sont
-# empilées. Leur juxtaposition est la principale contrainte horizontale de
-# l'écran Préparer.
-_SEUIL_PREPARER_EN_COLONNE = 980
+# Un bouton par rôle de la barre d'action (voir `core.presentation_etape.Bouton`).
+_ROLES_BARRE = (
+    "arreter_enchainement", "arreter", "decocher", "passer", "echec_manuelle", "copier_bilan",
+    "lire_aide", "verifier", "executer", "reessayer", "cocher", "suivant",
+)
+# Style Qt de chaque style de bouton de la barre : un seul bouton plein.
+_STYLE_BOUTON_BARRE = {
+    "principal": "primary",
+    "succes": "vert",
+    "secondaire": "secondary",
+    "discret": "subtle",
+}
 
-# Groupes du sélecteur de parcours (brique 25), dans l'ordre d'affichage. Une
-# catégorie sans aucun parcours chargé n'affiche pas son sous-titre.
-_CATEGORIES = [
-    ("installation", "Installer un serveur"),
-    ("usage", "Apprendre à s'en servir"),
-]
 
+def _style_bouton_vert() -> str:
+    """Bouton principal vert (étape en place → « Étape suivante »). Le style
+    « success » du thème est devenu l'accent bleu (relooking 2026) : on refait
+    ici un aplat de réussite avec la même fabrique et les couleurs du thème."""
+    return _button_style(
+        COLORS["success"], COLORS["on_status"],
+        COLORS["success_hover"], COLORS["success_pressed"],
+    )
+# Libellé du bouton principal « Étape suivante : … » : élidé au-delà (px).
+_LARGEUR_MAX_SUIVANT = 300
 
 def _style_carte(nom: str) -> str:
     """Style d'une carte, ciblé par NOM d'objet.
@@ -259,12 +316,8 @@ _LIBELLE_ETAT = {
     Etat.ECHOUEE: "échec",
 }
 
-# Ligne ajoutée au ruban quand la lecture sans connexion s'arrête (voir
-# `InstallationPage._bloque_sans_connexion`) : jamais affichée une fois connecté.
-_CONSIGNE_SANS_CONNEXION = (
-    "Pour continuer : revenez sur « ◀ Préparer », renseignez l'adresse du "
-    "serveur et connectez-vous."
-)
+# Serveur visé par une étape, dans un parcours à deux serveurs (rail, surtitre).
+_LIBELLE_CIBLE = {"primaire": "Serveur principal", "locale": "Ce PC"}
 
 # Icône de l'état : la couleur ne porte pas seule le sens (daltonisme, écran terne).
 _ICONE_ETAT = {
@@ -312,36 +365,18 @@ def _style_badge_etat(etat) -> str:
     couleur = _COULEUR_ETAT[etat]
     return (
         f"color:{couleur}; border:1px solid {couleur}; border-radius:4px; "
-        f"padding:1px 8px; font-weight:600; font-size:11px;"
+        f"padding:1px {GAP_SM}px; font-weight:600; font-size:11px;"
     )
 
 
-def _compter_sections(markdown_texte: str) -> int:
-    """Nombre de titres (`#`, `##`…) dans un texte markdown.
-
-    Sert d'indice sur un bandeau replié (« 3 sections ») : le lecteur sait ce
-    qu'il ouvre sans avoir à cliquer pour le découvrir. Compte réel sur le
-    texte de l'étape, pas un chiffre inventé — si la rédaction change, l'indice
-    suit tout seul.
-    """
-    return len(re.findall(r"^#{1,6}\s", markdown_texte or "", flags=re.MULTILINE))
-
-
-def _indice_sections(markdown_texte: str) -> str:
-    """Libellé d'indice pour un bandeau — vide si rien à annoncer (0 ou 1 titre :
-    un texte d'une seule section n'a rien à gagner à dire « 1 section »)."""
-    n = _compter_sections(markdown_texte)
-    return f"{n} sections" if n >= 2 else ""
-
-
-# Jetons qui dépendent des champs optionnels de l'écran Préparer : le domaine
-# racine, et la racine des données volumineuses (voir `core/parcours.py`).
+# Jetons qui dépendent des champs optionnels de la connexion des parcours : le
+# domaine racine, et la racine des données volumineuses (voir `core/parcours.py`).
 _JETON_DOMAINE = "__DOMAINE__"
 _JETONS_DONNEES = re.compile(r"__(?:\w+_DATA_DIR|NAVIDROME_MUSIC_DIR|MEDIATHEQUE_DIR)__")
 
 
 def besoins_champs_optionnels(parcours) -> set[str]:
-    """Champs optionnels de Préparer utiles à `parcours` : {"domaine", "donnees"}.
+    """Champs optionnels de la connexion utiles à `parcours` : {"domaine", "donnees"}.
 
     Fonction PURE : on cherche les jetons dans tout le texte du parcours
     (`repr` d'une dataclass reprend chaque champ, étapes comprises).
@@ -353,14 +388,6 @@ def besoins_champs_optionnels(parcours) -> set[str]:
     if _JETONS_DONNEES.search(texte):
         besoins.add("donnees")
     return besoins
-
-
-def hote_normalise(hote) -> str:
-    """Adresse comparable : sans espaces (même insécables), casse, point final
-    ni crochets IPv6. « Serveur.Local. » et « serveur.local » sont le même hôte.
-    """
-    texte = unicodedata.normalize("NFKC", str(hote or "")).strip()
-    return texte.strip("[]").rstrip(".").casefold()
 
 
 def connexion_preremplie(lire) -> dict | None:
@@ -392,6 +419,34 @@ def connexion_preremplie(lire) -> dict | None:
     }
 
 
+def _etat_bandeau(etat: str) -> str:
+    """État de `SshService.etat_change` → état du bandeau de connexion."""
+    if etat == "connecté":
+        return "connecte"
+    if etat == "connexion":
+        return "connexion"
+    if etat.startswith("erreur"):
+        return "erreur"
+    return "deconnecte"
+
+
+def niveau_pastille_serveur(connecte: bool, hote_parcours, hote_appli) -> str:
+    """Couleur de la pastille serveur de l'écran d'étape (fonction pure).
+
+    « deconnecte » (gris) ; « meme » (vert) : le parcours vise le serveur de
+    l'application ; « autre » (orange) : il vise une autre machine — permis
+    (installer un serveur neuf pendant que l'appli reste sur l'ancien), mais à
+    voir d'un coup d'œil. L'appli sans serveur configuré ne compte pas comme
+    « autre ».
+    """
+    if not connecte:
+        return "deconnecte"
+    appli = hote_normalise(hote_appli)
+    if appli and hote_normalise(hote_parcours) != appli:
+        return "autre"
+    return "meme"
+
+
 def doit_revenir_a_preparer(
     *,
     primaire_connecte: bool,
@@ -399,8 +454,9 @@ def doit_revenir_a_preparer(
     second_connecte: bool,
     parcours_id: str = "",
 ) -> bool:
-    """Décide si la page doit (re)passer sur l'écran « Préparer » plutôt que
-    de laisser afficher — ou continuer d'afficher — l'écran « Dérouler ».
+    """Décide si la page doit (re)passer sur la bibliothèque des parcours
+    (ex-écran « Préparer », remplacé le 24/12/2026) plutôt que de laisser
+    afficher — ou continuer d'afficher — l'écran « Dérouler ».
 
     Fonction PURE, sans Qt : logique décidée avec Yannis le 27/08/2026 (brique
     lisibilité, point 5), testée directement par pytest.
@@ -561,84 +617,76 @@ def _texte_pedagogique() -> QTextBrowser:
     return zone
 
 
-def _construire_bandeau_verrouille(titre: str) -> tuple[QFrame, QTextBrowser]:
-    """Bandeau « L'essentiel » : toujours affiché, jamais replié, donc sans bouton ▸/▾.
+class _LabelElide(QLabel):
+    """Étiquette d'une ligne, élidée (« … ») à la largeur disponible, texte
+    complet en info-bulle. Ne réclame aucune largeur : une barre d'une ligne
+    tient ainsi sur un petit écran sans ascenseur horizontal."""
 
-    Le premier bloc de lecture de l'étape : texte un peu plus grand que le reste,
-    filet d'accent à gauche plutôt qu'une carte comme les autres — c'est ce qu'on
-    lit avant tout, il doit se distinguer des cartes qu'on déplie.
-    """
-    cadre = QFrame()
-    cadre.setObjectName("bandeauEssentiel")
-    cadre.setStyleSheet(
-        f"#bandeauEssentiel {{ background:{COLORS['bg_alt']}; border:none; "
-        f"border-left:4px solid {COLORS['primary']}; border-radius:{RADIUS}px; }}"
-    )
-    v = QVBoxLayout(cadre)
-    v.setContentsMargins(14, 8, 12, 8)
-    v.setSpacing(2)
-    lbl_titre = QLabel(titre)
-    lbl_titre.setStyleSheet(
-        f"color:{COLORS['primary']}; font-weight:700; font-size:{FONT_PT_SM - 1}px; "
-        "border:none; background:transparent;"
-    )
-    v.addWidget(lbl_titre)
-    zone = _texte_pedagogique()
-    zone.setStyleSheet(_STYLE_ZONE_MARKDOWN.replace("font-size:14px", "font-size:15px"))
-    v.addWidget(zone)
-    return cadre, zone
-
-
-class _BilanDialog(QDialog):
-    """Bilan d'une étape juste terminée, en popup — texte sélectionnable et
-    copiable (bouton dédié).
-
-    La carte repliable « Ce qui vient de se passer », en bas de la colonne de
-    détail, se rate facilement — c'est justement là que vivent les rappels
-    qu'on ne veut pas manquer (ex. étape Homepage d'`acces_services` : compose
-    écrit mais pas déployé, deux gestes restent à faire à la main). Le popup
-    s'impose, la carte reste pour qui veut la retrouver plus tard.
-    """
-
-    def __init__(self, parent, titre_etape: str, bilan_md: str):
+    def __init__(self, texte: str = "", parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f"Étape terminée — {titre_etape}")
-        self.setModal(True)
-        self.setSizeGripEnabled(True)
-        adapter_dialogue_ecran(self, 560, 420, largeur_min=320, hauteur_min=220)
+        self._complet = ""
+        self._info_bulle = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(40)
+        self.set_texte(texte)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
+    def set_texte(self, texte: str, info_bulle: str = "") -> None:
+        self._complet = texte or ""
+        self._info_bulle = info_bulle
+        self._elider()
 
-        entete = QLabel(titre_etape)
-        entete.setWordWrap(True)
-        entete.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        entete.setStyleSheet(
-            f"font-weight:600; font-size:13px; color:{COLORS['text_primary']};"
-        )
-        layout.addWidget(entete)
+    def setText(self, texte: str) -> None:  # noqa: N802 — nom imposé par Qt
+        self.set_texte(texte)
 
-        vue = QTextBrowser()
-        vue.setOpenExternalLinks(True)
-        vue.document().setDefaultStyleSheet(_MARKDOWN_CSS)
-        vue.setHtml(render_markdown(bilan_md))
-        vue.setStyleSheet(
-            f"QTextBrowser {{ background:{COLORS['bg_alt']}; "
-            f"color:{COLORS['text_primary']}; border:1px solid {COLORS['border']}; "
-            f"border-radius:6px; padding:8px; }}"
-        )
-        layout.addWidget(vue, 1)
+    def texte_complet(self) -> str:
+        return self._complet
 
-        ligne = QHBoxLayout()
-        ligne.addWidget(bouton_copier(lambda: bilan_md))
-        ligne.addStretch(1)
-        fermer = QPushButton("Fermer")
-        apply_button_style_to_widget(fermer, "secondary")
-        fermer.clicked.connect(self.accept)
-        fermer.setDefault(True)
-        ligne.addWidget(fermer)
-        layout.addLayout(ligne)
+    def _elider(self) -> None:
+        largeur = max(self.width(), 40)
+        affiche = self.fontMetrics().elidedText(self._complet, Qt.ElideRight, largeur)
+        super().setText(affiche)
+        bulle = self._info_bulle or (self._complet if affiche != self._complet else "")
+        self.setToolTip(bulle)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elider()
+
+
+class _ColonneLaterale(QWidget):
+    """Colonne latérale (rail, lexique) : sa largeur voulue, sans l'imposer.
+
+    Une largeur FIXE empêchait la fenêtre de rétrécir d'un coup sous le seuil
+    qui la fait disparaître (fenêtre accrochée à une moitié d'écran : la
+    largeur minimale du mode « large » l'emportait, et le mode ne changeait
+    jamais). Ici la colonne veut sa largeur, peut céder un peu en passant le
+    seuil, et `_appliquer_agencement` la retire juste après.
+    """
+
+    def __init__(self, largeur: int):
+        super().__init__()
+        self._largeur = largeur
+        self.setMaximumWidth(largeur)
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._largeur, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        # Aucune largeur minimale : la page peut toujours rétrécir.
+        return QSize(0, super().minimumSizeHint().height())
+
+
+class _PageDerouler(QWidget):
+    """Page « Dérouler » : prévient la page quand sa taille change, pour garder
+    le tiroir des étapes (enfant superposé, hors layout) bien placé."""
+
+    def __init__(self, sur_redimensionnement):
+        super().__init__()
+        self._sur_redimensionnement = sur_redimensionnement
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sur_redimensionnement()
 
 
 class _DialogueAuthelia(QDialog):
@@ -1042,27 +1090,270 @@ class _ListeSommaire(QListWidget):
             item.setSizeHint(QSize(largeur, max(hauteur + _MARGE_ITEM_LISTE, 40)))
 
 
-class ComboParcours(SafeComboBox):
-    """SafeComboBox dont le menu déroulant s'élargit au texte le plus long.
+class _LabelCliquable(_LabelElide):
+    """Libellé élidé qui réagit au clic : le rappel du serveur, dans la barre
+    de l'écran d'étape, ouvre la connexion des parcours."""
 
-    Un `QComboBox` stylé (feuille GUSH globale) bascule Qt sur un popup « liste »
-    calé sur la largeur du champ fermé — volontairement borné (voir
-    `_build_carte_parcours`) pour ne pas imposer sa largeur à toute la carte.
-    Sans ce correctif, un titre de parcours plus long que le champ fermé serait
-    coupé DANS le menu déroulant aussi, pas seulement dans le champ (constaté le
-    19/08/2026). Même correctif que `MultiSelectComboBox.showPopup`
-    (`custom_widgets.py`, copié depuis GUSH — à ne pas modifier ici), reproduit ici
-    pour ce combo à sélection simple.
+    clique = Signal()
+
+    def __init__(self, texte: str = "", parent=None):
+        super().__init__(texte, parent)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
+        if event.button() == Qt.LeftButton:
+            self.clique.emit()
+        super().mousePressEvent(event)
+
+
+def _style_carte_biblio(nom: str, mise_en_avant: bool) -> str:
+    """Carte de la bibliothèque : liseré d'accent au survol et au focus clavier."""
+    bordure = COLORS["primary"] if mise_en_avant else COLORS["border"]
+    return (
+        f"#{nom} {{ background:{COLORS['card_bg']}; border:1px solid {bordure}; "
+        f"border-radius:{RADIUS}px; }}"
+        f"#{nom} QLabel {{ border:none; background:transparent; }}"
+    )
+
+
+def _style_pastille_avancement(avancement: str) -> str:
+    """« En cours » / « Fait » / « Pas commencé » : fond doux, texte franc."""
+    fond, texte = {
+        bp.EN_COURS: ("primary_soft", "primary"),
+        bp.FAIT: ("success_soft", "success"),
+    }.get(avancement, ("bg_alt", "text_secondary"))
+    return (
+        f"background:{COLORS[fond]}; color:{COLORS[texte]}; border:none; "
+        f"border-radius:{RADIUS_PILL}px; padding:1px {GAP_SM}px; "
+        f"font-size:{FONT_PT_XS}px; font-weight:600;"
+    )
+
+
+def _style_mention_discrete() -> str:
+    return (
+        f"background:{COLORS['bg_alt']}; color:{COLORS['text_secondary']}; "
+        f"border:1px solid {COLORS['border']}; border-radius:{RADIUS_PILL}px; "
+        f"padding:0px {PAD_V}px; font-size:{FONT_PT_XS}px;"
+    )
+
+
+class _CarteParcours(QFrame):
+    """Une carte de la bibliothèque des parcours (24/12/2026) : titre sans
+    numéro, accroche, avancement, barre par chapitre, nombre d'étapes.
+
+    Toute la carte est cliquable, et activable au clavier (Tab puis Entrée ou
+    Espace) : elle émet `ouvrir(parcours_id)`, la page ouvre l'écran d'étape.
     """
 
-    def showPopup(self) -> None:
-        fm = QFontMetrics(self.view().font())
-        plus_large = max(
-            (fm.horizontalAdvance(self.itemText(i)) for i in range(self.count())),
-            default=0,
+    ouvrir = Signal(str)
+    # « Vérifier » (cartes de « Monter son serveur ») : la page vérifie tout le parcours.
+    verifier = Signal(str)
+    _NOM = "carteBiblio"
+
+    def __init__(self, parcours, *, numero: int = 0, deux_serveurs: bool = False,
+                 avec_verifier: bool = False, parent=None):
+        super().__init__(parent)
+        self.parcours = parcours
+        self.parcours_id = parcours.parcours_id
+        self.filtree = False            # masquée par la recherche
+        self._mise_en_avant = False
+        titre = bp.titre_carte(parcours)
+        self.setObjectName(self._NOM)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName(titre)
+        self.setToolTip(f"Ouvrir « {titre} »")
+        # Hauteur libre : les cartes d'une même rangée prennent la même hauteur.
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(PAD_H, GAP, PAD_H, GAP)
+        v.setSpacing(PAD_V)
+
+        tete = QHBoxLayout()
+        tete.setSpacing(GAP_SM)
+        if numero:
+            # Rang dans « Monter son serveur » : l'ordre conseillé reste lisible
+            # alors que le titre n'a plus son numéro.
+            cote = TAILLE_ICONE_CARTE
+            badge = QLabel(str(numero))
+            badge.setAlignment(Qt.AlignCenter)
+            badge.setFixedSize(cote, cote)
+            badge.setStyleSheet(
+                f"background:{COLORS['primary_soft']}; color:{COLORS['primary']}; "
+                f"border-radius:{cote // 2}px; font-weight:700; font-size:{FONT_PT_SM}px;"
+            )
+            tete.addWidget(badge, 0, Qt.AlignTop)
+        self._lbl_titre = QLabel(titre)
+        self._lbl_titre.setWordWrap(True)
+        self._lbl_titre.setStyleSheet(
+            f"color:{COLORS['text_primary']}; font-size:{FONT_PT_CARTE}px; font-weight:700;"
         )
-        self.view().setMinimumWidth(max(plus_large + 50, self.width()))
-        super().showPopup()
+        tete.addWidget(self._lbl_titre, 1)
+        v.addLayout(tete)
+
+        self._lbl_accroche = QLabel(bp.accroche(parcours))
+        self._lbl_accroche.setWordWrap(True)
+        self._lbl_accroche.setStyleSheet(
+            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px;"
+        )
+        v.addWidget(self._lbl_accroche)
+        # La barre et le pied restent en bas : alignés d'une carte à l'autre.
+        v.addStretch(1)
+
+        self._barre = BarreProgressionChapitres()
+        v.addWidget(self._barre)
+
+        pied = QHBoxLayout()
+        pied.setSpacing(PAD_V)
+        # Élidée : « 8/21 en place · vérifié le … » ne doit jamais élargir la carte.
+        self._lbl_mention = _LabelElide()
+        self._lbl_mention.setStyleSheet(
+            f"color:{COLORS['text_light']}; font-size:{FONT_PT_XS}px;"
+        )
+        pied.addWidget(self._lbl_mention, 1)
+        # Avancement en bas, pas à côté du titre : sur une carte étroite, il
+        # forçait le titre sur trois lignes.
+        self._pastille = QLabel()
+        pied.addWidget(self._pastille)
+        self._pastille.setVisible(False)
+        if deux_serveurs:
+            serveurs = QLabel("2 serveurs")
+            serveurs.setToolTip("Ce parcours agit aussi sur un second serveur.")
+            serveurs.setStyleSheet(_style_mention_discrete())
+            pied.addWidget(serveurs)
+        self._btn_verifier = None
+        if avec_verifier:
+            # Discret : la carte reste d'abord un lien vers le parcours.
+            self._btn_verifier = QPushButton("Vérifier")
+            apply_button_style_to_widget(self._btn_verifier, "subtle")
+            self._btn_verifier.setCursor(Qt.PointingHandCursor)
+            self._btn_verifier.setToolTip(
+                "Vérifier tout ce parcours sur le serveur (lecture seule) : ce qui est "
+                "déjà en place, ce qui reste à faire."
+            )
+            self._btn_verifier.clicked.connect(lambda: self.verifier.emit(self.parcours_id))
+            pied.addWidget(self._btn_verifier)
+        v.addLayout(pied)
+        self._poser_style()
+
+    def maj(self, resume) -> None:
+        """Avancement connu (`core.bibliotheque_parcours.resume_parcours`)."""
+        libelle = bp.LIBELLE_AVANCEMENT.get(resume.avancement, "")
+        self._pastille.setText(libelle)
+        self._pastille.setStyleSheet(_style_pastille_avancement(resume.avancement))
+        self._pastille.setVisible(bool(libelle))
+        self._barre.set_segments(list(resume.segments))
+        # Date de la vérification rangée sur le serveur : à la suite, élidée sur
+        # une carte étroite (en bulle alors).
+        if resume.verifie_le:
+            self._lbl_mention.set_texte(
+                f"{resume.mention} · vérifié le {resume.verifie_le}",
+                f"{resume.mention}, d'après la vérification du {resume.verifie_le}",
+            )
+        else:
+            self._lbl_mention.set_texte(resume.mention)
+
+    def set_compacte(self, compacte: bool) -> None:
+        """Page étroite : l'accroche se retire, la carte garde l'essentiel."""
+        self._lbl_accroche.setVisible(not compacte)
+
+    def _poser_style(self) -> None:
+        self.setStyleSheet(_style_carte_biblio(self._NOM, self._mise_en_avant or self.hasFocus()))
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
+        if event.button() == Qt.LeftButton:
+            event.accept()
+            self.ouvrir.emit(self.parcours_id)
+            return
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.ouvrir.emit(self.parcours_id)
+            return
+        super().keyPressEvent(event)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
+        self._mise_en_avant = True
+        self._poser_style()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
+        self._mise_en_avant = False
+        self._poser_style()
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
+        super().focusInEvent(event)
+        self._poser_style()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
+        super().focusOutEvent(event)
+        self._poser_style()
+
+
+class _PastilleFiche(QPushButton):
+    """Une fiche d'usage, en pastille légère : son titre, l'accroche en bulle.
+    Pas d'avancement : une fiche se lit, elle ne se « termine » pas."""
+
+    def __init__(self, parcours, parent=None):
+        super().__init__(bp.titre_carte(parcours), parent)
+        self.parcours = parcours
+        self.parcours_id = parcours.parcours_id
+        self.filtree = False
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(bp.accroche(parcours))
+        self.setStyleSheet(
+            f"QPushButton {{ background:{COLORS['bg_alt']}; color:{COLORS['text_primary']}; "
+            f"border:1px solid {COLORS['border']}; border-radius:{RADIUS_PILL}px; "
+            f"padding:{PAD_XS}px {GAP_MD}px; font-size:{FONT_PT_SM}px; }}"
+            f"QPushButton:hover {{ border-color:{COLORS['primary']}; color:{COLORS['primary']}; }}"
+            f"QPushButton:focus {{ border-color:{COLORS['border_focus']}; }}"
+        )
+
+
+class _GrilleCartes(QWidget):
+    """Grille de cartes dont le nombre de colonnes suit la largeur disponible
+    (`core.bibliotheque_parcours.colonnes_grille`) ; les cartes filtrées par la
+    recherche sortent de la grille sans laisser de trou."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._grille = QGridLayout(self)
+        self._grille.setContentsMargins(0, 0, 0, 0)
+        self._grille.setSpacing(GAP)
+        self._cartes: list = []
+        self._cle = None
+
+    def ajouter(self, carte) -> None:
+        self._cartes.append(carte)
+        self._grille.addWidget(carte, 0, len(self._cartes) - 1)
+
+    def elements(self) -> list:
+        return list(self._cartes)
+
+    def poser(self, force: bool = False) -> None:
+        visibles = [c for c in self._cartes if not c.filtree]
+        colonnes = bp.colonnes_grille(self.width(), len(visibles))
+        cle = (colonnes, tuple(c.parcours_id for c in visibles))
+        if cle == self._cle and not force:
+            return
+        self._cle = cle
+        for carte in self._cartes:
+            self._grille.removeWidget(carte)
+        for i in range(self._grille.columnCount()):
+            self._grille.setColumnStretch(i, 0)
+        for rang, carte in enumerate(visibles):
+            self._grille.addWidget(carte, rang // colonnes, rang % colonnes)
+        for i in range(colonnes):
+            self._grille.setColumnStretch(i, 1)
+        for carte in self._cartes:
+            carte.setVisible(not carte.filtree)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
+        super().resizeEvent(event)
+        self.poser()
 
 
 # Étapes qui coupent la connexion SSH par mot de passe (parcours Base saine).
@@ -1113,7 +1404,6 @@ class InstallationPage(QWidget):
         self._sudo_refuse_par_cible: dict[str, str] = {}
         self._fenetre_fiche: FenetreFiche | None = None  # compagnon « Guide » (réutilisée)
 
-        self._titre_dans_bloc = False   # titre de la page : en haut de page, ou dans la colonne des étapes
         self._pastilles: dict[str, QLabel] = {}   # etape_id → pastille
         # Un chapitre de la liste : (Chapitre, en-tête QListWidgetItem ou None),
         # pour le compteur « 1/2 » et la barre segmentée (voir _maj_chapitres).
@@ -1121,33 +1411,54 @@ class InstallationPage(QWidget):
         self._items: dict[str, QListWidgetItem] = {}
         self._row_to_etape: dict[int, object] = {}  # ligne de liste → Etape (les en-têtes de chapitre décalent les numéros)
         self._etape_courante: str | None = None
-        # Dernière étape pour laquelle « Si ça échoue » a été rendue — permet de
-        # la replier au changement d'étape sans jamais la refermer sous
-        # l'utilisateur pendant qu'il regarde encore une même étape en échec
-        # (voir _maj_detail_boutons).
-        self._etape_echec_derniere: str | None = None
         self._enchainer_actif = False
         self._enchainer_attente: str | None = None
+        self._enchainer_rang = 0        # « Enchaînement · étape i sur n »
+        self._enchainer_total = 0
+        # Dernière ligne utile reçue par étape : la raison courte d'un échec,
+        # montrée dans la barre d'action (etape_id → texte).
+        self._raison_echec: dict[str, str] = {}
         self._cles_en_test: dict[str, str] = {}   # etape_id → chemin clé privée
         # Étapes qui coupent le mot de passe, en attente du nouvel essai de clé
         # (voir `_lancer_execution`).
         self._coupures_en_attente: set[str] = set()
 
-        self._sommaire_visible = True             # bouton ◀/▶ : colonne des étapes
-        self._tailles_sommaire_ouvert: list[int] | None = None  # tailles à restaurer
-        self._fil_donnees: dict | None = None      # fil d'Ariane (sommaire masqué)
-
-        # Deux écrans (Préparer / Dérouler, brique lisibilité du 27/08/2026) : le
-        # sélecteur de parcours vit dans l'un ou l'autre selon l'écran affiché
-        # (voir _placer_combo), jamais les deux à la fois — c'est le MÊME widget.
-        self._combo_sur_derouler = False
-        # Empilées (grand écran) ou en onglets (petit écran) — voir
-        # _appliquer_agencement_connexions.
-        self._connexions_empilees = True
+        # Bibliothèque des parcours (24/12/2026) : plus de sélecteur, le parcours
+        # courant est celui qu'on a ouvert depuis une carte ("" : aucun encore).
+        self._catalogue = {charge[0].parcours_id: charge[0] for charge in self._parcours_charges}
+        self._parcours_id_courant = ""
+        # Ce que la page a appris pendant la session, par parcours (moteurs
+        # successifs) : la progression des cartes (`resume_parcours`).
+        self._etats_memoire: dict[str, dict] = {}
+        # Parcours pour lesquels domaine / racine des données ont déjà été
+        # demandés avant le premier geste, et ceux où le second serveur l'a été.
+        self._optionnels_demandes: set[str] = set()
+        self._second_demande: set[str] = set()
+        # État des connexions des parcours, pour le bandeau ("connexion",
+        # "erreur", "deconnecte" ; « connecté » se lit sur le service).
+        self._etat_primaire = "deconnecte"
+        self._etat_second = "deconnecte"
+        self._reprise = None
+        self._fermer_dialogue_si_connecte = False
+        # État des parcours rangé sur le serveur (24/12/2026) : profil si les
+        # parcours visent le serveur de l'appli, sinon le fichier de l'autre
+        # serveur (voir ui/etat_parcours_magasin.py).
+        self._magasin = MagasinEtatParcours(
+            self._config, self, getattr(services, "etat_serveur_lu_le", None)
+        )
+        self._magasin.change.connect(self._planifier_maj_etat_range)
+        # « Tout vérifier » en cours : (parcours_id, valeurs rangées avant, changements).
+        self._verification_globale = None
+        # « Vérifier » d'une carte : parcours à vérifier dès que son moteur existe.
+        self._verifier_apres_moteur = ""
+        # Commande qui tourne, par étape : (rang, total, légende) — « Commande
+        # 2 sur 3 · … » et la barre déterminée de la barre d'action.
+        self._commande_en_cours: dict[str, tuple[int, int, str]] = {}
 
         self._resultat_cle.connect(self._on_resultat_cle)
         self._build()
-        self._peupler_parcours()
+        self._viser_magasin()
+        self._rafraichir_bibliotheque()
 
     # ======================================================================
     #                              CONSTRUCTION UI
@@ -1157,170 +1468,796 @@ class InstallationPage(QWidget):
         layout.setContentsMargins(16, 8, 16, 12)
         layout.setSpacing(10)
 
+        # Titre de la page et recherche, sur une ligne (bibliothèque seulement).
+        self._tete_page = QWidget()
+        tete = QHBoxLayout(self._tete_page)
+        tete.setContentsMargins(0, 0, 0, 0)
+        tete.setSpacing(GAP)
         titre = QLabel("Installation & guides")
         apply_title_style_to_label(titre, "main")
-        layout.addWidget(titre)
+        tete.addWidget(titre)
+        tete.addStretch(1)
+        self._recherche = QLineEdit()
+        self._recherche.setPlaceholderText("Chercher un parcours ou une fiche…")
+        self._recherche.setClearButtonEnabled(True)
+        self._recherche.setMinimumWidth(180)
+        self._recherche.setMaximumWidth(360)
+        self._recherche.setToolTip(
+            "Cherche dans le titre et la présentation de chaque parcours, sans tenir "
+            "compte des accents ni des majuscules."
+        )
+        self._recherche.textChanged.connect(self._filtrer_bibliotheque)
+        tete.addWidget(self._recherche, 1)
+        layout.addWidget(self._tete_page)
         self._titre_page = titre
         self._layout_page = layout
 
-        # Deux écrans (brique lisibilité, 27/08/2026, point 1 + 5) : « Préparer »
-        # choisit le serveur et le parcours, « Dérouler » affiche les étapes.
-        # Avant cette brique, les deux vivaient dans la même page — la zone de
-        # connexion, plafonnée à 210 px, restait en permanence au-dessus des
-        # étapes même une fois le travail commencé. `_build_page_preparer` DOIT
-        # être construite avant `_build_page_derouler` : elle crée `self._combo`,
-        # que la seconde ne fait qu'accueillir dans un slot vide (voir
-        # `_placer_combo`).
+        # Deux écrans : la bibliothèque des parcours (bandeau de connexion +
+        # cartes, 24/12/2026, remplace « Préparer ») et l'écran d'étape
+        # « Dérouler ». Le dialogue de connexion d'abord : il porte les champs
+        # (hôte, compte…) que les deux écrans lisent.
+        self._dialogue_connexion = self._build_dialogue_connexion()
         self._stack_principal = DynamicStackedWidget()
-        self._page_preparer = self._build_page_preparer()
+        self._page_bibliotheque = self._build_page_bibliotheque()
         self._page_derouler = self._build_page_derouler()
-        self._stack_principal.addWidget(self._page_preparer)
+        self._stack_principal.addWidget(self._page_bibliotheque)
         self._stack_principal.addWidget(self._page_derouler)
         layout.addWidget(self._stack_principal, 1)
-        # Sur « Dérouler », le titre quitte la page pour la tête de la colonne des
-        # étapes : la colonne de détail démarre ainsi tout en haut (voir
-        # `_placer_titre_page`). Sur « Préparer », il reste en haut de la page.
+        # Sur « Dérouler », le titre de la page s'efface : la barre du parcours
+        # porte déjà le titre du parcours, et la lecture gagne une ligne.
         self._stack_principal.currentChanged.connect(self._placer_titre_page)
 
         self._maj_disponibilite()
 
     def _placer_titre_page(self, _index: int = 0) -> None:
-        """Titre de la page : au-dessus de tout sur « Préparer », en tête de la
-        colonne des étapes (avec « Préparer / serveur ») sur « Dérouler »."""
-        sur_derouler = self._stack_principal.currentWidget() is self._page_derouler
-        if sur_derouler == self._titre_dans_bloc:
-            return
-        if sur_derouler:
-            self._layout_page.removeWidget(self._titre_page)
-            self._lay_bloc_entete.insertWidget(0, self._titre_page)
-        else:
-            self._lay_bloc_entete.removeWidget(self._titre_page)
-            self._layout_page.insertWidget(0, self._titre_page)
-        self._titre_dans_bloc = sur_derouler
+        """Titre et recherche : sur la bibliothèque, masqués sur « Dérouler »."""
+        self._tete_page.setVisible(
+            self._stack_principal.currentWidget() is not self._page_derouler
+        )
 
-    def _build_page_preparer(self) -> QWidget:
-        """Écran « Préparer » : serveur(s) cible(s) + choix du parcours.
+    # ======================================================================
+    #             BIBLIOTHÈQUE DES PARCOURS (écran d'accueil de la page)
+    # ======================================================================
+    def _build_page_bibliotheque(self) -> QWidget:
+        """Bibliothèque des parcours (24/12/2026, maquette validée par Yannis).
 
-        Point de départ de la page, et celui où l'on revient — manuellement via
-        « ◀ Préparer », ou automatiquement (voir `doit_revenir_a_preparer`) —
-        chaque fois que Dérouler ne peut plus rien faire.
+        En haut, hors défilement, le bandeau de connexion (sur quel serveur les
+        parcours s'exécutent). Dessous, dans une zone qui défile : la carte
+        « Reprendre », « Monter son serveur » (les trois parcours du chemin
+        conseillé, reliés par des flèches), puis « Ajouter des services »,
+        « Protéger ses données » et les fiches d'usage. Un clic sur une carte
+        ouvre l'écran d'étape du parcours. Toute la disposition découle de la
+        largeur (`_appliquer_agencement_bibliotheque`).
         """
         page = QWidget()
-        exterieur = QVBoxLayout(page)
-        exterieur.setContentsMargins(0, 0, 0, 0)
-        scroll = ZoneDefilante()
-        exterieur.addWidget(scroll)
-        v = scroll.nouveau_contenu(espacement=12)
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(GAP)
+        self._bandeau = self._build_bandeau()
+        v.addWidget(self._bandeau)
 
-        self._corps_preparer = QBoxLayout(QBoxLayout.TopToBottom)
-        self._corps_preparer.setSpacing(12)
-        self._corps_preparer.addWidget(self._build_connexions(), 1)
-        self._corps_preparer.addWidget(self._build_carte_parcours(), 1)
-        v.addLayout(self._corps_preparer, 1)
+        self._zone_biblio = ZoneDefilante()
+        v.addWidget(self._zone_biblio, 1)
+        contenu = self._zone_biblio.nouveau_contenu(marges=(0, 0, 0, GAP), espacement=GAP_LG)
 
-        self._lbl_pret_preparer = QLabel("")
-        self._lbl_pret_preparer.setWordWrap(True)
-        self._lbl_pret_preparer.setStyleSheet(
-            f"color:{COLORS['text_secondary']}; font-size:12px;"
+        rangees = bp.ranger_parcours(
+            [charge[0] for charge in self._parcours_charges], fake=self._fake
         )
-        v.addWidget(self._lbl_pret_preparer)
-        self._btn_derouler = QPushButton("Dérouler le parcours ▶")
-        apply_button_style_to_widget(self._btn_derouler, "primary")
-        self._btn_derouler.clicked.connect(self._cliquer_derouler)
-        v.addWidget(self._btn_derouler, 0, Qt.AlignRight)
+        self._cartes_biblio: list = []      # toutes les cartes (avancement à jour)
+        self._carte_reprendre = self._build_carte_reprendre()
+        contenu.addWidget(self._carte_reprendre)
+        self._carte_reprendre.setVisible(False)
+        contenu.addWidget(self._build_section_monter(rangees[bp.FAMILLE_MONTER]))
+
+        # Page étroite : un sélecteur à trois onglets, une seule famille visible.
+        self._familles_onglets = (bp.FAMILLE_AJOUTER, bp.FAMILLE_PROTEGER, bp.FAMILLE_FICHES)
+        self._switch_familles = SegmentedSwitch(
+            [bp.TITRE_FAMILLE[f] for f in self._familles_onglets], style="underline"
+        )
+        self._switch_familles.changed.connect(
+            lambda _i: self._appliquer_agencement_bibliotheque()
+        )
+        contenu.addWidget(self._switch_familles)
+
+        self._sections: dict[str, QWidget] = {}
+        self._rangee_sections = QBoxLayout(QBoxLayout.LeftToRight)
+        self._rangee_sections.setSpacing(GAP_XL)
+        for famille, etirement in ((bp.FAMILLE_AJOUTER, 3), (bp.FAMILLE_PROTEGER, 2)):
+            section = self._build_section(famille, rangees[famille])
+            self._rangee_sections.addWidget(section, etirement, Qt.AlignTop)
+        contenu.addLayout(self._rangee_sections)
+        contenu.addWidget(self._build_section(bp.FAMILLE_FICHES, rangees[bp.FAMILLE_FICHES]))
+
+        self._lbl_aucun_resultat = QLabel()
+        self._lbl_aucun_resultat.setWordWrap(True)
+        self._lbl_aucun_resultat.setStyleSheet(
+            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT}px;"
+        )
+        contenu.addWidget(self._lbl_aucun_resultat)
+        self._lbl_aucun_resultat.setVisible(False)
+        contenu.addStretch(1)
         return page
 
-    def _appliquer_agencement_preparer(self) -> None:
-        if not hasattr(self, "_corps_preparer"):
-            return
-        direction = (
-            QBoxLayout.LeftToRight
-            if self.width() >= _SEUIL_PREPARER_EN_COLONNE
-            else QBoxLayout.TopToBottom
-        )
-        if self._corps_preparer.direction() != direction:
-            self._corps_preparer.setDirection(direction)
+    def _titre_section(self, texte: str, sous_titre: str = "") -> QWidget:
+        bloc = QWidget()
+        v = QVBoxLayout(bloc)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        titre = QLabel(texte)
+        apply_title_style_to_label(titre, "section")
+        v.addWidget(titre)
+        if sous_titre:
+            sous = QLabel(sous_titre)
+            sous.setWordWrap(True)
+            sous.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px;")
+            v.addWidget(sous)
+        return bloc
 
-    def _build_connexions(self) -> QWidget:
-        """Cartes de connexion : empilées (grand écran) ou en onglets (petit
-        écran, sous `_SEUIL_PETIT_ECRAN_PREPARER`) — voir
-        `_appliquer_agencement_connexions`, appelée au premier agencement puis à
-        chaque redimensionnement.
+    def _build_section_monter(self, parcours_liste) -> QWidget:
+        """« Monter son serveur » : les trois parcours dans l'ordre conseillé,
+        en une rangée reliée par des flèches (page large) ou en trois cartes
+        compactes, sans accroche (page étroite)."""
+        section = QWidget()
+        v = QVBoxLayout(section)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(GAP_SM)
+        v.addWidget(self._titre_section(
+            bp.TITRE_FAMILLE[bp.FAMILLE_MONTER],
+            "Le chemin conseillé, dans l'ordre : chaque parcours s'appuie sur le précédent.",
+        ))
+        rangee = QHBoxLayout()
+        rangee.setSpacing(PAD_V)
+        self._cartes_monter: list = []
+        self._fleches_monter: list = []
+        for rang, parcours in enumerate(parcours_liste):
+            if rang:
+                fleche = QLabel("→")
+                fleche.setStyleSheet(
+                    f"color:{COLORS['text_light']}; font-size:{FONT_PT_SECTION}px; font-weight:700;"
+                )
+                fleche.setAlignment(Qt.AlignCenter)
+                rangee.addWidget(fleche)
+                self._fleches_monter.append(fleche)
+            carte = _CarteParcours(
+                parcours, numero=bp.numero_dans_famille(parcours.parcours_id) or rang + 1,
+                deux_serveurs=bp.est_multicible(parcours), avec_verifier=True, parent=section,
+            )
+            carte.ouvrir.connect(self._ouvrir_parcours)
+            carte.verifier.connect(self._verifier_depuis_carte)
+            rangee.addWidget(carte, 1)
+            self._cartes_monter.append(carte)
+            self._cartes_biblio.append(carte)
+        v.addLayout(rangee)
+        self._section_monter = section
+        section.setVisible(bool(parcours_liste))
+        return section
 
-        Les deux cartes restent des widgets UNIQUES, simplement déplacées entre
-        les deux conteneurs — jamais reconstruites : leurs champs (hôte, clé…)
-        doivent survivre au changement d'agencement.
-        """
-        self._carte_primaire = self._build_carte_primaire()
-        self._carte_second = self._build_carte_second()
-
-        self._page_connexions_empile = QWidget()
-        self._layout_connexions_empile = QVBoxLayout(self._page_connexions_empile)
-        self._layout_connexions_empile.setContentsMargins(0, 0, 0, 0)
-        self._layout_connexions_empile.setSpacing(12)
-        self._layout_connexions_empile.addWidget(self._carte_primaire, 0)
-        self._layout_connexions_empile.addWidget(self._carte_second, 0)
-        # Hauteur NATURELLE des cartes (formulaires à rangées fixes) : sans ce
-        # ressort, les deux se partageaient tout l'espace vertical dispo, et le
-        # second caché laissait le Primaire s'étirer sur toute la colonne
-        # (constaté le 27/08/2026).
-        self._layout_connexions_empile.addStretch(1)
-
-        self._tabs_connexion = QTabWidget()
-
-        self._stack_connexions = QStackedWidget()
-        self._stack_connexions.addWidget(self._page_connexions_empile)
-        self._stack_connexions.addWidget(self._tabs_connexion)
-        self._appliquer_agencement_connexions()
-        return self._stack_connexions
-
-    def _appliquer_agencement_connexions(self) -> None:
-        """Empile Primaire/Second (grand écran) ou les range en onglets (petit
-        écran) ; dans les deux cas, cache le second serveur si le parcours
-        actif n'en a pas besoin — repris à l'identique de l'ancien
-        `_changer_parcours`, juste étendu aux deux agencements.
-        """
-        # NOTE : `QWidget.setParent()` — appelé sous le capot par `addWidget()`
-        # dès que le widget change réellement de parent — masque le widget
-        # comme effet de bord (« the widget becomes invisible as part of
-        # changing its parent », doc Qt) ; sans `setVisible(True)` explicite
-        # après coup, une carte déplacée reste invisible malgré un parent et
-        # une taille corrects (constaté le 27/08/2026, page vide sans erreur).
-        petit = self.width() < _SEUIL_PETIT_ECRAN_PREPARER
-        if petit and self._connexions_empilees:
-            self._layout_connexions_empile.removeWidget(self._carte_primaire)
-            self._layout_connexions_empile.removeWidget(self._carte_second)
-            self._tabs_connexion.addTab(self._carte_primaire, "Serveur principal")
-            self._tabs_connexion.addTab(self._carte_second, "Second serveur")
-            self._carte_primaire.setVisible(True)
-            self._carte_second.setVisible(True)  # visibilité de l'ONGLET corrigée plus bas
-            self._stack_connexions.setCurrentWidget(self._tabs_connexion)
-            self._connexions_empilees = False
-        elif not petit and self._connexions_empilees is False:
-            self._tabs_connexion.removeTab(self._tabs_connexion.indexOf(self._carte_second))
-            self._tabs_connexion.removeTab(self._tabs_connexion.indexOf(self._carte_primaire))
-            # `insertWidget`, pas `addWidget` : le ressort posé à la construction
-            # (`addStretch`) reste en fin de liste — l'ajouter APRÈS lui aurait
-            # poussé les cartes sous l'espace vide au lieu de l'inverse.
-            self._layout_connexions_empile.insertWidget(0, self._carte_primaire, 0)
-            self._layout_connexions_empile.insertWidget(1, self._carte_second, 0)
-            self._carte_primaire.setVisible(True)
-            self._carte_second.setVisible(True)  # visibilité du WIDGET corrigée plus bas
-            self._stack_connexions.setCurrentWidget(self._page_connexions_empile)
-            self._connexions_empilees = True
-
-        # `self._combo` n'existe pas encore lors du tout premier appel (fait
-        # depuis `_build_connexions`, avant `_build_carte_parcours`) : le second
-        # serveur reste alors caché par défaut, `_changer_parcours` corrige
-        # l'affichage dès que le sélecteur se peuple, l'instant suivant.
-        multicible = self._est_multicible() if hasattr(self, "_combo") else False
-        if self._connexions_empilees:
-            self._carte_second.setVisible(multicible)
+    def _build_section(self, famille: str, parcours_liste) -> QWidget:
+        """Une famille : titre, puis une grille de cartes — ou, pour les fiches
+        d'usage, des pastilles légères qui passent à la ligne."""
+        section = QWidget()
+        v = QVBoxLayout(section)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(GAP_SM)
+        sous_titre = {
+            bp.FAMILLE_AJOUTER: "Une fois le serveur monté : des logiciels à déployer, à la carte.",
+            bp.FAMILLE_PROTEGER: "Une copie de vos sauvegardes hors de ce serveur.",
+            bp.FAMILLE_FICHES: "À lire quand le serveur tourne : publier, surveiller, reprendre "
+                               "après un incident.",
+        }.get(famille, "")
+        section.entete = self._titre_section(bp.TITRE_FAMILLE[famille], sous_titre)
+        v.addWidget(section.entete)
+        if famille == bp.FAMILLE_FICHES:
+            conteneur = QWidget()
+            flux = FlowLayout(conteneur, espacement=GAP_SM, centrer=False)
+            elements = []
+            for parcours in parcours_liste:
+                pastille = _PastilleFiche(parcours, parent=conteneur)
+                pastille.clicked.connect(
+                    lambda _c=False, pid=parcours.parcours_id: self._ouvrir_parcours(pid)
+                )
+                flux.addWidget(pastille)
+                elements.append(pastille)
+            v.addWidget(conteneur)
+            section.grille = None
+            section.elements = elements
         else:
-            idx = self._tabs_connexion.indexOf(self._carte_second)
-            self._tabs_connexion.setTabVisible(idx, multicible)
-            if not multicible:
-                self._tabs_connexion.setCurrentIndex(0)
+            grille = _GrilleCartes(section)
+            for parcours in parcours_liste:
+                carte = _CarteParcours(
+                    parcours, deux_serveurs=bp.est_multicible(parcours), parent=grille
+                )
+                carte.ouvrir.connect(self._ouvrir_parcours)
+                grille.ajouter(carte)
+                self._cartes_biblio.append(carte)
+            v.addWidget(grille)
+            section.grille = grille
+            section.elements = grille.elements()
+        section.setVisible(bool(parcours_liste))
+        self._sections[famille] = section
+        return section
+
+    def _build_carte_reprendre(self) -> QFrame:
+        """Carte « Reprendre » : le dernier parcours ouvert sur ce serveur et sa
+        prochaine étape, en aplat d'accent. Masquée s'il n'y a rien à reprendre."""
+        cadre = QFrame()
+        cadre.setObjectName("carteReprendre")
+        cadre.setStyleSheet(
+            f"#carteReprendre {{ background:{COLORS['primary']}; border:none; "
+            f"border-radius:{RADIUS}px; }}"
+            f"#carteReprendre QLabel {{ color:{COLORS['on_primary']}; background:transparent; "
+            "border:none; }"
+        )
+        h = QHBoxLayout(cadre)
+        h.setContentsMargins(GAP_LG, GAP, PAD_H, GAP)
+        h.setSpacing(GAP)
+        colonne = QVBoxLayout()
+        colonne.setSpacing(1)
+        surtitre = QLabel("Reprendre là où vous en étiez")
+        surtitre.setStyleSheet(f"font-size:{FONT_PT_XS}px; font-weight:600;")
+        colonne.addWidget(surtitre)
+        self._lbl_reprendre_titre = _LabelElide()
+        self._lbl_reprendre_titre.setStyleSheet(f"font-size:{FONT_PT_MOYEN}px; font-weight:700;")
+        colonne.addWidget(self._lbl_reprendre_titre)
+        self._lbl_reprendre_etape = _LabelElide()
+        self._lbl_reprendre_etape.setStyleSheet(f"font-size:{FONT_PT_SM}px;")
+        colonne.addWidget(self._lbl_reprendre_etape)
+        h.addLayout(colonne, 1)
+        self._btn_reprendre = QPushButton("Reprendre")
+        apply_button_style_to_widget(self._btn_reprendre, "secondary")
+        self._btn_reprendre.clicked.connect(self._reprendre)
+        h.addWidget(self._btn_reprendre, 0, Qt.AlignVCenter)
+        return cadre
+
+    # ------------------------------------------------------------ bandeau
+    def _build_bandeau(self) -> QFrame:
+        """Bandeau de connexion, toujours visible sur la bibliothèque : sur quel
+        serveur les parcours s'exécutent. Deux lignes au plus (un parcours à
+        deux serveurs ouvert) ; le texte vient de `bp.bandeau_connexion`."""
+        cadre = QFrame()
+        cadre.setObjectName("bandeauConnexion")
+        v = QVBoxLayout(cadre)
+        v.setContentsMargins(PAD_H, PAD_XS, PAD_V, PAD_XS)
+        v.setSpacing(0)
+        self._lignes_bandeau: list = []
+        for rang in range(2):
+            ligne = QWidget()
+            h = QHBoxLayout(ligne)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(GAP_SM)
+            point = QLabel("●")
+            h.addWidget(point)
+            texte = _LabelElide()
+            texte.setStyleSheet(f"color:{COLORS['text_primary']}; font-size:{FONT_PT_SM}px;")
+            h.addWidget(texte, 1)
+            bouton = QPushButton()
+            apply_button_style_to_widget(bouton, "secondary")
+            bouton.clicked.connect(lambda _c=False, r=rang: self._sur_bouton_bandeau(r))
+            h.addWidget(bouton)
+            bouton.setVisible(False)
+            if rang == 0:
+                # « État lu sur le serveur le … » : discret, à droite (page large).
+                self._lbl_etat_lu = QLabel()
+                self._lbl_etat_lu.setStyleSheet(
+                    f"color:{COLORS['text_light']}; font-size:{FONT_PT_XS}px;"
+                )
+                h.addWidget(self._lbl_etat_lu)
+                self._btn_autre_serveur = QPushButton("Autre serveur…")
+                apply_button_style_to_widget(self._btn_autre_serveur, "subtle")
+                self._btn_autre_serveur.setToolTip(
+                    "Viser un autre serveur pour les parcours (par exemple une machine "
+                    "neuve), sans changer celui du reste de l'appli."
+                )
+                self._btn_autre_serveur.clicked.connect(
+                    lambda: self._ouvrir_dialogue_connexion("primaire")
+                )
+                h.addWidget(self._btn_autre_serveur)
+            v.addWidget(ligne)
+            self._lignes_bandeau.append((ligne, point, texte, bouton))
+        return cadre
+
+    def _etat_connexion_principale(self) -> str:
+        return "connecte" if self.is_connected() else self._etat_primaire
+
+    def _maj_bandeau(self) -> None:
+        if not hasattr(self, "_lignes_bandeau"):
+            return
+        multicible = bool(self._parcours_id_courant) and self._est_multicible()
+        nom = getattr(self._config, "nom_profil_actif", lambda: "")() or ""
+        bandeau = bp.bandeau_connexion(
+            etat=self._etat_connexion_principale(),
+            hote=self._in_host.text().strip(),
+            user=self._in_user.text().strip() or "root",
+            nom_profil=nom,
+            hote_appli=self._config.get("host") or "",
+            user_appli=self._config.get("user") or "",
+            port=self._in_port.text().strip(),
+            port_appli=self._config.get("port") or 22,
+            multicible=multicible,
+            etat_second="connecte" if self._second_connecte() else self._etat_second,
+            hote_second=self._in_second_host.text().strip(),
+            user_second=self._in_second_user.text().strip() or "root",
+        )
+        niveaux = {ligne.niveau for ligne in bandeau.lignes}
+        if "erreur" in niveaux:
+            fond, bord = COLORS["danger_soft"], COLORS["danger"]
+        elif "autre" in niveaux:
+            fond, bord = COLORS["warning_soft"], COLORS["warning"]
+        else:
+            fond, bord = COLORS["bg_alt"], COLORS["border"]
+        self._bandeau.setStyleSheet(
+            f"#bandeauConnexion {{ background:{fond}; border:1px solid {bord}; "
+            f"border-radius:{RADIUS}px; }}"
+            "#bandeauConnexion QLabel { background:transparent; border:none; }"
+        )
+        couleur = {
+            "meme": COLORS["success"], "autre": COLORS["warning"],
+            "erreur": COLORS["danger"], "connexion": COLORS["info"],
+        }
+        for rang, (widget, point, texte, bouton) in enumerate(self._lignes_bandeau):
+            if rang >= len(bandeau.lignes):
+                widget.setVisible(False)
+                continue
+            ligne = bandeau.lignes[rang]
+            point.setStyleSheet(
+                f"color:{couleur.get(ligne.niveau, COLORS['text_light'])}; font-size:{FONT_PT}px;"
+            )
+            texte.set_texte(ligne.texte, ligne.texte)
+            bouton.setText(ligne.libelle_bouton)
+            bouton.setProperty("role_bandeau", ligne.bouton)
+            bouton.setVisible(bool(ligne.bouton and ligne.libelle_bouton))
+            widget.setVisible(True)
+        self._btn_autre_serveur.setText(bandeau.libelle_autre or "Autre serveur…")
+        self._btn_autre_serveur.setVisible(bool(bandeau.libelle_autre))
+        # État des parcours : d'où il vient, et quand il a été lu. Toujours en
+        # bulle sur la première ligne ; en clair quand le bandeau a la place.
+        statut = self._magasin.statut()
+        self._lbl_etat_lu.setText(statut)
+        self._lbl_etat_lu.setVisible(bool(statut) and self._bandeau.width() >= _LARGEUR_ETAT_LU)
+        if bandeau.lignes:
+            texte = self._lignes_bandeau[0][2]
+            texte.setToolTip("\n".join(t for t in (bandeau.lignes[0].texte, statut) if t))
+
+    def _sur_bouton_bandeau(self, rang: int) -> None:
+        role = self._lignes_bandeau[rang][3].property("role_bandeau")
+        if role == "revenir":
+            self._revenir_serveur_appli()
+        elif role == "second":
+            self._ouvrir_dialogue_connexion("second")
+        else:
+            self._ouvrir_dialogue_connexion("primaire")
+
+    def _revenir_serveur_appli(self) -> None:
+        """« Revenir à <serveur> » : la connexion des parcours reprend celle du
+        reste de l'application (Réglages), puis se connecte. Aucun mot de passe
+        n'est recopié : sans clé, le dialogue de connexion reste le recours."""
+        if self._refuser_reconnexion_pendant_operation():
+            return
+        valeurs = connexion_preremplie(
+            lambda cle: "" if cle == "install_host" else self._config.get(cle)
+        )
+        if valeurs is None:
+            self._ouvrir_dialogue_connexion("primaire")
+            return
+        self._in_host.setText(valeurs["host"])
+        self._in_port.setText(valeurs["port"])
+        self._in_user.setText(valeurs["user"])
+        self._in_key.setText(valeurs["key"])
+        self._in_pass.clear()
+        self._se_connecter()
+
+    # ------------------------------------------------- dialogue de connexion
+    def _build_dialogue_connexion(self) -> QDialog:
+        """Dialogue « Connexion des parcours » : les cartes Serveur principal
+        (avec domaine et racine des données quand le parcours s'en sert) et
+        Second serveur, mêmes widgets et même logique qu'avant (pré-remplissage,
+        Se connecter, Tester). Non bloquant (`open`) : les états de connexion
+        arrivent pendant qu'il est ouvert."""
+        dialogue = QDialog(self)
+        dialogue.setWindowTitle("Connexion des parcours")
+        v = QVBoxLayout(dialogue)
+        v.setSpacing(GAP)
+        intro = QLabel(
+            "Les parcours ont leur propre connexion. Par défaut, c'est le serveur du "
+            "reste de l'appli ; vous pouvez en viser un autre (une machine neuve, par "
+            "exemple) sans rien changer ailleurs."
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px;")
+        v.addWidget(intro)
+        self._lbl_dialogue_message = QLabel()
+        self._lbl_dialogue_message.setWordWrap(True)
+        self._lbl_dialogue_message.setStyleSheet(
+            f"background:{COLORS['warning_soft']}; color:{COLORS['text_primary']}; "
+            f"border-left:{BORDURE_ACCENT}px solid {COLORS['warning']}; border-radius:{RADIUS_SM}px; "
+            f"padding:{PAD_V}px {GAP}px;"
+        )
+        v.addWidget(self._lbl_dialogue_message)
+        self._lbl_dialogue_message.setVisible(False)
+
+        self._zone_dialogue = ZoneDefilante()
+        contenu = self._zone_dialogue.nouveau_contenu(espacement=GAP_MD)
+        self._carte_primaire = self._build_carte_primaire()
+        contenu.addWidget(self._carte_primaire)
+        self._carte_second = self._build_carte_second()
+        contenu.addWidget(self._carte_second)
+        self._carte_second.setVisible(False)
+        contenu.addStretch(1)
+        v.addWidget(self._zone_dialogue, 1)
+
+        boutons = QDialogButtonBox()
+        fermer = boutons.addButton("Fermer", QDialogButtonBox.RejectRole)
+        apply_button_style_to_widget(fermer, "secondary")
+        boutons.rejected.connect(dialogue.reject)
+        v.addWidget(boutons)
+        dialogue.finished.connect(self._apres_dialogue_connexion)
+        adapter_dialogue_ecran(dialogue, 820, 640, largeur_min=520, hauteur_min=360)
+        return dialogue
+
+    def _ouvrir_dialogue_connexion(self, cible: str = "primaire", message: str = "") -> None:
+        """Ouvre la connexion des parcours, sur le serveur principal ou le second.
+        `message` : pourquoi on l'ouvre (champ manquant, second serveur attendu)."""
+        self._maj_visibilite_second()
+        courant = self._parcours_courant()
+        if courant is not None:
+            self._maj_champs_optionnels(courant[0])
+        else:
+            self._maj_champs_optionnels(None)
+        self._lbl_dialogue_message.setText(message)
+        self._lbl_dialogue_message.setVisible(bool(message))
+        self._fermer_dialogue_si_connecte = not message or cible == "second"
+        dialogue = self._dialogue_connexion
+        if not dialogue.isVisible():
+            dialogue.open()
+        dialogue.raise_()
+        if cible == "second" and self._carte_second.isVisible():
+            self._zone_dialogue.ensureWidgetVisible(self._carte_second)
+            champ = self._in_second_host if not self._in_second_host.text().strip() \
+                else self._btn_second_connecter
+        else:
+            self._zone_dialogue.verticalScrollBar().setValue(0)
+            champ = self._in_host if not self._in_host.text().strip() else self._btn_connecter
+        champ.setFocus()
+
+    def _fermer_dialogue_apres_connexion(self) -> None:
+        """Connexion réussie depuis le dialogue : il se referme de lui-même s'il
+        n'attend plus rien (second serveur encore à connecter, champ demandé)."""
+        dialogue = getattr(self, "_dialogue_connexion", None)
+        if dialogue is None or not dialogue.isVisible() or not self._fermer_dialogue_si_connecte:
+            return
+        if self._est_multicible() and not self._second_connecte() \
+                and self._parcours_id_courant != "postgresql":
+            return
+        dialogue.accept()
+
+    def _apres_dialogue_connexion(self, _code: int = 0) -> None:
+        self._enregistrer_champs_optionnels()
+        self._maj_bandeau()
+        self._rafraichir_bibliotheque()
+
+    def _enregistrer_champs_optionnels(self) -> None:
+        """Domaine et racine des données, enregistrés à la fermeture du dialogue
+        (avant : seulement à « Se connecter »). Le moteur lit ces valeurs à sa
+        construction : changées pendant un parcours, il est reconstruit."""
+        domaine = self._in_domaine.text().strip().lower().rstrip(".")
+        externe = self._data_externe.isChecked()
+        racine = self._in_apps_data_root.text().strip()
+        try:
+            chemin_donnees_application(externe, racine, "opencloud", "/opt/stacks/opencloud/data")
+        except ValueError as exc:
+            show_error(self, "Racine des données invalide", str(exc))
+            return
+        avant = (
+            (self._config.get("install_domaine") or "").strip(),
+            bool(self._config.get("install_apps_data_external")),
+            (self._config.get("install_apps_data_root") or "").strip(),
+        )
+        apres = (domaine, bool(externe and racine), racine)
+        if avant == apres:
+            return
+        self._config.set("install_domaine", apres[0])
+        self._config.set("install_apps_data_external", apres[1])
+        self._config.set("install_apps_data_root", apres[2])
+        if self._engine is not None and not self._operation_en_cours():
+            self._construire_moteur()
+
+    def _maj_visibilite_second(self) -> None:
+        """La carte Second serveur n'apparaît que pour un parcours qui en a besoin."""
+        if hasattr(self, "_carte_second"):
+            self._carte_second.setVisible(self._est_multicible())
+
+    def _demander_champs_optionnels(self) -> bool:
+        """Avant le premier geste d'un parcours qui se sert du domaine ou d'une
+        racine de données, et si l'information manque : ouvre la connexion des
+        parcours sur ces champs (une fois par parcours et par session). Vrai si
+        le dialogue s'est ouvert — le geste attend alors d'être relancé."""
+        courant = self._parcours_courant()
+        if courant is None:
+            return False
+        parcours = courant[0]
+        manque = bp.champs_optionnels_a_demander(
+            besoins_champs_optionnels(parcours),
+            domaine=self._config.get("install_domaine") or "",
+            racine_donnees=self._config.get("install_apps_data_root") or "",
+            deja_demande=parcours.parcours_id in self._optionnels_demandes,
+        )
+        self._optionnels_demandes.add(parcours.parcours_id)
+        if not manque:
+            return False
+        noms = [nom for cle, nom in (
+            ("domaine", "votre nom de domaine"),
+            ("donnees", "l'emplacement des données volumineuses"),
+        ) if cle in manque]
+        self._ouvrir_dialogue_connexion("primaire", (
+            f"Ce parcours se sert de {' et de '.join(noms)}. Renseignez-les dans la carte "
+            "« Serveur principal » (ou laissez vide si vous n'en avez pas), fermez cette "
+            "fenêtre, puis relancez votre geste."
+        ))
+        return True
+
+    def _proposer_second_serveur(self) -> None:
+        """Parcours à deux serveurs ouvert, principal connecté, second absent :
+        propose de le connecter (une fois par parcours et par session)."""
+        pid = self._parcours_id_courant
+        if (not pid or pid in self._second_demande or pid == "postgresql"
+                or not self.is_connected() or not self._est_multicible()
+                or self._second_connecte()
+                or self._stack_principal.currentWidget() is not self._page_derouler):
+            return
+        self._second_demande.add(pid)
+        self._ouvrir_dialogue_connexion("second", (
+            "Ce parcours agit aussi sur un second serveur : connectez-le pour pouvoir "
+            "exécuter ses étapes. Vous pouvez aussi fermer cette fenêtre et lire le "
+            "parcours d'abord."
+        ))
+
+    # ----------------------------------------------------- cartes : contenu
+    def _resume(self, parcours):
+        """Où en est un parcours : l'état rangé sur le serveur, remplacé par ce
+        que la page a constaté pendant la session."""
+        pid = parcours.parcours_id
+        return bp.resume_parcours(
+            parcours, self._etats_affiches_parcours(pid),
+            voie_memorisee(self._config, parcours),
+            verifie_le=ep.date_verification(self._magasin.etat(), pid),
+        )
+
+    # ------------------------------------------- état rangé sur le serveur
+    def _etats_session(self, parcours_id: str) -> dict:
+        """Ce que la session a constaté : le moteur du parcours ouvert, sinon
+        la mémoire des moteurs précédents."""
+        if (self._engine is not None and parcours_id == self._parcours_id_courant
+                and self._engine.parcours.parcours_id == parcours_id):
+            return {e.etape_id: self._engine.etat(e.etape_id) for e in self._engine.parcours.etapes}
+        return self._etats_memoire.get(parcours_id) or {}
+
+    def _etats_affiches_parcours(self, parcours_id: str) -> dict:
+        return ep.etats_affiches(self._magasin.etat(), parcours_id,
+                                 self._etats_session(parcours_id))
+
+    def _etat_affiche(self, etape_id: str):
+        """État montré pour une étape du parcours ouvert : constaté pendant la
+        session, sinon le souvenir de la dernière vérification rangée."""
+        etat = self._engine.etat(etape_id) if self._engine is not None else None
+        if etat is not None and etat != Etat.NON_VERIFIEE:
+            return etat
+        valeur = ep.valeurs_rangees(self._magasin.etat(), self._parcours_id_courant).get(etape_id)
+        return ep.etat_depuis_valeur(valeur) or etat or Etat.NON_VERIFIEE
+
+    def _vient_du_souvenir(self, etape_id: str) -> bool:
+        etat = self._engine.etat(etape_id) if self._engine is not None else Etat.NON_VERIFIEE
+        return etat == Etat.NON_VERIFIEE and etape_id in ep.valeurs_rangees(
+            self._magasin.etat(), self._parcours_id_courant)
+
+    def _date_souvenir(self) -> str:
+        """« JJ/MM/AAAA » si une étape affichée vient de la vérification rangée."""
+        parcours = self._parcours_courant()
+        if parcours is None:
+            return ""
+        if not any(self._vient_du_souvenir(e.etape_id)
+                   for e in self._etapes_affichees(parcours[0])):
+            return ""
+        return ep.date_verification(self._magasin.etat(), self._parcours_id_courant)
+
+    def _noter_constat(self, parcours_id: str, etape_id: str, etat) -> None:
+        """Un constat du moteur (vérification, exécution, geste) : rangé."""
+        valeur = ep.valeur_rangee(etat)
+        if valeur is None:
+            return
+        verification = self._verification_globale
+        if verification is not None and verification[0] == parcours_id:
+            verification[2][etape_id] = valeur
+        self._magasin.noter(parcours_id, {etape_id: valeur}, ep.maintenant_iso())
+
+    def _viser_magasin(self) -> None:
+        cible_changee = self._magasin.viser(
+            self._in_host.text(), self._in_user.text(), self._ssh, self.is_connected(),
+            port=self._in_port.text(),
+        )
+        if cible_changee:
+            # Ce que la session a constaté valait pour l'ANCIEN serveur.
+            self._etats_memoire.clear()
+
+    def recharger_donnees_locales(self) -> None:
+        """Le profil a été relu sur le serveur (autre PC) : état réaffiché."""
+        self._magasin.recharger()
+
+    def _planifier_maj_etat_range(self) -> None:
+        """Plusieurs changements d'un coup (« Tout vérifier ») : un seul rafraîchissement."""
+        if getattr(self, "_maj_etat_prevue", False):
+            return
+        self._maj_etat_prevue = True
+
+        def faire():
+            self._maj_etat_prevue = False
+            self._maj_etat_range()
+
+        QTimer.singleShot(0, faire)
+
+    def _maj_etat_range(self) -> None:
+        if not hasattr(self, "_cartes_biblio"):
+            return
+        self._rafraichir_bibliotheque()
+        if not self._parcours_id_courant:
+            return
+        for eid, pastille in self._pastilles.items():
+            _style_pastille_liste(pastille, self._etat_affiche(eid))
+        self._maj_progression_affichee()
+        if self._etape_courante:
+            self._maj_detail_boutons()
+
+    def _maj_progression_affichee(self) -> None:
+        """« X/N en place » d'après l'état affiché (souvenir compris)."""
+        parcours = self._parcours_courant()
+        if parcours is None:
+            return
+        if self._engine is not None:
+            visibles = self._engine.etapes_visibles()
+        else:
+            visibles = self._etapes_affichees(parcours[0])
+        etats = [self._etat_affiche(e.etape_id) for e in visibles]
+        total = sum(1 for e in etats if e != Etat.NON_CONCERNEE)
+        fait = sum(1 for e in etats if est_en_place(e))
+        self._maj_progression(fait, total)
+
+    def _verifier_depuis_carte(self, parcours_id: str) -> None:
+        """« Vérifier » d'une carte : ouvre le parcours et vérifie toutes ses
+        étapes (lecture seule) ; sans connexion, propose d'abord de se connecter."""
+        if not self.is_connected():
+            self._ouvrir_dialogue_connexion("primaire", (
+                "Connectez-vous au serveur pour vérifier ce parcours."
+            ))
+            return
+        self._verifier_apres_moteur = parcours_id
+        self._ouvrir_parcours(parcours_id)
+        if self._engine is not None and self._parcours_id_courant == parcours_id:
+            self._verifier_apres_moteur = ""
+            self._tout_verifier()
+
+    def _rafraichir_bibliotheque(self) -> None:
+        if not hasattr(self, "_cartes_biblio"):
+            return
+        for carte in self._cartes_biblio:
+            carte.maj(self._resume(carte.parcours))
+        self._maj_carte_reprendre()
+        self._maj_bandeau()
+
+    def _maj_carte_reprendre(self) -> None:
+        try:
+            repere = self._config.get("parcours_reprise")
+        except KeyError:
+            repere = None
+        voies = {pid: voie_memorisee(self._config, p) for pid, p in self._catalogue.items()}
+        etats = {pid: self._etats_affiches_parcours(pid) for pid in self._catalogue}
+        self._reprise = bp.carte_reprendre(
+            repere, self._in_host.text().strip(), self._catalogue, etats, voies
+        )
+        reprise = self._reprise
+        recherche = bool(self._recherche.text().strip())
+        if reprise is None or recherche:
+            self._carte_reprendre.setVisible(False)
+            return
+        self._lbl_reprendre_titre.set_texte(reprise.titre, reprise.titre)
+        if reprise.etape_titre:
+            ligne = f"Prochaine étape : {reprise.etape_titre} · {reprise.mention}"
+        else:
+            ligne = reprise.mention
+        self._lbl_reprendre_etape.set_texte(ligne, ligne)
+        self._carte_reprendre.setVisible(True)
+
+    def _reprendre(self) -> None:
+        if self._reprise is not None:
+            self._ouvrir_parcours(self._reprise.parcours_id, self._reprise.etape_id)
+
+    def _memoriser_reprise(self) -> None:
+        """Retient, dans le profil, le parcours ouvert et l'étape lue (carte
+        « Reprendre ») — seulement quand une connexion vise un serveur."""
+        if not self._parcours_id_courant or not self.is_connected():
+            return
+        repere = bp.repere_reprise(
+            self._in_host.text().strip(), self._parcours_id_courant, self._etape_courante or ""
+        )
+        try:
+            if self._config.get("parcours_reprise") == repere:
+                return
+            self._config.set("parcours_reprise", repere)
+        except KeyError:
+            return
+
+    def _memoriser_etat(self, parcours_id: str, etape_id: str, etat) -> None:
+        self._etats_memoire.setdefault(parcours_id, {})[etape_id] = etat
+        if self._stack_principal.currentWidget() is self._page_bibliotheque:
+            self._planifier_rafraichissement()
+
+    def _planifier_rafraichissement(self) -> None:
+        """« Tout vérifier » émet un état par étape : un seul rafraîchissement."""
+        if getattr(self, "_rafraichissement_prevu", False):
+            return
+        self._rafraichissement_prevu = True
+
+        def faire():
+            self._rafraichissement_prevu = False
+            self._rafraichir_bibliotheque()
+
+        QTimer.singleShot(0, faire)
+
+    # ------------------------------------------------- recherche, agencement
+    def _filtrer_bibliotheque(self, *_args) -> None:
+        requete = self._recherche.text()
+        trouves = 0
+        for section in [*self._sections.values()]:
+            for element in section.elements:
+                element.filtree = not bp.correspond(element.parcours, requete)
+                trouves += not element.filtree
+        for carte in self._cartes_monter:
+            carte.filtree = not bp.correspond(carte.parcours, requete)
+            trouves += not carte.filtree
+        self._lbl_aucun_resultat.setText(
+            f"Aucun parcours ni aucune fiche ne correspond à « {requete.strip()} »."
+        )
+        self._lbl_aucun_resultat.setVisible(trouves == 0)
+        self._maj_carte_reprendre()
+        self._appliquer_agencement_bibliotheque()
+
+    def _appliquer_agencement_bibliotheque(self) -> None:
+        """Une seule règle, la largeur (`bp.agencement_bibliotheque`) : rangée
+        fléchée ou cartes compactes pour « Monter son serveur », sections
+        empilées ou sélecteur à trois onglets pour les autres familles. Pendant
+        une recherche, toutes les familles qui ont un résultat restent visibles."""
+        if not hasattr(self, "_rangee_sections"):
+            return
+        ag = bp.agencement_bibliotheque(self.width())
+        recherche = bool(self._recherche.text().strip())
+        self._maj_bandeau()
+
+        monter_visibles = [c for c in self._cartes_monter if not c.filtree]
+        for carte in self._cartes_monter:
+            carte.set_compacte(not ag.monter_en_ligne)
+            carte.setVisible(not carte.filtree)
+        complet = len(monter_visibles) == len(self._cartes_monter)
+        for fleche in self._fleches_monter:
+            fleche.setVisible(ag.monter_en_ligne and complet)
+        self._section_monter.setVisible(bool(monter_visibles))
+
+        onglets = not ag.sections_empilees and not recherche
+        self._switch_familles.setVisible(onglets)
+        direction = QBoxLayout.LeftToRight if ag.sections_empilees else QBoxLayout.TopToBottom
+        if self._rangee_sections.direction() != direction:
+            self._rangee_sections.setDirection(direction)
+        choisi = self._switch_familles.current_index()
+        for rang, famille in enumerate(self._familles_onglets):
+            section = self._sections.get(famille)
+            if section is None:
+                continue
+            a_des_elements = any(not e.filtree for e in section.elements)
+            visible = (rang == choisi) if onglets else a_des_elements
+            section.setVisible(visible and bool(section.elements))
+            section.entete.setVisible(not onglets)
+            if section.grille is not None:
+                section.grille.poser()
+            else:
+                for element in section.elements:
+                    element.setVisible(not element.filtree)
 
     def _build_carte_primaire(self) -> QWidget:
         """Carte « Serveur Primaire » : connexion dédiée."""
@@ -1534,159 +2471,358 @@ class InstallationPage(QWidget):
 
         return cadre
 
-    def _build_carte_parcours(self) -> QWidget:
-        """Carte « Parcours » (Préparer, à droite des connexions) : sélecteur +
-        description.
-
-        Le sélecteur (`self._combo`) déménage sur Dérouler dès qu'on y navigue
-        (voir `_placer_combo`) — `_layout_slot_combo_preparer` reste alors un
-        emplacement vide plutôt qu'un trou disgracieux dans la carte.
-        """
-        cadre = QFrame()
-        cadre.setObjectName("carteParcours")
-        cadre.setStyleSheet(_style_carte("carteParcours"))
-        v = QVBoxLayout(cadre)
-        v.setContentsMargins(14, 10, 14, 10)
-        v.setSpacing(6)
-
-        titre = QLabel("Choisir un parcours")
-        apply_title_style_to_label(titre, "section")
-        v.addWidget(titre)
-
-        self._combo = ComboParcours()
-        # Par défaut, un QComboBox se dimensionne sur son item le PLUS LARGE
-        # (ex. « 1 - Base saine (Ubuntu → serveur sécurisé) ») : un long titre de
-        # parcours suffit à imposer sa largeur à toute la carte. Bornée à une
-        # longueur de contenu raisonnable (élargie le 19/08/2026, 20 → 28, pour
-        # moins tronquer les titres moyens) ; le texte affiché s'élide tout seul
-        # au-delà, le menu déroulant lui s'élargit au titre le plus long
-        # (`ComboParcours.showPopup` ci-dessus — même défaut que le bouton de
-        # connexion juste à côté, constaté le 17/08/2026).
-        self._combo.setSizeAdjustPolicy(SafeComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self._combo.setMinimumContentsLength(28)
-        self._combo.currentIndexChanged.connect(self._changer_parcours)
-
-        self._layout_slot_combo_preparer = QVBoxLayout()
-        self._layout_slot_combo_preparer.setContentsMargins(0, 0, 0, 0)
-        self._layout_slot_combo_preparer.addWidget(self._combo)
-        v.addLayout(self._layout_slot_combo_preparer)
-
-        # Fond transparent (la carte fournit cadre et couleur) et hauteur qui suit
-        # le texte : sans cela, la description défilait dans la page qui défile.
-        self._desc = _texte_pedagogique()
-        # La description d'un parcours peut elle aussi lier le lexique.
-        self._brancher_lexique(self._desc)
-        v.addWidget(self._desc)
-        # Le texte a une hauteur bornée à son contenu : sans ce ressort final,
-        # la place restante de la carte allait au titre (QLabel extensible), d'où
-        # un grand vide entre « Choisir un parcours » et le sélecteur.
-        v.addStretch(1)
-        return cadre
-
     def _build_page_derouler(self) -> QWidget:
-        """Écran « Dérouler » : sommaire + détail de l'étape sélectionnée.
+        """Écran « Dérouler » : une étape à la fois, lue comme une page.
 
-        L'ancien bandeau de connexion (plafonné, toujours affiché) laisse place
-        à une simple pastille de rappel : sur QUEL serveur les commandes
-        partent. Nécessaire précisément parce que cette connexion est dédiée et
-        peut viser une machine différente de celle du reste de l'appli — sans
-        ce rappel, dérouler un parcours sur le mauvais serveur passerait
-        inaperçu (brique lisibilité, 27/08/2026, point 1).
+        Refait le 24/12/2026 d'après la maquette validée par Yannis (la lecture
+        d'une étape tombait à deux lignes sur un 13 pouces, écrasée sous sept
+        cartes repliables, le ruban et la console) :
+
+        - en haut, UNE ligne : retour au parcours, titre, progression segmentée
+          par chapitre (cliquable), serveur visé, actions de parcours ;
+        - à gauche, le rail des étapes quand la page est large — sinon le MÊME
+          rail, dans un tiroir ouvert par « Étapes N/M » ;
+        - au centre, la lecture : surtitre, grand titre, pastilles, essentiel en
+          tête, puis des onglets (Pourquoi / Ce que l'appli va faire / Aller plus
+          loin / Si ça échoue) au lieu des cartes empilées ;
+        - en bas, hors défilement, la barre d'action (toujours visible), puis
+          l'activité du serveur repliée sur une ligne.
+
+        Un seul mécanisme d'adaptation : la largeur (`_appliquer_agencement`,
+        règle pure `core.presentation_etape.agencement`).
         """
-        page = QWidget()
+        page = _PageDerouler(self._placer_tiroir)
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(10)
+        v.setSpacing(GAP)
+        self._barre_haut = self._build_barre_haut()
+        v.addWidget(self._barre_haut)
+        v.addWidget(self._build_info())
 
-        # Retour à « Préparer » + rappel du serveur visé : une rangée qui vit en
-        # tête de la colonne des étapes (voir `_build_corps`), et non plus sous le
-        # titre de la page, où elle volait une ligne à la lecture. Sommaire masqué,
-        # elle passe en tête de la colonne de détail (`_appliquer_agencement`) :
-        # on ne perd jamais l'accès à « Préparer ».
-        self._bloc_entete = QWidget()
-        self._lay_bloc_entete = QVBoxLayout(self._bloc_entete)
-        self._lay_bloc_entete.setContentsMargins(0, 0, 0, 0)
-        self._lay_bloc_entete.setSpacing(6)
-        self._ligne_connexion = QWidget()
-        entete = QHBoxLayout(self._ligne_connexion)
-        entete.setContentsMargins(0, 0, 0, 0)
-        self._btn_preparer = QPushButton("◀ Préparer")
-        apply_button_style_to_widget(self._btn_preparer, "secondary")
-        self._btn_preparer.clicked.connect(self._aller_preparer)
-        entete.addWidget(self._btn_preparer)
+        corps = QHBoxLayout()
+        corps.setContentsMargins(0, 0, 0, 0)
+        corps.setSpacing(GAP_XL)
+        # Colonne du rail (page large) : accueille `self._rail`, qui part dans le
+        # tiroir quand la page rétrécit — un seul widget, jamais deux listes.
+        self._colonne_rail = _ColonneLaterale(_LARGEUR_RAIL)
+        self._slot_rail = QVBoxLayout(self._colonne_rail)
+        self._slot_rail.setContentsMargins(0, 0, 0, 0)
+        corps.addWidget(self._colonne_rail)
+        corps.addWidget(self._build_colonne_centre(), 1)
+        # Colonne du lexique (page très large) : montrée seulement quand une
+        # définition est ouverte, pour ne pas voler de largeur à la lecture.
+        self._colonne_lexique = _ColonneLaterale(_LARGEUR_LEXIQUE)
+        self._slot_lexique_droite = QVBoxLayout(self._colonne_lexique)
+        self._slot_lexique_droite.setContentsMargins(0, 0, 0, 0)
+        self._slot_lexique_droite.addStretch(1)
+        corps.addWidget(self._colonne_lexique)
+        v.addLayout(corps, 1)
 
-        self._pastille_connexion = QLabel("●")
-        entete.addWidget(self._pastille_connexion)
-        self._lbl_connexion_derouler = QLabel("Déconnecté")
-        self._lbl_connexion_derouler.setStyleSheet(f"color:{COLORS['text_secondary']};")
-        entete.addWidget(self._lbl_connexion_derouler)
-        entete.addStretch(1)
-        self._lay_bloc_entete.addWidget(self._ligne_connexion)
-
-        v.addWidget(self._build_corps(), 1)
+        self._rail = self._build_rail()
+        self._slot_rail.addWidget(self._rail)
+        self._panneau_lexique = self._build_panneau_lexique()
+        self._slot_lexique_bas.addWidget(self._panneau_lexique)
+        self._panneau_lexique.setVisible(False)
+        self._lexique_ouvert = False
+        self._colonne_lexique.setVisible(False)
+        # Le tiroir est un enfant de la page posé par-dessus (hors layout), créé
+        # caché : il n'apparaît qu'au clic sur « Étapes ».
+        self._tiroir = self._build_tiroir(page)
         return page
 
-    def _build_corps(self) -> QWidget:
-        split = QSplitter(Qt.Horizontal)
-        self._split_corps = split
+    # ------------------------------------------------- message d'information
+    def _build_info(self) -> QFrame:
+        """Bandeau d'information fermable, sous la barre du parcours (bilan de
+        « Tout vérifier ») : dans la page, jamais en fenêtre."""
+        cadre = QFrame()
+        cadre.setObjectName("infoParcours")
+        cadre.setStyleSheet(
+            f"#infoParcours {{ background:{COLORS['primary_soft']}; border:1px solid "
+            f"{COLORS['primary']}; border-radius:{RADIUS}px; }}"
+            "#infoParcours QLabel { background:transparent; border:none; }"
+        )
+        h = QHBoxLayout(cadre)
+        h.setContentsMargins(PAD_H, PAD_XS, PAD_V, PAD_XS)
+        h.setSpacing(PAD_V)
+        self._lbl_info = QLabel()
+        self._lbl_info.setWordWrap(True)
+        # Largeur minimale explicite : un long message passe à la ligne au lieu
+        # d'élargir la fenêtre.
+        self._lbl_info.setMinimumWidth(80)
+        self._lbl_info.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._lbl_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._lbl_info.setStyleSheet(f"color:{COLORS['text_primary']}; font-size:{FONT_PT_SM}px;")
+        h.addWidget(self._lbl_info, 1)
+        fermer = QPushButton("×")
+        apply_button_style_to_widget(fermer, "subtle")
+        fermer.setToolTip("Fermer ce message")
+        fermer.setAccessibleName("Fermer ce message")
+        fermer.clicked.connect(self._masquer_info)
+        h.addWidget(fermer, 0, Qt.AlignTop)
+        self._info = cadre
+        cadre.setVisible(False)
+        return cadre
 
-        # -- Colonne gauche : sélecteur de parcours, actions globales, liste --
-        self._page_sommaire = QWidget()
-        vg = QVBoxLayout(self._page_sommaire)
-        vg.setContentsMargins(0, 0, 0, 0)
-        vg.setSpacing(8)
+    def _montrer_info(self, texte: str) -> None:
+        self._lbl_info.setText(texte)
+        self._info.setVisible(bool(texte))
 
-        self._slot_connexion_gauche = QVBoxLayout()
-        self._slot_connexion_gauche.setContentsMargins(0, 0, 0, 0)
-        vg.addLayout(self._slot_connexion_gauche)
-        self._slot_connexion_gauche.addWidget(self._bloc_entete)
-        self._connexion_a_gauche = True
+    def _masquer_info(self) -> None:
+        if hasattr(self, "_info"):
+            self._info.setVisible(False)
 
-        # Sélecteur de parcours : vit ICI tant qu'on est sur Dérouler (voir
-        # `_placer_combo`) — changer de parcours ne demande plus de repasser
-        # par Préparer (Yannis, 27/08/2026, point 5). Slot vide par défaut : le
-        # combo est construit par `_build_carte_parcours`, appelée avant nous.
-        self._layout_slot_combo_derouler = QVBoxLayout()
-        self._layout_slot_combo_derouler.setContentsMargins(0, 0, 0, 0)
-        vg.addLayout(self._layout_slot_combo_derouler)
+    # ------------------------------------------------------------ barre du haut
+    def _build_barre_haut(self) -> QWidget:
+        """Barre du parcours, sur une ligne. On change de parcours en revenant
+        à la bibliothèque (« ‹ Parcours »), qui montre aussi le serveur visé."""
+        barre = QWidget()
+        h = QHBoxLayout(barre)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(GAP)
 
-        # Actions de PARCOURS (portent sur toutes les étapes), pas d'ÉTAPE : leur
-        # place est ici, avec le sélecteur, pas dans le détail d'une étape
-        # précise — regroupées à l'origine dans `_build_barre_globale`, qui
-        # vivait hors de cette colonne et ne se repliait donc pas avec elle.
-        ligne_globale = QHBoxLayout()
+        self._btn_preparer = QPushButton("‹ Parcours")
+        apply_button_style_to_widget(self._btn_preparer, "secondary")
+        self._btn_preparer.setToolTip("Revenir à la bibliothèque des parcours")
+        self._btn_preparer.clicked.connect(self._aller_bibliotheque)
+        h.addWidget(self._btn_preparer)
+
+        self._lbl_titre_parcours = _LabelElide()
+        self._lbl_titre_parcours.setStyleSheet(
+            f"color:{COLORS['text_primary']}; font-size:{FONT_PT_CARTE}px; font-weight:700;"
+        )
+        h.addWidget(self._lbl_titre_parcours, 2)
+
+        # Progression : un segment par chapitre, vert = fait, courant mis en
+        # avant ; un clic mène à la première étape non faite du chapitre.
+        self._barre_progression = BarreProgressionChapitres(cliquable=True)
+        self._barre_progression.setMinimumWidth(80)
+        self._barre_progression.chapitre_clique.connect(self._aller_chapitre)
+        h.addWidget(self._barre_progression, 3, Qt.AlignVCenter)
+
+        # Élidé : « 8/21 en place · d'après la vérification du … » ne doit pas
+        # empêcher la fenêtre de rétrécir (texte complet en bulle).
+        self._lbl_prog = _LabelElide("—")
+        self._lbl_prog.setMinimumWidth(90)
+        self._lbl_prog.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px;")
+        h.addWidget(self._lbl_prog, 2)
+
+        # Page étroite : le rail n'est plus là, ce bouton l'ouvre en tiroir (et
+        # porte le compte, à la place du libellé ci-dessus).
+        self._btn_etapes = QPushButton("Étapes")
+        apply_button_style_to_widget(self._btn_etapes, "secondary")
+        self._btn_etapes.setToolTip("Afficher la liste des étapes")
+        self._btn_etapes.clicked.connect(self._basculer_tiroir)
+        h.addWidget(self._btn_etapes)
+
+        # Rappel du serveur visé : la connexion du parcours est DÉDIÉE et peut
+        # viser une autre machine que le reste de l'appli (pastille orange alors).
+        self._pastille_connexion = QLabel("●")
+        h.addWidget(self._pastille_connexion)
+        self._lbl_connexion_derouler = _LabelCliquable("Déconnecté")
+        self._lbl_connexion_derouler.clique.connect(
+            lambda: self._ouvrir_dialogue_connexion("primaire")
+        )
+        self._lbl_connexion_derouler.setMaximumWidth(200)
+        self._lbl_connexion_derouler.setStyleSheet(
+            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px;"
+        )
+        h.addWidget(self._lbl_connexion_derouler, 1)
+
         self._btn_tout = QPushButton("Tout vérifier")
         apply_button_style_to_widget(self._btn_tout, "secondary")
         self._btn_tout.clicked.connect(self._tout_verifier)
-        ligne_globale.addWidget(self._btn_tout)
+        h.addWidget(self._btn_tout)
         self._btn_enchainer = QPushButton("Enchaîner")
-        apply_button_style_to_widget(self._btn_enchainer, "primary")
+        apply_button_style_to_widget(self._btn_enchainer, "secondary")
+        self._btn_enchainer.setToolTip(
+            "Exécuter les étapes restantes l'une après l'autre ; l'enchaînement "
+            "s'arrête sur une étape à faire vous-même ou en cas d'échec."
+        )
         self._btn_enchainer.clicked.connect(self._enchainer)
-        ligne_globale.addWidget(self._btn_enchainer)
-        vg.addLayout(ligne_globale)
+        h.addWidget(self._btn_enchainer)
 
-        self._lbl_prog = QLabel("—")
-        self._lbl_prog.setStyleSheet(f"color:{COLORS['text_secondary']};")
-        # Rangée du compteur : la flèche qui masque le sommaire se range à son
-        # extrémité droite (`_btn_sommaire`, ajoutée plus bas).
-        self._ligne_prog = QHBoxLayout()
-        self._ligne_prog.setContentsMargins(0, 0, 0, 0)
-        self._ligne_prog.addWidget(self._lbl_prog)
-        self._ligne_prog.addStretch(1)
-        vg.addLayout(self._ligne_prog)
+        self._btn_menu = QPushButton("…")
+        apply_button_style_to_widget(self._btn_menu, "secondary")
+        self._btn_menu.setToolTip("Autres actions sur ce parcours")
+        self._menu_parcours = QMenu(self._btn_menu)
+        self._btn_menu.clicked.connect(self._ouvrir_menu_parcours)
+        h.addWidget(self._btn_menu)
+        return barre
 
-        # Barre de progression (remplace le seul texte « X/Y étape(s) en place » —
-        # peu visible en tête de colonne, rapporté par Yannis le 27/08/2026). Pas
-        # de pourcentage affiché dessus : le texte au-dessus donne déjà le compte
-        # exact, la barre n'apporte qu'un repère visuel.
-        self._barre_progression = BarreProgressionChapitres()
-        vg.addWidget(self._barre_progression)
+    def _ouvrir_menu_parcours(self) -> None:
+        """Menu « ⋯ » : rempli à l'ouverture, selon le parcours et la largeur."""
+        menu = self._menu_parcours
+        menu.clear()
+        if not self._btn_tout.isVisible():
+            # Page étroite : ces deux actions ont quitté la barre du haut.
+            action = menu.addAction("Tout vérifier", self._tout_verifier)
+            action.setEnabled(self._btn_tout.isEnabled())
+            action = menu.addAction("Enchaîner les étapes restantes", self._enchainer)
+            action.setEnabled(self._btn_enchainer.isEnabled())
+            menu.addSeparator()
+        courant = self._parcours_courant()
+        parcours = courant[0] if courant is not None else None
+        if parcours is not None and parcours.embranchement is not None:
+            choisie = parcours.embranchement.voie(self._voie_affichee(parcours))
+            if choisie is not None:
+                menu.addAction("Changer de voie…", lambda: self._choisir_voie(""))
+        if parcours is not None:
+            menu.addAction("Présentation du parcours", self._montrer_presentation)
+            menu.addAction(
+                "Lire en fiche…", lambda pid=parcours.parcours_id: self._ouvrir_fiche(pid)
+            )
+        menu.exec(self._btn_menu.mapToGlobal(self._btn_menu.rect().bottomLeft()))
 
-        # ── Choix de voie (parcours à embranchement, 12/10/2026) ──────────
-        # Au-dessus de la liste : tant qu'aucune voie n'est choisie, la carte
-        # pose la question et propose un bouton par voie ; une fois choisie, elle
-        # se replie sur « Voie : X » et un bouton « Changer de voie ». Masquée
-        # pour les parcours sans embranchement.
+    # ------------------------------------------------------------- rail, tiroir
+    def _build_rail(self) -> QWidget:
+        """Rail des étapes : chapitres repliés (pastille + compteur), le chapitre
+        courant déplié en sous-liste. C'est la liste de navigation de la page :
+        `_liste` reste la seule source de l'étape sélectionnée."""
+        rail = QWidget()
+        v = QVBoxLayout(rail)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        self._lbl_voie_rail = QLabel("")
+        self._lbl_voie_rail.setWordWrap(True)
+        self._lbl_voie_rail.setStyleSheet(
+            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_XS}px;"
+        )
+        v.addWidget(self._lbl_voie_rail)
+        self._lbl_voie_rail.setVisible(False)
+
+        self._liste = _ListeSommaire()
+        self._liste.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._liste.currentRowChanged.connect(self._selectionner_ligne)
+        # Un clic sur l'en-tête d'un chapitre y mène (première étape non faite).
+        self._liste.itemClicked.connect(self._sur_clic_rail)
+        v.addWidget(self._liste, 1)
+        return rail
+
+    def _build_tiroir(self, page: QWidget) -> QFrame:
+        """Tiroir « Étapes » (page étroite) : panneau superposé, fermable (×, Échap,
+        ou en choisissant une étape)."""
+        tiroir = QFrame(page)
+        tiroir.setObjectName("tiroirEtapes")
+        tiroir.setStyleSheet(
+            f"#tiroirEtapes {{ background:{COLORS['card_bg']}; "
+            f"border:1px solid {COLORS['border']}; border-radius:{RADIUS}px; }}"
+        )
+        tiroir.hide()
+        _appliquer_ombre_carte(tiroir)
+        v = QVBoxLayout(tiroir)
+        v.setContentsMargins(12, 10, 12, 12)
+        v.setSpacing(8)
+        tete = QHBoxLayout()
+        titre = QLabel("Étapes du parcours")
+        titre.setStyleSheet(f"color:{COLORS['text_primary']}; font-weight:700;")
+        tete.addWidget(titre, 1)
+        fermer = QPushButton("×")
+        apply_button_style_to_widget(fermer, "subtle")
+        fermer.setToolTip("Fermer (Échap)")
+        fermer.clicked.connect(self._fermer_tiroir)
+        tete.addWidget(fermer)
+        v.addLayout(tete)
+        self._slot_tiroir = QVBoxLayout()
+        self._slot_tiroir.setContentsMargins(0, 0, 0, 0)
+        v.addLayout(self._slot_tiroir, 1)
+        QShortcut(QKeySequence(Qt.Key_Escape), tiroir, self._fermer_tiroir,
+                  context=Qt.WidgetWithChildrenShortcut)
+        return tiroir
+
+    def _placer_tiroir(self) -> None:
+        """Le tiroir couvre la gauche de l'écran, sous la barre du haut."""
+        if not hasattr(self, "_tiroir") or not hasattr(self, "_page_derouler"):
+            return
+        page = self._page_derouler
+        haut = self._barre_haut.geometry().bottom() + GAP
+        largeur = min(_LARGEUR_RAIL + 60, max(page.width() - 24, 200))
+        self._tiroir.setGeometry(0, haut, largeur, max(page.height() - haut, 120))
+
+    def _basculer_tiroir(self) -> None:
+        if self._tiroir.isVisible():
+            self._fermer_tiroir()
+            return
+        self._placer_tiroir()
+        self._tiroir.show()
+        self._tiroir.raise_()
+        self._liste.setFocus()
+
+    def _fermer_tiroir(self) -> None:
+        if hasattr(self, "_tiroir") and self._tiroir.isVisible():
+            self._tiroir.hide()
+
+    # ---------------------------------------------------------- colonne centrale
+    def _build_colonne_centre(self) -> QWidget:
+        col = QWidget()
+        v = QVBoxLayout(col)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+
+        self._scroll_area = QScrollArea()
+        self._scroll_area.setWidgetResizable(True)
+        self._scroll_area.setFrameShape(QFrame.NoFrame)
+        self._scroll_area.setStyleSheet("QScrollArea { background:transparent; }")
+        self._scroll_area.setWidget(self._build_lecture())
+
+        # Activité du serveur dépliée : au-dessus de la barre d'action, dans un
+        # séparateur pour qu'on choisisse sa hauteur. Repliée, elle tient sur une
+        # ligne SOUS la barre (voir `_appliquer_repli_console`).
+        self._console_haut = QWidget()
+        self._lay_console_haut = QVBoxLayout(self._console_haut)
+        self._lay_console_haut.setContentsMargins(0, 0, 0, 0)
+        self._split_lecture = QSplitter(Qt.Vertical)
+        self._split_lecture.addWidget(self._scroll_area)
+        self._split_lecture.addWidget(self._console_haut)
+        self._split_lecture.setCollapsible(0, False)
+        self._split_lecture.setCollapsible(1, False)
+        self._split_lecture.setStretchFactor(0, 3)
+        self._split_lecture.setStretchFactor(1, 2)
+        v.addWidget(self._split_lecture, 1)
+
+        # Lexique sous la lecture (page moins large que SEUIL_LEXIQUE_A_DROITE).
+        self._slot_lexique_bas = QVBoxLayout()
+        self._slot_lexique_bas.setContentsMargins(0, 0, 0, 0)
+        v.addLayout(self._slot_lexique_bas)
+
+        v.addWidget(self._build_barre_action())
+
+        self._zone_console_bas = QWidget()
+        self._lay_console_bas = QVBoxLayout(self._zone_console_bas)
+        self._lay_console_bas.setContentsMargins(4, 0, 4, 0)
+        v.addWidget(self._zone_console_bas)
+
+        self._console = StreamConsole()
+        # Le moteur ne sait pas interrompre une commande lancée : pas de « Stop »
+        # qui ne ferait rien (il restait grisé en permanence).
+        self._console.set_stop_visible(False)
+        self._lay_console_bas.addWidget(self._console)
+        self._console_haut.setVisible(False)
+
+        # Console repliée au repos : une ligne (état + dernière ligne reçue) tant
+        # que rien ne se passe, dépliée d'elle-même dès qu'une commande tourne.
+        # Voir `_montrer_console_auto` / `_planifier_repli` / `_appliquer_repli_console`.
+        self._console.activer_repli()
+        self._console.bascule_demandee.connect(self._on_bascule_console)
+        self._console_replie = True          # état voulu
+        self._console_epinglee = False       # dépliée à la main, ou après un échec : on n'y touche pas
+        self._console_ouverte_auto = False   # dépliée par l'appli : elle la replie après coup
+        self._hauteur_console = 0            # hauteur dépliée, à restaurer
+        self._timer_repli = QTimer(self)
+        self._timer_repli.setSingleShot(True)
+        self._timer_repli.timeout.connect(self._replier_si_inactif)
+        QTimer.singleShot(0, self._appliquer_repli_console)
+        return col
+
+    def _build_lecture(self) -> QWidget:
+        """Contenu défilant : la page de lecture de l'étape (largeur bornée)."""
+        contenu = QWidget()
+        lv = QVBoxLayout(contenu)
+        lv.setContentsMargins(4, 4, 12, 12)
+        lv.setSpacing(GAP)
+
+        # ── Choix de voie (parcours à embranchement) : posé en tête de lecture
+        # tant qu'aucune voie n'est choisie. Ensuite il disparaît ; la voie est
+        # rappelée en tête du rail et « Changer de voie… » vit dans le menu ⋯.
         self._carte_voie = CarteRepliable("Choisir votre voie", deplie=True)
         self._voie_question = _texte_pedagogique()
         self._voie_question.anchorClicked.connect(self._on_lien_clique)
@@ -1698,547 +2834,431 @@ class InstallationPage(QWidget):
         self._voie_boutons.setContentsMargins(0, 0, 0, 0)
         self._voie_boutons.setSpacing(GAP)
         self._carte_voie.ajouter_layout(self._voie_boutons)
-        self._lbl_voie = QLabel()
-        self._lbl_voie.setWordWrap(True)
-        self._lbl_voie.setStyleSheet("border:none; background:transparent;")
-        self._carte_voie.ajouter(self._lbl_voie)
-        self._btn_changer_voie = QPushButton("Changer de voie")
-        apply_button_style_to_widget(self._btn_changer_voie, "secondary")
-        self._btn_changer_voie.clicked.connect(lambda: self._choisir_voie(""))
-        self._carte_voie.ajouter(self._btn_changer_voie)
-        vg.addWidget(self._carte_voie)
+        lv.addWidget(self._carte_voie)
         self._carte_voie.setVisible(False)
         self._voie_detectee = ""
 
-        self._liste = _ListeSommaire()
-        self._liste.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._liste.currentRowChanged.connect(self._selectionner_ligne)
-        vg.addWidget(self._liste, 1)
-
-        # ── Lexique (brique 35) ─────────────────────────────────────────
-        # Sous la liste des étapes : cette colonne a de la place à revendre,
-        # et la définition reste lisible à côté du texte qui la mentionne au
-        # lieu de pousser la colonne de lecture vers le bas. Panneau unique,
-        # réutilisé : cliquer un lien `lexique:terme` dans n'importe quelle
-        # zone pédagogique l'affiche ici. Pas de dialogue modal.
-        self._carte_lexique = CarteRepliable("Lexique", deplie=True)
-        self._lexique_expl = _texte_pedagogique()
-        self._carte_lexique.ajouter(self._lexique_expl)
-        self._carte_lexique.setVisible(False)
-        vg.addWidget(self._carte_lexique)
-
-        # -- Page « console » : la même colonne, quand le sommaire est masqué sur
-        # un grand écran (voir _appliquer_agencement). Vide tant que la console
-        # n'y a pas été déplacée.
-        self._page_console = QWidget()
-        self._page_console_layout = QVBoxLayout(self._page_console)
-        self._page_console_layout.setContentsMargins(0, 0, 0, 0)
-
-        self._gauche_stack = QStackedWidget()
-        self._gauche_stack.addWidget(self._page_sommaire)
-        self._gauche_stack.addWidget(self._page_console)
-        split.addWidget(self._gauche_stack)
-
-        # -- Colonne droite : détail de l'étape sélectionnée -------------------
-        self._droite = droite = QWidget()
-        self._vd_layout = vd = QVBoxLayout(droite)
-        vd.setContentsMargins(0, 0, 0, 0)
-        vd.setSpacing(8)
-
-        # Titre et état sur UNE ligne : une rangée de moins volée à l'explication.
-        # Slot de la rangée « Préparer / serveur » quand le sommaire est masqué.
-        self._slot_connexion_droite = QVBoxLayout()
-        self._slot_connexion_droite.setContentsMargins(0, 0, 0, 0)
-        vd.addLayout(self._slot_connexion_droite)
-
-        # Rangée d'orientation, au-dessus du titre : OÙ on en est (chapitre · étape
-        # N sur M, core/presentation_etape.py), l'ÉTAT (icône + texte, plus
-        # seulement une couleur), puis qui agit et avec quelle prudence — « L'appli
-        # le fait », « À faire vous-même », « Demande confirmation ». Une seule
-        # rangée qui passe à la ligne si elle ne tient pas : l'en-tête fait deux
-        # lignes (rangée + titre) au lieu de trois. Étiquettes créées une fois,
-        # montrées ou masquées à chaque étape (`_maj_situation`).
-        self._rangee_pastilles = QWidget()
-        flux_etat = FlowLayout(self._rangee_pastilles, marge=0, espacement=6)
+        # ── En-tête : surtitre (chapitre · étape N sur M), grand titre, pastilles.
         self._lbl_situation = QLabel("")
+        self._lbl_situation.setWordWrap(True)
         self._lbl_situation.setStyleSheet(
-            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM - 1}px; "
-            "font-weight:600; padding-right:6px;"
+            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px; font-weight:600;"
         )
-        flux_etat.addWidget(self._lbl_situation)
+        lv.addWidget(self._lbl_situation)
+        self._detail_titre = QLabel("Sélectionnez une étape")
+        self._detail_titre.setWordWrap(True)
+        self._detail_titre.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lv.addWidget(self._detail_titre)
+        self._taille_titre = 0
+
+        rangee = QWidget()
+        flux = FlowLayout(rangee, marge=0, espacement=6)
         self._detail_etat = QLabel("")
-        self._detail_etat.setStyleSheet(f"color:{COLORS['text_secondary']};")
         self._detail_etat.setToolTip(_LEGENDE_PASTILLE)
-        flux_etat.addWidget(self._detail_etat)
+        flux.addWidget(self._detail_etat)
         self._pastilles_etape = []
         for _ in range(3):
             chip = QLabel("")
-            flux_etat.addWidget(chip)
+            flux.addWidget(chip)
             chip.setVisible(False)
             self._pastilles_etape.append(chip)
-        # Même hauteur, texte centré : les éléments de la rangée restent alignés.
-        for etiquette in (self._lbl_situation, self._detail_etat, *self._pastilles_etape):
+        for etiquette in (self._detail_etat, *self._pastilles_etape):
             etiquette.setMinimumHeight(22)
             etiquette.setAlignment(Qt.AlignVCenter)
-        vd.addWidget(self._rangee_pastilles)
+        lv.addWidget(rangee)
 
-        ligne_titre = QHBoxLayout()
-        self._btn_sommaire = QPushButton("◀")
-        self._btn_sommaire.setFixedWidth(32)
-        self._btn_sommaire.setToolTip("Masquer le sommaire des étapes")
-        apply_button_style_to_widget(self._btn_sommaire, "secondary")
-        # Le style « secondary » partagé prévoit un padding pensé pour un texte
-        # de bouton normal (5px 14px) : sur ce bouton carré de 32px, il ne
-        # laisse quasiment aucune largeur au glyphe, qui disparaît (rapporté
-        # comme « carré blanc sans logo »). Padding resserré pour CE bouton
-        # seulement — common_styles.py (projet GUSH) n'est pas touché.
-        self._btn_sommaire.setStyleSheet(
-            self._btn_sommaire.styleSheet()
-            + "QPushButton { padding: 4px 0px; font-size: 14px; font-weight: 600; }"
+        # ── Bilan (réussie / déjà en place) : la phrase complète, en encadré de
+        # réussite, en tête de lecture. Remplace la fenêtre surgissante d'avant :
+        # le rappel qu'on ne veut pas manquer est sous les yeux, et copiable
+        # (« Copier le bilan » dans la barre d'action).
+        self._encadre_bilan = QFrame()
+        self._encadre_bilan.setObjectName("encadreBilan")
+        self._encadre_bilan.setStyleSheet(
+            f"#encadreBilan {{ background:{COLORS['success_soft']}; border:none; "
+            f"border-left:{BORDURE_ACCENT}px solid {COLORS['success']}; border-radius:{RADIUS}px; }}"
         )
-        self._btn_sommaire.clicked.connect(self._basculer_sommaire)
-        self._btn_sommaire.setFixedHeight(26)
-        self._ligne_prog.addWidget(self._btn_sommaire)
-        self._ligne_titre = ligne_titre
-        self._detail_titre = QLabel("Sélectionnez une étape")
-        apply_title_style_to_label(self._detail_titre, "section")
-        # Titre de l'étape LUE : plus affirmé que le style "section" par défaut
-        # (rapporté trop pâle par Yannis le 27/08/2026 — il se distinguait à peine
-        # du reste de la colonne alors que c'est le repère principal de lecture).
-        self._detail_titre.setStyleSheet(
-            f"color:{COLORS['text_primary']}; font-size:17px; font-weight:700;"
+        vb = QVBoxLayout(self._encadre_bilan)
+        vb.setContentsMargins(14, 8, 12, 8)
+        vb.setSpacing(2)
+        self._bilan_titre = QLabel("")
+        self._bilan_titre.setStyleSheet(
+            f"color:{COLORS['success']}; font-weight:700; font-size:{FONT_PT_SM}px; "
+            "border:none; background:transparent;"
         )
-        ligne_titre.addWidget(self._detail_titre)
+        vb.addWidget(self._bilan_titre)
+        self._carte_bilan_expl = _texte_pedagogique()
+        vb.addWidget(self._carte_bilan_expl)
+        lv.addWidget(self._encadre_bilan)
+        self._encadre_bilan.setVisible(False)
 
-        # Fil d'Ariane (sommaire masqué) : « précédente | actuelle | suivante ».
-        # Le sommaire masqué fait perdre le repère qu'offrait la liste — ce fil
-        # le remplace sans reprendre toute la largeur. Titre courant jamais
-        # tronqué (voir _ajuster_fil_ariane) : c'est la seule information que
-        # cette rangée ne peut pas se permettre de perdre.
-        self._fil_ariane = QWidget()
-        self._fil_layout = fil = QHBoxLayout(self._fil_ariane)
-        fil.setContentsMargins(0, 0, 0, 0)
-        fil.setSpacing(6)
-
-        self._fil_bloc_prec = QWidget()
-        hp = QHBoxLayout(self._fil_bloc_prec)
-        hp.setContentsMargins(0, 0, 0, 0)
-        hp.setSpacing(4)
-        self._fil_prec = QLabel()
-        self._fil_prec.setStyleSheet(f"color:{COLORS['text_light']}; font-size:12px;")
-        hp.addWidget(self._fil_prec)
-        self._fil_prec_opt = QLabel("(optionnelle)")
-        self._fil_prec_opt.setStyleSheet(f"color:{COLORS['text_light']}; font-size:10px;")
-        hp.addWidget(self._fil_prec_opt)
-        sep_prec = QLabel("│")
-        sep_prec.setStyleSheet(f"color:{COLORS['border']};")
-        hp.addWidget(sep_prec)
-        fil.addWidget(self._fil_bloc_prec)
-
-        self._fil_actuelle = QLabel()
-        self._fil_actuelle.setStyleSheet(
-            f"color:{COLORS['text_primary']}; font-weight:600; font-size:13px;"
+        # ── Tête de lecture : l'essentiel (ou, sans essentiel, l'explication),
+        # sans cadre, un peu plus grand que le reste.
+        self._essentiel_expl = _texte_pedagogique()
+        self._essentiel_expl.setStyleSheet(
+            _STYLE_ZONE_MARKDOWN.replace("font-size:14px", f"font-size:{FONT_PT_MOYEN}px")
         )
-        fil.addWidget(self._fil_actuelle)
-        self._fil_actuelle_opt = QLabel("(optionnelle)")
-        self._fil_actuelle_opt.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:10px;")
-        fil.addWidget(self._fil_actuelle_opt)
+        lv.addWidget(self._essentiel_expl)
 
-        self._fil_bloc_suiv = QWidget()
-        hs = QHBoxLayout(self._fil_bloc_suiv)
-        hs.setContentsMargins(0, 0, 0, 0)
-        hs.setSpacing(4)
-        self._fil_sep_suiv = sep_suiv = QLabel("│")
-        sep_suiv.setStyleSheet(f"color:{COLORS['border']};")
-        hs.addWidget(sep_suiv)
-        self._fil_suiv = QLabel()
-        self._fil_suiv.setStyleSheet(f"color:{COLORS['text_light']}; font-size:12px;")
-        hs.addWidget(self._fil_suiv)
-        self._fil_suiv_opt = QLabel("(optionnelle)")
-        self._fil_suiv_opt.setStyleSheet(f"color:{COLORS['text_light']}; font-size:10px;")
-        hs.addWidget(self._fil_suiv_opt)
-        fil.addWidget(self._fil_bloc_suiv)
-
-        self._fil_ariane.setVisible(False)
-        ligne_titre.addWidget(self._fil_ariane)
-
-        ligne_titre.addStretch(1)
-        vd.addLayout(ligne_titre)
-
-        self._scroll_area = QScrollArea()
-        self._scroll_area.setWidgetResizable(True)
-        self._scroll_area.setFrameShape(QFrame.NoFrame)
-        self._scroll_area.setStyleSheet("QScrollArea { background:transparent; }")
-        
-        contenu_scroll = QWidget()
-        v_scroll = QVBoxLayout(contenu_scroll)
-        v_scroll.setContentsMargins(0, 0, 0, 0)
-        v_scroll.setSpacing(10)
-
-        # ── Bloc 1 : essentiel (toujours visible si rempli, jamais replié) ──
-        self._carte_essentiel, self._essentiel_expl = _construire_bandeau_verrouille(
-            "L'essentiel"
-        )
-        self._carte_essentiel.setVisible(False)
-        v_scroll.addWidget(self._carte_essentiel)
-
-        # ── Bloc 2a : explication seule (parcours sans `essentiel`) ──────
-        # Pas de bandeau ici : ce chemin n'a rien à replier, c'est tout le
-        # texte de l'étape d'un bloc — un cadre autour n'ajouterait rien.
-        self._explication_native = _texte_pedagogique()
-        self._explication_native.setVisible(False)
-        v_scroll.addWidget(self._explication_native)
-
-        # ── Bloc 2 : ce qui va se passer (commandes), juste après l'essentiel ─
-        # Remonté au-dessus de « En détail » : au moment d'appuyer sur « Exécuter »,
-        # la commande doit être sous les yeux, pas au bout d'un long texte.
-        # Pas de zone de défilement propre : toute la colonne défile déjà, un
-        # second ascenseur au milieu serait une gêne. Chaque commande garde son
-        # ascenseur HORIZONTAL (monospace sans retour à la ligne). L'indice
-        # (nombre de commandes, « — sensible ») est posé par `_maj_detail_cmds`,
-        # seul endroit qui connaît le contenu réel de l'étape affichée.
-        self._carte_commandes = CarteRepliable("Ce qui va se passer", deplie=True)
+        # ── Onglets à la place des cartes repliables empilées. Barre d'onglets +
+        # pile dont la hauteur suit l'onglet affiché : pas de défilement dans le
+        # défilement, la page entière défile.
+        self._onglets = QTabBar()
+        self._onglets.setExpanding(False)
+        self._onglets.setUsesScrollButtons(True)
+        self._onglets.setDrawBase(False)
+        self._pile_onglets = DynamicStackedWidget()
+        self._detail_expl_carte = _texte_pedagogique()
         self._cmds_container = QWidget()
         v_cmds = QVBoxLayout(self._cmds_container)
         v_cmds.setContentsMargins(0, 0, 0, 0)
         v_cmds.setSpacing(4)
-        self._carte_commandes.ajouter(self._cmds_container)
-        self._carte_commandes.setVisible(False)
-        v_scroll.addWidget(self._carte_commandes)
-
-        # ── Bloc 2b : détail en carte repliable (si essentiel présent) ───
-        self._carte_detail = CarteRepliable("En détail", deplie=True)
-        self._detail_expl_carte = _texte_pedagogique()
-        self._carte_detail.ajouter(self._detail_expl_carte)
-        self._carte_detail.setVisible(False)
-        v_scroll.addWidget(self._carte_detail)
-
-        # ── Bloc 3 : pour aller plus loin (replié par défaut) ────────────
-        self._carte_plus_loin = CarteRepliable("Pour aller plus loin", deplie=False)
-        self._plus_loin_expl = _texte_pedagogique()
-        self._carte_plus_loin.ajouter(self._plus_loin_expl)
-        self._carte_plus_loin.setVisible(False)
-        v_scroll.addWidget(self._carte_plus_loin)
-
-        self._carte_blocs = CarteRepliable("À coller manuellement", deplie=True)
         self._blocs_container = QWidget()
         v_blocs = QVBoxLayout(self._blocs_container)
         v_blocs.setContentsMargins(0, 0, 0, 0)
         v_blocs.setSpacing(6)
-        self._carte_blocs.ajouter(self._blocs_container)
-        self._carte_blocs.setVisible(False)
-        v_scroll.addWidget(self._carte_blocs)
-
-        # ── Bloc 5 : aide en cas d'échec ─────────────────────────────────
-        # Visible et repliée dès que l'étape a une aide (pas seulement si elle
-        # a déjà échoué) : « on sait que ce recours existe » vaut mieux que de
-        # le découvrir la première fois en pleine panne. `_maj_detail_boutons`
-        # la déplie automatiquement sur ECHOUEE — décision prise avec Yannis
-        # le 27/08/2026 (brique lisibilité, point 3).
-        self._carte_echec = CarteRepliable("Si ça échoue", deplie=False, niveau="probleme")
+        self._plus_loin_expl = _texte_pedagogique()
         self._carte_echec_expl = _texte_pedagogique()
-        self._carte_echec.ajouter(self._carte_echec_expl)
-        self._carte_echec.setVisible(False)
-        v_scroll.addWidget(self._carte_echec)
-
-        # ── Bloc 6 : bilan (succès / déjà fait) ─────────────────────────
-        self._carte_bilan = CarteRepliable(
-            "Ce qui vient de se passer", deplie=True, niveau="reussite"
-        )
-        self._carte_bilan_expl = _texte_pedagogique()
-        self._carte_bilan.ajouter(self._carte_bilan_expl)
-        self._carte_bilan.setVisible(False)
-        v_scroll.addWidget(self._carte_bilan)
-
-        v_scroll.addStretch(1)
+        # Un onglet = une clé (`_ONGLET_*`), qui est aussi le rang de sa page dans
+        # la pile. Les onglets sans contenu ne sont pas créés (voir `_poser_onglets`).
+        for rang, contenu_onglet in enumerate((
+            self._detail_expl_carte,
+            self._cmds_container,
+            self._blocs_container,
+            self._plus_loin_expl,
+            self._carte_echec_expl,
+        )):
+            # Chaque page est enveloppée : sa hauteur (celle de son contenu) passe
+            # alors par un layout, que la pile sait lire.
+            enveloppe = QWidget()
+            ve = QVBoxLayout(enveloppe)
+            ve.setContentsMargins(0, GAP, 0, 0)
+            ve.addWidget(contenu_onglet)
+            ve.addStretch(1)
+            self._pile_onglets.addWidget(enveloppe)
+            assert rang == self._pile_onglets.count() - 1
+        self._onglets.currentChanged.connect(self._sur_onglet)
+        self._onglets.tabBarClicked.connect(self._sur_onglet_clique)
+        self._onglet_prefere = _ONGLET_POURQUOI
+        self._onglets_poses: list[tuple[int, str]] = []   # (clé, libellé) affichés
+        self._onglets_contenu: dict[int, str] = {}        # rempli par `_maj_detail`
+        lv.addWidget(self._onglets)
+        lv.addWidget(self._pile_onglets)
+        lv.addStretch(1)
 
         # Tous les textes pédagogiques passent leurs liens par la page : les
-        # `lexique:` ouvrent le panneau, le web part vers le navigateur — y
-        # compris ceux du panneau lui-même (renvois entre définitions).
+        # `lexique:` ouvrent le panneau, le web part vers le navigateur.
         for zone in (
             self._essentiel_expl,
-            self._explication_native,
             self._detail_expl_carte,
             self._plus_loin_expl,
             self._carte_echec_expl,
             self._carte_bilan_expl,
-            self._lexique_expl,
         ):
             self._brancher_lexique(zone)
+            # Sans marge de document : le texte s'aligne sur le titre de l'étape.
+            zone.document().setDocumentMargin(0)
 
-        # Largeur de lecture bornée : sur un grand écran, la colonne de détail
-        # peut dépasser 1100 px et étirer les lignes de texte bien au-delà du
-        # confortable (~65-85 caractères) — constaté le 27/08/2026. `contenu_scroll`
-        # est plafonné et casé à gauche dans un conteneur qui, lui, prend toute
-        # la largeur disponible (sinon la zone de défilement le recentrerait).
-        contenu_scroll.setMaximumWidth(820)
+        # Largeur de lecture bornée (~65-85 caractères par ligne), calée à gauche.
+        contenu.setMaximumWidth(_LARGEUR_LECTURE)
         enveloppe = QWidget()
         h_enveloppe = QHBoxLayout(enveloppe)
         h_enveloppe.setContentsMargins(0, 0, 0, 0)
-        h_enveloppe.addWidget(contenu_scroll, 1)
-        self._scroll_area.setWidget(enveloppe)
+        h_enveloppe.addWidget(contenu, 1)
+        return enveloppe
 
-        barre_widget = QWidget()
-        barre = FlowLayout(barre_widget, marge=0, espacement=8)
+    def _poser_onglets(self, onglets: list[tuple[int, str]]) -> None:
+        """Recrée la barre d'onglets si la liste (clé, libellé) a changé.
 
-        self._btn_precedent = QPushButton("◀ Précédent")
+        Plutôt que masquer des onglets (`setTabVisible`) : un onglet masqué
+        laissait un trou à sa place dans la barre stylée (constaté le 24/12/2026).
+        """
+        if onglets == self._onglets_poses:
+            return
+        self._onglets_poses = list(onglets)
+        self._onglets.blockSignals(True)
+        while self._onglets.count():
+            self._onglets.removeTab(0)
+        for cle, libelle in onglets:
+            self._onglets.setTabData(self._onglets.addTab(libelle), cle)
+        self._onglets.blockSignals(False)
+        self._onglets.setVisible(bool(onglets))
+        self._pile_onglets.setVisible(bool(onglets))
+
+    def _cles_onglets(self) -> list[int]:
+        return [cle for cle, _libelle in self._onglets_poses]
+
+    def _sur_onglet(self, rang: int) -> None:
+        if rang >= 0:
+            self._pile_onglets.setCurrentIndex(self._onglets.tabData(rang))
+
+    def _sur_onglet_clique(self, rang: int) -> None:
+        """Choix de l'utilisateur : retenu d'une étape à l'autre (qui lit les
+        commandes avant d'exécuter veut les retrouver à l'étape suivante)."""
+        if rang >= 0:
+            self._onglet_prefere = self._onglets.tabData(rang)
+
+    def _choisir_onglet(self, echec: bool = False) -> None:
+        """Onglet affiché : « Si ça échoue » sur un échec qu'on vient de vivre,
+        sinon le dernier choisi s'il existe pour cette étape, sinon le premier."""
+        cles = self._cles_onglets()
+        if not cles:
+            return
+        if echec and _ONGLET_ECHEC in cles:
+            cible = _ONGLET_ECHEC
+        elif self._onglet_prefere in cles:
+            cible = self._onglet_prefere
+        else:
+            cible = cles[0]
+        self._onglets.setCurrentIndex(cles.index(cible))
+        self._pile_onglets.setCurrentIndex(cible)
+
+    def _montrer_onglet(self, cle: int) -> None:
+        """Ouvre un onglet sur demande (« Lire l'aide ») et le fait voir."""
+        cles = self._cles_onglets()
+        if cle not in cles:
+            return
+        self._onglets.setCurrentIndex(cles.index(cle))
+        QTimer.singleShot(0, lambda: self._scroll_area.ensureWidgetVisible(self._onglets, 0, 40))
+
+    # ------------------------------------------------------------ barre d'action
+    def _build_barre_action(self) -> QFrame:
+        """Barre d'action collée en bas : « ‹ », ce que fait le bouton (une
+        ligne élidée, texte complet en info-bulle), les boutons selon l'état —
+        un seul bouton plein —, « › ». Contenu décidé par la règle pure
+        `core.presentation_etape.barre_action`."""
+        barre = QFrame()
+        barre.setObjectName("barreAction")
+        self._barre_action = barre
+        self._couleur_barre = ""
+        h = QHBoxLayout(barre)
+        h.setContentsMargins(8, 6, 8, 6)
+        h.setSpacing(8)
+        self._lay_barre_action = h
+
+        self._btn_precedent = QPushButton("‹")
         apply_button_style_to_widget(self._btn_precedent, "secondary")
-        self._btn_precedent.setToolTip("Accéder à l'étape précédente")
+        self._btn_precedent.setToolTip("Étape précédente")
+        self._btn_precedent.setFixedWidth(36)
         self._btn_precedent.clicked.connect(self._etape_precedente)
-        barre.addWidget(self._btn_precedent)
+        h.addWidget(self._btn_precedent)
 
-        self._chk_manuelle = QCheckBox("C'est fait")
-        self._chk_manuelle.toggled.connect(self._cocher_manuelle)
-        barre.addWidget(self._chk_manuelle)
+        self._lbl_icone_barre = QLabel("")
+        self._lbl_icone_barre.setFixedWidth(18)
+        self._lbl_icone_barre.setAlignment(Qt.AlignCenter)
+        h.addWidget(self._lbl_icone_barre)
+        self._lbl_resume = _LabelElide("")
+        self._lbl_resume.setStyleSheet(f"color:{COLORS['text_primary']}; border:none; background:transparent;")
+        h.addWidget(self._lbl_resume, 1)
+        self._progres_barre = QProgressBar()
+        self._progres_barre.setRange(0, 0)          # indéterminée tant que le moteur ne compte pas
+        self._progres_barre.setTextVisible(False)
+        self._progres_barre.setFixedSize(72, 6)
+        h.addWidget(self._progres_barre)
+        self._progres_barre.setVisible(False)
 
-        # Seul moyen, pour une étape manuelle, d'atteindre Etat.ECHOUEE : sans
-        # lui, `aide_echec` ne s'affiche JAMAIS sur ce type d'étape — `executer()`
-        # (core/parcours.py) court-circuite les étapes manuelles avant d'atteindre
-        # `_exec_verification`, seul autre chemin vers ECHOUEE. Réversible en
-        # cochant « C'est fait » ensuite, comme pour toute étape.
-        self._btn_echec_manuelle = QPushButton("Ça n'a pas marché")
-        apply_button_style_to_widget(self._btn_echec_manuelle, "secondary")
-        self._btn_echec_manuelle.clicked.connect(self._signaler_echec_manuelle)
-        barre.addWidget(self._btn_echec_manuelle)
+        self._boutons_barre: dict[str, QPushButton] = {}
+        self._style_boutons_barre: dict[str, str] = {}
+        for role in _ROLES_BARRE:
+            bouton = QPushButton("")
+            bouton.clicked.connect(lambda _=False, r=role: self._sur_bouton_barre(r))
+            h.addWidget(bouton)
+            bouton.setVisible(False)
+            self._boutons_barre[role] = bouton
 
-        self._btn_verifier = QPushButton("Vérifier")
-        apply_button_style_to_widget(self._btn_verifier, "secondary")
-        self._btn_verifier.clicked.connect(self._verifier_courante)
-        barre.addWidget(self._btn_verifier)
-
-        self._btn_executer = QPushButton("Exécuter")
-        apply_button_style_to_widget(self._btn_executer, "primary")
-        self._btn_executer.clicked.connect(self._executer_courante)
-        barre.addWidget(self._btn_executer)
-
-        self._btn_passer = QPushButton("Passer")
-        apply_button_style_to_widget(self._btn_passer, "secondary")
-        self._btn_passer.clicked.connect(self._passer_courante)
-        barre.addWidget(self._btn_passer)
-
-        self._btn_suivant = QPushButton("Suivant ▶")
+        self._btn_suivant = QPushButton("›")
         apply_button_style_to_widget(self._btn_suivant, "secondary")
-        self._btn_suivant.setToolTip("Accéder à l'étape suivante")
+        self._btn_suivant.setToolTip("Étape suivante")
+        self._btn_suivant.setFixedWidth(36)
         self._btn_suivant.clicked.connect(self._etape_suivante)
-        barre.addWidget(self._btn_suivant)
+        h.addWidget(self._btn_suivant)
+        self._maj_style_barre(COLORS["primary"])
+        return barre
 
-        # La console n'est plus plafonnée : Yannis l'a jugée trop importante
-        # pour rester cachée à un moment, un logiciel qui sert à APPRENDRE
-        # gagne à montrer ce que le serveur répond (27/08/2026, brique
-        # lisibilité). Elle vit dans un `QSplitter` avec le bas de la colonne
-        # (barre d'action + console) : l'utilisateur choisit lui-même combien
-        # de place elle prend, et `setCollapsible(1, False)` l'empêche de
-        # disparaître en glissant la poignée à fond.
-        self._bas_droite = QWidget()
-        self._v_bas_droite = QVBoxLayout(self._bas_droite)
-        self._v_bas_droite.setContentsMargins(0, 0, 0, 0)
-        self._v_bas_droite.setSpacing(8)
-
-        # Ruban d'action : ce que le bouton va faire, en mots, collé aux boutons.
-        # Les commandes elles-mêmes sont dans la zone défilante, souvent hors
-        # écran au moment d'appuyer sur « Exécuter » ; leurs `legende` (une phrase
-        # chacune) voyagent donc jusqu'ici. Rempli par `_maj_ruban`.
-        self._ruban = QFrame()
-        self._ruban.setObjectName("rubanAction")
-        # Titre et texte : l'un sous l'autre, ou sur UNE ligne quand ils y tiennent
-        # (`_agencer_zone_action`) — une ligne de moins à l'écran.
-        v_ruban = QBoxLayout(QBoxLayout.TopToBottom, self._ruban)
-        self._lay_ruban = v_ruban
-        v_ruban.setContentsMargins(12, 6, 12, 6)
-        v_ruban.setSpacing(6)
-        self._ruban_titre = QLabel("")
-        self._ruban_titre.setStyleSheet(
-            f"color:{COLORS['text_primary']}; font-weight:700; border:none; background:transparent;"
+    def _maj_style_barre(self, couleur: str) -> None:
+        if couleur == self._couleur_barre:
+            return
+        self._couleur_barre = couleur
+        self._barre_action.setStyleSheet(
+            f"#barreAction {{ background:{COLORS['card_bg']}; "
+            f"border:1px solid {COLORS['border']}; border-left:{BORDURE_ACCENT}px solid {couleur}; "
+            f"border-radius:{RADIUS}px; }}"
         )
-        v_ruban.addWidget(self._ruban_titre, 0, Qt.AlignTop)
-        self._ruban_texte = QLabel("")
-        self._ruban_texte.setTextFormat(Qt.RichText)
-        self._ruban_texte.setWordWrap(True)
-        self._ruban_texte.setStyleSheet(
-            f"color:{COLORS['text_primary']}; border:none; background:transparent;"
+
+    def _sur_bouton_barre(self, role: str) -> None:
+        if role == "passer":
+            self._passer_courante()
+        elif role == "echec_manuelle":
+            self._signaler_echec_manuelle()
+        elif role == "verifier":
+            self._verifier_courante()
+        elif role in ("executer", "reessayer"):
+            self._executer_courante()
+        elif role == "cocher":
+            self._cocher_manuelle(True)
+        elif role == "decocher":
+            self._cocher_manuelle(False)
+        elif role == "arreter":
+            self._arreter_courante()
+        elif role == "suivant":
+            self._etape_suivante()
+        elif role == "copier_bilan":
+            self._copier_bilan()
+        elif role == "lire_aide":
+            self._montrer_onglet(_ONGLET_ECHEC)
+        elif role == "arreter_enchainement":
+            self._stop_enchainement(
+                "Enchaînement arrêté à votre demande : l'étape en cours, s'il y en a "
+                "une, va jusqu'au bout."
+            )
+
+    def _copier_bilan(self) -> None:
+        etape = self._etape_courante_obj()
+        if etape is None or not etape.bilan:
+            return
+        QGuiApplication.clipboard().setText(self._substituer(etape, etape.bilan))
+        bouton = self._boutons_barre["copier_bilan"]
+        bouton.setText("Copié ✓")
+        QTimer.singleShot(1500, lambda: bouton.setText("Copier le bilan"))
+
+    # ---------------------------------------------------------------- lexique
+    def _build_panneau_lexique(self) -> QFrame:
+        """Panneau Lexique (brique 35), unique et réutilisé : à droite de la
+        lecture sur une page très large, sinon juste au-dessus de la barre
+        d'action. Fermable ; jamais de dialogue modal."""
+        cadre = QFrame()
+        cadre.setObjectName("panneauLexique")
+        cadre.setStyleSheet(
+            f"#panneauLexique {{ background:{COLORS['bg_alt']}; "
+            f"border:1px solid {COLORS['border']}; border-left:{BORDURE_ACCENT}px solid {COLORS['info']}; "
+            f"border-radius:{RADIUS}px; }}"
         )
-        v_ruban.addWidget(self._ruban_texte, 1)
+        v = QVBoxLayout(cadre)
+        v.setContentsMargins(12, 6, 8, 8)
+        v.setSpacing(2)
+        tete = QHBoxLayout()
+        self._lbl_lexique_titre = QLabel("Lexique")
+        self._lbl_lexique_titre.setStyleSheet(
+            f"color:{COLORS['info']}; font-weight:700; border:none; background:transparent;"
+        )
+        tete.addWidget(self._lbl_lexique_titre, 1)
+        fermer = QPushButton("×")
+        apply_button_style_to_widget(fermer, "subtle")
+        fermer.setToolTip("Fermer le lexique")
+        fermer.clicked.connect(self._fermer_lexique)
+        tete.addWidget(fermer)
+        v.addLayout(tete)
+        # Défilement propre (la définition peut être longue) : ce panneau n'est
+        # jamais dans la zone de lecture qui défile, pas de double ascenseur.
+        self._lexique_expl = QTextBrowser()
+        self._lexique_expl.setFrameShape(QFrame.NoFrame)
+        self._lexique_expl.setStyleSheet(_STYLE_ZONE_MARKDOWN)
+        self._lexique_expl.document().setDefaultStyleSheet(_MARKDOWN_CSS)
+        self._lexique_expl.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._brancher_lexique(self._lexique_expl)
+        # Hauteur bornée à la définition : une définition courte ne réserve pas
+        # un grand panneau vide au-dessus de la barre d'action.
+        self._lexique_expl.document().documentLayout().documentSizeChanged.connect(
+            lambda taille: self._lexique_expl.setMaximumHeight(int(taille.height()) + 12)
+        )
+        v.addWidget(self._lexique_expl, 1)
+        return cadre
 
-        # Ruban et boutons forment une « zone d'action » : l'un sous l'autre, ou
-        # côte à côte quand le ruban tient sur une ligne ET que la largeur le permet.
-        self._zone_action = QWidget()
-        self._lay_action = QBoxLayout(QBoxLayout.TopToBottom, self._zone_action)
-        self._lay_action.setContentsMargins(0, 0, 0, 0)
-        self._lay_action.setSpacing(8)
-        self._lay_action.addWidget(self._ruban, 1)
-        self._lay_action.addWidget(barre_widget, 0)
-        self._barre_actions = barre_widget
-        self._largeur_ruban = 0       # largeur naturelle du ruban sur une ligne
-        self._v_bas_droite.addWidget(self._zone_action)
-        self._couleur_ruban = ""
-        self._maj_style_ruban(COLORS["primary"])
-
-        self._principal_courant = ""   # bouton mis en avant (voir _maj_ruban)
-        self._carte_prioritaire = None  # carte montée en tête de détail (voir _placer_carte_prioritaire)
-        self._v_scroll = v_scroll
-
-        self._console = StreamConsole()
-        self._console.setMinimumHeight(110)
-        self._v_bas_droite.addWidget(self._console, 1)
-
-        # Console repliée au repos : une ligne (état + dernière ligne reçue) tant
-        # que rien ne se passe, dépliée d'elle-même dès qu'une commande tourne.
-        # Voir `_montrer_console_auto` / `_planifier_repli` / `_appliquer_repli_console`.
-        self._console.activer_repli()
-        self._console.bascule_demandee.connect(self._on_bascule_console)
-        self._console_replie = True          # état voulu (hors mode « console à gauche »)
-        self._console_epinglee = False       # dépliée à la main, ou après un échec : on n'y touche pas
-        self._console_ouverte_auto = False   # dépliée par l'appli : elle la replie après coup
-        self._hauteur_console = 0            # hauteur dépliée, à restaurer
-        self._timer_repli = QTimer(self)
-        self._timer_repli.setSingleShot(True)
-        self._timer_repli.timeout.connect(self._replier_si_inactif)
-
-        self._split_droite = QSplitter(Qt.Vertical)
-        self._split_droite.addWidget(self._scroll_area)
-        self._split_droite.addWidget(self._bas_droite)
-        self._split_droite.setCollapsible(0, False)
-        self._split_droite.setCollapsible(1, False)
-        self._split_droite.setStretchFactor(0, 3)
-        self._split_droite.setStretchFactor(1, 2)
-        # Proportion de départ explicite : sans elle, un QSplitter se répartit
-        # selon le sizeHint de ses enfants — celui de la console (StreamConsole)
-        # dépasse largement celui d'un ScrollArea vide, qui se retrouve écrasé
-        # à l'ouverture (constaté le 27/08/2026). Valeurs en ratio, pas en
-        # pixels réels : Qt les met à l'échelle de la largeur disponible.
-        self._split_droite.setSizes([620, 260])
-        vd.addWidget(self._split_droite, 1)
-        # Les tailles réelles n'existent qu'une fois la page affichée.
-        QTimer.singleShot(0, self._appliquer_repli_console)
-        split.addWidget(droite)
-
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 5)
-        return split
-
-    # ======================================================================
-    #                        SOMMAIRE (bouton ◀/▶) / AGENCEMENT
-    # ======================================================================
-    def _basculer_sommaire(self) -> None:
-        """Bouton ☰ : montre/masque la colonne des étapes (voir _appliquer_agencement)."""
-        if self._sommaire_visible:
-            self._tailles_sommaire_ouvert = self._split_corps.sizes()
-        self._sommaire_visible = not self._sommaire_visible
+    def _montrer_presentation(self) -> None:
+        """Présentation du parcours (sa description, montrée autrefois sur
+        « Préparer »), dans le panneau du lexique : rien ne cache la lecture."""
+        courant = self._parcours_courant()
+        if courant is None:
+            return
+        parcours = courant[0]
+        self._lbl_lexique_titre.setText(f"Présentation — {titre_sans_numero(parcours.titre)}")
+        self._lexique_expl.setHtml(render_markdown(parcours.description))
+        self._lexique_ouvert = True
         self._appliquer_agencement()
 
+    def _fermer_lexique(self) -> None:
+        self._lexique_ouvert = False
+        self._appliquer_agencement()
+
+    # ======================================================================
+    #                    AGENCEMENT : UNE SEULE RÈGLE, LA LARGEUR
+    # ======================================================================
     def _appliquer_agencement(self) -> None:
-        """Replace liste/console selon l'état du sommaire × la largeur de la fenêtre.
+        """Rail ou tiroir, lexique à droite ou en bas, barre du haut complète
+        ou compacte, taille du titre : tout découle de la largeur de la page
+        (`core.presentation_etape.agencement`). Appelée à chaque
+        redimensionnement et quand le lexique s'ouvre ou se ferme."""
+        if not hasattr(self, "_rail"):
+            return
+        ag = agencement(self.width())
 
-        Sommaire visible : agencement d'origine (liste | détail + console, cette
-        dernière dans le `QSplitter` vertical `_split_droite`). Masqué sur un
-        grand écran (largeur ≥ `_SEUIL_GRAND_ECRAN`) : la console quitte ce
-        splitter pour prendre la colonne ENTIÈRE que le sommaire libère plutôt
-        que de rester tassée sous le détail — elle montre déjà ce que le
-        sommaire ferait perdre en repère (les commandes en cours), et ça rend
-        au détail (texte + code) toute la hauteur, qui lui manque plus que la
-        largeur. Masqué sur un écran étroit : la console reste sous le détail
-        (toujours visible, jamais réduite à zéro — `setCollapsible(1, False)`),
-        seule la colonne des étapes disparaît.
+        # Rail : colonne de gauche, ou tiroir.
+        if ag.rail and self._rail.parent() is not self._colonne_rail:
+            self._slot_tiroir.removeWidget(self._rail)
+            self._slot_rail.addWidget(self._rail)
+            self._fermer_tiroir()
+        elif not ag.rail and self._rail.parent() is self._colonne_rail:
+            self._slot_rail.removeWidget(self._rail)
+            self._slot_tiroir.addWidget(self._rail)
+        self._colonne_rail.setVisible(ag.rail)
+        self._btn_etapes.setVisible(not ag.rail)
+        self._lbl_prog.setVisible(ag.rail)
 
-        Appelée au clic du bouton ◀/▶, et — tant que le sommaire reste masqué —
-        à chaque redimensionnement (`resizeEvent`) pour basculer automatiquement
-        en franchissant le seuil.
-        """
-        grand_ecran = self.width() >= _SEUIL_GRAND_ECRAN
-        console_a_gauche = (not self._sommaire_visible) and grand_ecran
+        # Barre du haut : sur une page étroite, deux actions passent dans « ⋯ ».
+        self._btn_tout.setVisible(ag.barre_complete)
+        self._btn_enchainer.setVisible(ag.barre_complete)
 
-        if console_a_gauche and self._console.parent() is not self._page_console:
-            self._v_bas_droite.removeWidget(self._console)
-            self._page_console_layout.addWidget(self._console, 1)
-            # Le bas de la colonne de droite (barre d'action) n'a plus besoin
-            # que de sa hauteur naturelle : tout le reste revient au détail.
-            total = sum(self._split_droite.sizes()) or 1000
-            self._split_droite.setSizes([total, 1])
-            self._appliquer_repli_console()
-        elif not console_a_gauche and self._console.parent() is not self._bas_droite:
-            self._page_console_layout.removeWidget(self._console)
-            self._v_bas_droite.addWidget(self._console, 1)
-            self._appliquer_repli_console()
+        # Lexique : à droite (page très large) ou au-dessus de la barre d'action.
+        panneau = self._panneau_lexique
+        if ag.lexique_a_droite and panneau.parent() is not self._colonne_lexique:
+            self._slot_lexique_bas.removeWidget(panneau)
+            self._slot_lexique_droite.insertWidget(0, panneau, 1)
+        elif not ag.lexique_a_droite and panneau.parent() is self._colonne_lexique:
+            self._slot_lexique_droite.removeWidget(panneau)
+            self._slot_lexique_bas.addWidget(panneau)
+        panneau.setMaximumHeight(16777215 if ag.lexique_a_droite else _HAUTEUR_LEXIQUE_BAS)
+        panneau.setVisible(self._lexique_ouvert)
+        self._colonne_lexique.setVisible(ag.lexique_a_droite and self._lexique_ouvert)
 
-        self._gauche_stack.setCurrentWidget(
-            self._page_console if console_a_gauche else self._page_sommaire
-        )
-
-        if self._sommaire_visible:
-            self._split_corps.setSizes(self._tailles_sommaire_ouvert or [300, 700])
-        elif console_a_gauche:
-            total = sum(self._split_corps.sizes()) or 1000
-            self._split_corps.setSizes([total // 3, total - total // 3])
-        else:
-            self._split_corps.setSizes([0, sum(self._split_corps.sizes())])
-
-        # « Préparer » suit la colonne qui reste visible.
-        if self._sommaire_visible != self._connexion_a_gauche:
-            ancien, nouveau = (
-                (self._slot_connexion_droite, self._slot_connexion_gauche)
-                if self._sommaire_visible
-                else (self._slot_connexion_gauche, self._slot_connexion_droite)
+        if ag.taille_titre != self._taille_titre:
+            self._taille_titre = ag.taille_titre
+            self._detail_titre.setStyleSheet(
+                f"color:{COLORS['text_primary']}; font-size:{ag.taille_titre}px; "
+                "font-weight:700;"
             )
-            ancien.removeWidget(self._bloc_entete)
-            nouveau.addWidget(self._bloc_entete)
-            self._connexion_a_gauche = self._sommaire_visible
-            # La flèche du sommaire suit : à droite du compteur d'étapes quand la
-            # colonne est là, en tête de la colonne de détail quand elle est masquée
-            # (c'est alors le seul moyen de la rouvrir).
-            if self._sommaire_visible:
-                self._ligne_titre.removeWidget(self._btn_sommaire)
-                self._ligne_prog.addWidget(self._btn_sommaire)
-            else:
-                self._ligne_prog.removeWidget(self._btn_sommaire)
-                self._ligne_titre.insertWidget(0, self._btn_sommaire)
-
-        self._btn_sommaire.setText("◀" if self._sommaire_visible else "▶")
-        self._btn_sommaire.setToolTip(
-            "Masquer le sommaire des étapes"
-            if self._sommaire_visible
-            else "Afficher le sommaire des étapes"
-        )
-
-        # Titre discret (sommaire visible, la liste donne déjà le contexte) ou
-        # fil d'Ariane (sommaire masqué, voir _ajuster_fil_ariane).
-        self._detail_titre.setVisible(self._sommaire_visible)
-        self._fil_ariane.setVisible(not self._sommaire_visible)
-        self._ajuster_fil_ariane()
+        self._placer_tiroir()
 
     # ======================================================================
     #                        CONSOLE REPLIÉE AU REPOS
     # ======================================================================
     def _appliquer_repli_console(self) -> None:
-        """Pose la console selon l'état voulu (`_console_replie`) et sa place.
+        """Pose la console selon l'état voulu (`_console_replie`).
 
-        Repliée : seul son en-tête reste (état, dernière ligne, Stop), la zone de
-        lecture récupère le reste de la colonne. Dépliée : hauteur d'avant le repli,
-        ou 40 % de la colonne la première fois. Dans la colonne de gauche (sommaire
-        masqué sur grand écran), elle a toute la place : jamais repliée là.
-        """
-        a_gauche = self._console.parent() is self._page_console
-        replie = self._console_replie and not a_gauche
-        self._console.set_repli_visible(not a_gauche)
+        Repliée : une ligne (état, dernière ligne reçue, « Afficher ») sous la
+        barre d'action ; la lecture garde toute la hauteur. Dépliée : au-dessus
+        de la barre, à la hauteur d'avant le repli, ou 40 % de la colonne la
+        première fois."""
+        replie = self._console_replie
+        if replie and self._console.parent() is not self._zone_console_bas:
+            self._lay_console_haut.removeWidget(self._console)
+            self._lay_console_bas.addWidget(self._console)
+        elif not replie and self._console.parent() is not self._console_haut:
+            self._lay_console_bas.removeWidget(self._console)
+            self._lay_console_haut.addWidget(self._console)
         self._console.set_replie(replie)
-        self._console.setMinimumHeight(0 if (replie or a_gauche) else 110)
-        poignee = self._split_droite.handle(1)
-        if poignee is not None:
-            poignee.setEnabled(not replie)
-        if a_gauche:
-            return
-        total = sum(self._split_droite.sizes()) or 1000
-        if replie:
-            self._split_droite.setSizes([total, 0])
-        else:
+        self._console.setMinimumHeight(0 if replie else 110)
+        self._console_haut.setVisible(not replie)
+        self._zone_console_bas.setVisible(replie)
+        if not replie:
+            total = sum(self._split_lecture.sizes()) or 600
             haut = self._hauteur_console or total * 2 // 5
-            self._split_droite.setSizes([total - haut, haut])
+            self._split_lecture.setSizes([max(total - haut, 120), haut])
 
     def _poser_repli(self, replie: bool) -> None:
         if replie == self._console_replie:
             return
-        if replie and self._console.parent() is self._bas_droite:
+        if replie and self._console.parent() is self._console_haut:
             # Retient la hauteur choisie, pour la rendre à la prochaine ouverture.
-            self._hauteur_console = self._split_droite.sizes()[1]
+            self._hauteur_console = self._split_lecture.sizes()[1]
         self._console_replie = replie
         self._appliquer_repli_console()
 
@@ -2275,123 +3295,73 @@ class InstallationPage(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._appliquer_agencement_preparer()
-        self._appliquer_agencement_connexions()
-        self._agencer_zone_action()
-        if not self._sommaire_visible:
-            self._appliquer_agencement()
+        self._appliquer_agencement_bibliotheque()
+        self._appliquer_agencement()
 
     # ======================================================================
     #                            PARCOURS / SÉLECTION
     # ======================================================================
-    def _peupler_parcours(self):
-        """Remplit le sélecteur en GROUPANT par catégorie (brique 25).
-
-        Deux sous-titres non sélectionnables séparent l'installation d'un serveur
-        des fiches d'usage, au lieu d'une liste plate où « Base saine » et
-        « Publier un service avec NPM » se mélangeraient. L'id du parcours est porté
-        par la donnée de l'item (`currentData`) : les en-têtes décalent les index,
-        donc on ne se repère plus jamais par le numéro de ligne.
-        """
-        self._combo.blockSignals(True)
-        self._combo.clear()
-        premier_selectionnable = -1
-        for cat_id, cat_titre in _CATEGORIES:
-            groupe = [c for c in self._parcours_charges
-                      if getattr(c[0], "categorie", "installation") == cat_id]
-            if not groupe:
-                continue
-            self._ajouter_entete_combo(cat_titre)
-            for parcours, _etat, _checks in groupe:
-                self._combo.addItem(parcours.titre, parcours.parcours_id)
-                if premier_selectionnable < 0:
-                    premier_selectionnable = self._combo.count() - 1
-        self._combo.blockSignals(False)
-
-        if premier_selectionnable >= 0:
-            self._combo.setCurrentIndex(premier_selectionnable)  # → _changer_parcours
-        else:
-            self._desc.setHtml(render_markdown("_Aucun parcours disponible._"))
-
-    def _ajouter_entete_combo(self, titre: str):
-        """Ajoute un sous-titre de groupe non sélectionnable dans le sélecteur."""
-        self._combo.addItem(titre)
-        idx = self._combo.count() - 1
-        self._combo.setItemData(idx, None)
-        item = self._combo.model().item(idx)
-        if item is not None:
-            item.setEnabled(False)
-            font = item.font()
-            font.setWeight(QFont.DemiBold)
-            item.setFont(font)
-
     def _parcours_courant(self):
-        pid = self._combo.currentData()
-        if pid is None:
-            return None
+        """(Parcours, etat, checks) du parcours ouvert, ou None (aucun encore)."""
         for charge in self._parcours_charges:
-            if charge[0].parcours_id == pid:
+            if charge[0].parcours_id == self._parcours_id_courant:
                 return charge
         return None
 
     # ------------------------------------------------- contrat set_params
     def set_params(self, parcours_id: str = "", **_ignore):
-        """Sélectionne un parcours donné (lien « Guide » d'une autre page, brique 25).
+        """Ouvre un parcours donné (lien « Guide » d'une autre page, brique 25).
 
         `main_window._open_page` appelle cette méthode quand une page ouvre
         Installation & guides sur une fiche précise
         (`open_page("installation", parcours_id="usage_npm")`). Id inconnu →
-        aucun changement, jamais d'erreur.
-
-        Envoie directement sur Dérouler si tout est déjà prêt (connexion(s)
-        déjà établie(s) pour ce parcours) — sinon laisse sur Préparer, où la
-        connexion manquante est visible.
+        aucun changement, jamais d'erreur. Le parcours s'ouvre sur l'écran
+        d'étape — en lecture tant que la connexion n'est pas prête.
         """
-        if not parcours_id:
+        if not parcours_id or parcours_id not in self._catalogue:
             return
-        for i in range(self._combo.count()):
-            if self._combo.itemData(i) == parcours_id:
-                self._combo.setCurrentIndex(i)  # → _changer_parcours
-                break
-        else:
-            return
-        if not doit_revenir_a_preparer(
-            primaire_connecte=self.is_connected(),
-            parcours_multicible=self._est_multicible(),
-            second_connecte=self._second_connecte(),
-            parcours_id=parcours_id,
-        ):
-            self._aller_derouler()
+        self._ouvrir_parcours(parcours_id)
 
-    def _changer_parcours(self, _idx):
+    def _ouvrir_parcours(self, parcours_id: str, etape_id: str = "") -> None:
+        """Clic sur une carte (ou « Reprendre ») : l'écran d'étape du parcours,
+        à `etape_id` si donnée, sinon là où on en était."""
+        if not self._choisir_parcours(parcours_id):
+            return
+        parcours = self._catalogue[parcours_id]
+        if etape_id and any(e.etape_id == etape_id for e in parcours.etapes):
+            self._etape_courante = etape_id
+        self._cliquer_derouler()
+        if etape_id:
+            self._selectionner(etape_id)
+        self._memoriser_reprise()
+        self._proposer_second_serveur()
+
+    def _choisir_parcours(self, parcours_id: str) -> bool:
+        """Rend `parcours_id` courant (l'ancien changement de sélecteur).
+        Faux si l'id est inconnu ou si une commande tourne encore."""
+        if parcours_id not in self._catalogue:
+            return False
+        if parcours_id == self._parcours_id_courant:
+            return True
         # Une commande d'installation déjà lancée continue côté serveur. Ne
         # permettons pas de remplacer son moteur et de mélanger ses signaux avec
         # un autre parcours tant qu'elle n'a pas atteint un état terminal.
         if self._operation_en_cours():
-            ancien_id = self._engine.parcours.parcours_id
-            self._combo.blockSignals(True)
-            for i in range(self._combo.count()):
-                if self._combo.itemData(i) == ancien_id:
-                    self._combo.setCurrentIndex(i)
-                    break
-            self._combo.blockSignals(False)
             show_error(
                 self,
                 "Opération en cours",
                 "Attendez la fin de la commande en cours avant de changer de parcours.",
             )
-            return
-        courant = self._parcours_courant()
-        if courant is None:
-            return
-        parcours, _etat, _checks = courant
-        self._desc.setHtml(render_markdown(parcours.description))
+            return False
+        self._parcours_id_courant = parcours_id
+        parcours = self._catalogue[parcours_id]
+        self._etape_courante = None
+        self._masquer_info()
+        self._verification_globale = None
         self._maj_champs_optionnels(parcours)
         self._voie_detectee = ""
         self._maj_carte_voie(parcours)
-
-        # Empile/onglets + visibilité du second serveur selon le parcours actif.
-        self._appliquer_agencement_connexions()
+        self._maj_visibilite_second()
 
         # Changer de parcours réinitialise le moteur
         self._engine = None
@@ -2400,7 +3370,7 @@ class InstallationPage(QWidget):
             if self._fake:
                 # Chaque parcours factice porte ses propres marqueurs/fixtures.
                 # Une connexion créée pour le parcours précédent ne doit pas
-                # être réutilisée après un changement de sélection.
+                # être réutilisée après un changement de parcours.
                 if self._ssh_second is not None:
                     self._ssh_second.disconnect()
                     self._ssh_second = None
@@ -2409,10 +3379,8 @@ class InstallationPage(QWidget):
                 self._construire_moteur()
         else:
             self._afficher_etapes_vierges(parcours)
-            # En lecture sans connexion, le détail suit le nouveau parcours.
-            if self._lecture_sans_connexion and self._row_to_etape:
-                self._liste.setCurrentRow(min(self._row_to_etape))
         self._maj_disponibilite()
+        return True
 
     # ======================================================================
     #                               CONNEXION
@@ -2443,12 +3411,10 @@ class InstallationPage(QWidget):
         sans explication.
         """
         if getattr(etape, "cible", "primaire") != "primaire" and not self._second_connecte():
-            show_error(
-                self,
-                "Second serveur non connecté",
-                "Cette étape s'exécute sur le second serveur. Renseignez-le puis "
-                "connectez-vous dans l'onglet « Second serveur » (en haut à gauche).",
-            )
+            self._ouvrir_dialogue_connexion("second", (
+                "Cette étape s'exécute sur le second serveur : renseignez-le puis "
+                "connectez-vous, avant de relancer l'étape."
+            ))
             return False
         return True
 
@@ -2511,6 +3477,7 @@ class InstallationPage(QWidget):
         # l'utilisateur ne l'a pas modifiée.
         if hasattr(self, "_in_host"):
             self._appliquer_preremplissage()
+        self._rafraichir_bibliotheque()
 
     def _choisir_cle(self):
         chemin, _ = QFileDialog.getOpenFileName(self, "Choisir une clé privée SSH (serveur principal)")
@@ -2525,8 +3492,11 @@ class InstallationPage(QWidget):
     def _service_pour_parcours(self):
         """Service SSH dédié pour le serveur Primaire (fake à état en simulation)."""
         courant = self._parcours_courant()
-        if self._fake and courant is not None:
-            _parcours, fake_etat, fake_checks = courant
+        if self._fake:
+            # Simulation : TOUJOURS le faux à état, même avant d'avoir ouvert un
+            # parcours (bandeau de la bibliothèque, 24/12/2026) — jamais une
+            # vraie connexion SSH en --fake. Sans parcours, aucun marqueur.
+            fake_etat, fake_checks = (courant[1], courant[2]) if courant is not None else ([], [])
             service = FakeParcoursSsh(fake_etat, fake_checks, self._config)
             self._brancher_service_primaire(service)
             return service
@@ -2541,8 +3511,11 @@ class InstallationPage(QWidget):
     def _service_pour_parcours_second(self):
         """Service SSH dédié pour le second serveur (fake à état en simulation)."""
         courant = self._parcours_courant()
-        if self._fake and courant is not None:
-            _parcours, fake_etat, fake_checks = courant
+        if self._fake:
+            # Simulation : TOUJOURS le faux à état, même avant d'avoir ouvert un
+            # parcours (bandeau de la bibliothèque, 24/12/2026) — jamais une
+            # vraie connexion SSH en --fake. Sans parcours, aucun marqueur.
+            fake_etat, fake_checks = (courant[1], courant[2]) if courant is not None else ([], [])
             service = FakeParcoursSsh(fake_etat, fake_checks, self._config)
             self._brancher_service_secondaire(service)
             return service
@@ -2715,8 +3688,10 @@ class InstallationPage(QWidget):
 
     def _on_etat_connexion(self, etat: str):
         self._btn_connecter.setEnabled(etat != "connexion")
+        self._viser_magasin()
         # « Parcourir le serveur… » de la racine des données suit la connexion.
         self._in_apps_data_root.actualiser_etat()
+        self._etat_primaire = _etat_bandeau(etat)
         if etat == "connecté":
             self._lbl_conn.setText("Connecté")
             self._lbl_conn.setStyleSheet(f"color:{COLORS['success']};")
@@ -2733,8 +3708,14 @@ class InstallationPage(QWidget):
         else:
             self._lbl_conn.setText(etat.capitalize())
         self._maj_disponibilite()
+        if etat == "connecté":
+            self._fermer_dialogue_apres_connexion()
+            self._memoriser_reprise()
+            self._rafraichir_bibliotheque()
+            self._proposer_second_serveur()
 
     def _on_etat_connexion_second(self, etat: str):
+        self._etat_second = _etat_bandeau(etat)
         self._btn_second_connecter.setEnabled(etat != "connexion")
         if etat == "connecté":
             self._lbl_second_conn.setText("Connecté")
@@ -2767,6 +3748,8 @@ class InstallationPage(QWidget):
         else:
             self._lbl_second_conn.setText(etat.capitalize())
         self._maj_disponibilite()
+        if etat == "connecté":
+            self._fermer_dialogue_apres_connexion()
 
     def _sur_refus_auth(self, cible: str) -> None:
         """Ne ressert pas automatiquement un secret SSH que le serveur a refusé."""
@@ -2961,9 +3944,37 @@ class InstallationPage(QWidget):
         # correspond à aucune ligne : l'étape reste à faire.
         self._engine.definir_jeton("__CLE_PC__", self._motif_cle_du_pc())
         self._engine.etat_change.connect(self._on_etat_change)
+        self._engine.etat_change.connect(
+            lambda eid, etat, pid=parcours.parcours_id: self._memoriser_etat(pid, eid, etat)
+        )
+        # État rangé sur le serveur : les constats y partent ; les déclarations
+        # d'une session précédente (« C'est fait » sans check, « Passer ») sont
+        # reprises par le moteur. Le reste n'est qu'affiché : il se revérifie.
+        self._engine.etat_constate.connect(
+            lambda eid, etat, pid=parcours.parcours_id: self._noter_constat(pid, eid, etat)
+        )
+        self._engine.verification_terminee.connect(
+            lambda m=self._engine: self._sur_verification_terminee(m)
+        )
+        self._engine.commande_progression.connect(self._sur_commande_progression)
+        self._engine.phase_change.connect(
+            lambda *_a, m=self._engine: m is self._engine and self._maj_detail_boutons()
+        )
+        self._engine.verification_interrompue.connect(
+            lambda motif, m=self._engine: self._sur_verification_interrompue(m, motif)
+        )
+        valeurs = ep.valeurs_rangees(self._magasin.etat(), parcours.parcours_id)
+        self._engine.amorcer({
+            eid: ep.etat_depuis_valeur(v) for eid, v in valeurs.items()
+            if v in ep.VALEURS_A_AMORCER
+        })
         self._engine.sortie.connect(self._on_sortie)
         self._engine.progression.connect(self._on_progression)
         self._rendre_etapes(parcours)
+        if self._verifier_apres_moteur == parcours.parcours_id:
+            # « Vérifier » demandé depuis une carte avant que le moteur existe.
+            self._verifier_apres_moteur = ""
+            QTimer.singleShot(0, self._tout_verifier)
         # Aucune voie choisie : regarder (sans sudo, lecture seule) si l'une est
         # déjà installée sur ce serveur, pour la signaler dans la carte de choix.
         if parcours.embranchement is not None and not self._engine.voie:
@@ -2987,26 +3998,23 @@ class InstallationPage(QWidget):
         return etapes_de_la_voie(parcours, self._voie_affichee(parcours))
 
     def _maj_carte_voie(self, parcours) -> None:
-        """(Re)construit la carte de choix selon l'état : question + boutons tant
-        qu'aucune voie n'est choisie, « Voie : X » + « Changer de voie » ensuite."""
+        """Choix de voie : question + un bouton par voie en tête de lecture tant
+        qu'aucune n'est choisie ; ensuite, « Voie : X » en tête du rail, et
+        « Changer de voie… » dans le menu ⋯."""
         emb = parcours.embranchement
-        self._carte_voie.setVisible(emb is not None)
+        choisie = emb.voie(self._voie_affichee(parcours)) if emb is not None else None
+        self._carte_voie.setVisible(emb is not None and choisie is None)
+        self._lbl_voie_rail.setVisible(choisie is not None)
         if emb is None:
             return
         while self._voie_boutons.count():
             item = self._voie_boutons.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
-        voie = self._voie_affichee(parcours)
-        choisie = emb.voie(voie)
-        self._voie_question.setVisible(choisie is None)
-        self._lbl_voie.setVisible(choisie is not None)
-        self._btn_changer_voie.setVisible(choisie is not None)
         if choisie is not None:
-            self._carte_voie.set_titre("Votre voie")
-            self._lbl_voie.setText(
-                f"<b>{choisie.titre}</b> — seules ses étapes sont affichées. "
-                "Changer de voie ne modifie rien sur le serveur."
+            self._lbl_voie_rail.setText(
+                f"Voie : <b>{html.escape(choisie.titre)}</b> — seules ses étapes "
+                "sont affichées."
             )
             return
         self._carte_voie.set_titre("Choisir votre voie")
@@ -3079,6 +4087,7 @@ class InstallationPage(QWidget):
         self._pastilles.clear()
         self._items.clear()
         self._row_to_etape = {}
+        self._lbl_titre_parcours.setText(titre_sans_numero(parcours.titre))
 
         row_idx = 0
         derniere_section = None
@@ -3090,20 +4099,15 @@ class InstallationPage(QWidget):
 
         for numero, etape in enumerate(visibles, start=1):
 
-            # N'affiche une section que lorsqu'elle change
+            # En-tête de chapitre (seulement quand il change) : cliquable, il
+            # mène à la première étape non faite du chapitre (`_sur_clic_rail`).
             if etape.section and etape.section != derniere_section:
                 derniere_section = etape.section
 
                 item_sec = QListWidgetItem(etape.section)
-                item_sec.setFlags(Qt.NoItemFlags)
-
-                font = item_sec.font()
-                font.setCapitalization(QFont.SmallCaps)
-                font.setWeight(QFont.DemiBold)
-                item_sec.setFont(font)
-
-                item_sec.setForeground(QBrush(QColor(COLORS["text_secondary"])))
-
+                item_sec.setFlags(Qt.ItemIsEnabled)
+                item_sec.setData(Qt.UserRole, chapitre_de[etape.etape_id])
+                item_sec.setToolTip("Aller à ce chapitre")
                 self._liste.addItem(item_sec)
                 self._chapitres_liste[chapitre_de[etape.etape_id]][1] = item_sec
                 row_idx += 1
@@ -3142,52 +4146,33 @@ class InstallationPage(QWidget):
         self._emettre_progression_initiale(parcours)
         self._maj_chapitres()
 
-
     def _ligne_etape(self, etape, numero: int) -> QWidget:
+        """Une étape du rail : numéro, icône d'état, titre, puis en petit le
+        serveur visé (parcours à deux serveurs) et « à la main » / « facultative »."""
         ligne = QWidget()
 
         h = QHBoxLayout(ligne)
         h.setContentsMargins(6, 4, 6, 4)
         h.setSpacing(8)
 
-        # Numéro d'étape (position dans le parcours, en-têtes de chapitre exclues) :
-        # repère demandé par Yannis le 27/08/2026, absent jusqu'ici — rien ne disait
-        # « vous en êtes à l'étape 7 sur 20 » avant de dérouler la liste entière.
-        # `font-variant-numeric` (chiffres tabulaires) n'existe pas dans le CSS
-        # que le moteur de style Qt comprend — `[Qt-WARNING] Unknown property
-        # font-variant-numeric` dans la console, rapporté par Yannis le
-        # 28/08/2026. Une largeur fixe suffit à empêcher les nombres de faire
-        # bouger la pastille juste à côté, sans avoir besoin de vrais chiffres
-        # tabulaires.
+        # Numéro d'étape (position dans le parcours, en-têtes de chapitre exclues).
+        # Largeur fixe : les nombres ne font pas bouger la pastille à côté.
         lbl_numero = QLabel(str(numero))
         lbl_numero.setStyleSheet(f"color:{COLORS['text_light']}; font-size:11px;")
-        lbl_numero.setFixedWidth(16)
+        lbl_numero.setFixedWidth(18)
         lbl_numero.setAlignment(Qt.AlignRight | Qt.AlignTop)
         h.addWidget(lbl_numero)
 
         # Pastille d'état
         pastille = QLabel()
-        etat = self._engine.etat(etape.etape_id) if self._engine else Etat.NON_VERIFIEE
+        etat = self._etat_affiche(etape.etape_id)
         pastille.setFixedWidth(16)
-        pastille.setAlignment(Qt.AlignCenter)
+        pastille.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
         _style_pastille_liste(pastille, etat)
         pastille.setToolTip(_LEGENDE_PASTILLE)
         self._pastilles[etape.etape_id] = pastille
         h.addWidget(pastille)
 
-        # Badge multicible
-        cible = getattr(etape, "cible", "primaire")
-        if self._est_multicible():
-            txt_badge = {"primaire": "[Serveur principal]", "locale": "[Ce PC]"}.get(
-                cible, "[Second serveur]")
-            badge = QLabel(txt_badge)
-            col_badge = COLORS["info"] if cible == "primaire" else COLORS["warning"]
-            badge.setStyleSheet(
-                f"color:{col_badge}; font-weight:bold; font-size:11px;"
-            )
-            h.addWidget(badge)
-
-        # Bloc texte (titre + éventuel sous-titre)
         bloc = QWidget()
         v = QVBoxLayout(bloc)
         v.setContentsMargins(0, 0, 0, 0)
@@ -3195,42 +4180,34 @@ class InstallationPage(QWidget):
 
         titre = QLabel(etape.titre)
         titre.setWordWrap(True)
-        titre.setStyleSheet(
-            f"color:{COLORS['text_primary']}; font-weight:500;"
-        )
+        titre.setStyleSheet(f"color:{COLORS['text_primary']}; font-weight:500;")
         v.addWidget(titre)
 
         sous_titre = getattr(etape, "sous_titre", None)
         if sous_titre:
             resume = QLabel(sous_titre)
             resume.setWordWrap(True)
-            resume.setStyleSheet(
-                f"color:{COLORS['text_secondary']}; font-size:11px;"
-            )
+            resume.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_XS}px;")
             v.addWidget(resume)
 
-        h.addWidget(bloc, 1)
-
-        # Étiquette de droite : qui agit (« à la main » = geste à faire soi-même,
-        # sinon l'appli s'en charge) et le caractère facultatif de l'étape.
-        etiquettes = []
+        mentions = []
+        if self._est_multicible():
+            mentions.append(_LIBELLE_CIBLE.get(getattr(etape, "cible", "primaire"), "Second serveur"))
         if etape.type == "manuelle":
-            etiquettes.append("à la main")
+            mentions.append("à la main")
         if etape.optionnelle:
-            etiquettes.append("optionnelle")
-        if etiquettes:
-            opt = QLabel(" · ".join(etiquettes))
-            opt.setStyleSheet(
-                f"color:{COLORS['text_light']}; font-size:11px;"
-            )
-            h.addWidget(opt)
+            mentions.append("facultative")
+        if mentions:
+            lbl = QLabel(" · ".join(mentions))
+            lbl.setWordWrap(True)
+            lbl.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_XS}px;")
+            v.addWidget(lbl)
 
+        h.addWidget(bloc, 1)
         return ligne
-
 
     def _etape_par_ligne(self, row: int):
         return self._row_to_etape.get(row)
-
 
     def _selectionner_ligne(self, row: int):
         etape = self._etape_par_ligne(row)
@@ -3239,12 +4216,38 @@ class InstallationPage(QWidget):
 
         self._etape_courante = etape.etape_id
         self._maj_detail(etape)
-
+        # Le rail déplie le chapitre de l'étape lue ; la barre segmentée suit.
+        self._maj_chapitres()
+        self._fermer_tiroir()
+        self._memoriser_reprise()
 
     def _selectionner(self, etape_id: str):
         item = self._items.get(etape_id)
         if item is not None:
             self._liste.setCurrentItem(item)
+
+    def _sur_clic_rail(self, item) -> None:
+        rang = item.data(Qt.UserRole)
+        if isinstance(rang, int):
+            self._aller_chapitre(rang)
+
+    def _aller_chapitre(self, rang: int) -> None:
+        """Chapitre cliqué (rail ou barre segmentée) : sa première étape non faite."""
+        if not 0 <= rang < len(self._chapitres_liste):
+            return
+        chapitre = self._chapitres_liste[rang][0]
+        self._selectionner(etape_cible_du_chapitre(chapitre, self._etats_connus()))
+
+    def _etats_connus(self) -> dict:
+        """État de chaque étape affichée selon le moteur ({} sans moteur)."""
+        if self._engine is None:
+            return {}
+        return {
+            eid: self._engine.etat(eid)
+            for chapitre, _entete in self._chapitres_liste
+            for eid in chapitre.etape_ids
+        }
+
     # ======================================================================
     #                          LEXIQUE (brique 35)
     # ======================================================================
@@ -3411,31 +4414,26 @@ class InstallationPage(QWidget):
         Terme inconnu → « définition à écrire », jamais une erreur : un lien
         mort est un appel à contribution (le test anti-lien-mort attrape ceux
         des parcours livrés ; celui-ci couvre le reste, sans casser la lecture).
-        Le panneau vit dans la colonne sommaire : si elle est masquée, la rouvrir
-        d'abord — sinon la définition s'afficherait dans un widget réduit à 0
-        pixel de large, invisible.
         """
-        if not self._sommaire_visible:
-            self._basculer_sommaire()
         defi = definition_lexique(terme)
         if defi is None:
             defi = f"_Définition à écrire : « {terme} »._"
-        self._carte_lexique.set_titre(f"Lexique — {terme}")
+        self._lbl_lexique_titre.setText(f"Lexique — {terme}")
         self._lexique_expl.setHtml(render_markdown(defi))
-        self._carte_lexique.setVisible(True)
-        self._carte_lexique.set_deplie(True)
+        self._lexique_ouvert = True
+        self._appliquer_agencement()
 
     # ======================================================================
     #                          DÉTAIL DE L'ÉTAPE
     # ======================================================================
-    def _maj_detail_cmds(self, etape):
-        """Reconstruit le bloc « Commandes exécutées » pour l'étape affichée.
+    def _maj_detail_cmds(self, etape) -> int:
+        """Reconstruit l'onglet « Ce que l'appli va faire » ; rend le nombre de
+        commandes (0 : pas d'onglet).
 
-        Une rangée par commande (monospace) suivie de sa légende quand elle en a
-        une — la légende n'est jamais en monospace : on distingue d'un coup d'œil
-        ce qui s'exécute de ce qui se lit. Le bouton copie la forme « humaine »
-        (`sudo` simple, après substitution) : jamais de secret dedans par
-        construction.
+        Commandes numérotées, leur légende en titre (jamais en monospace : on
+        distingue d'un coup d'œil ce qui se lit de ce qui s'exécute), puis le
+        code. Le bouton copie la forme « humaine » (`sudo` simple, après
+        substitution) : jamais de secret dedans par construction.
         """
         layout = self._cmds_container.layout()
         while layout.count():
@@ -3450,20 +4448,12 @@ class InstallationPage(QWidget):
                 child.layout().deleteLater()
 
         if etape.type in ("manuelle", "speciale") or not etape.commandes:
-            self._carte_commandes.setVisible(False)
-            return
+            return 0
 
         if self._engine is not None:
             lignes = self._engine.commandes_affichees(etape)
         else:
             lignes = [c.shell for c in etape.commandes]
-
-        # Le nombre et le caractère « sensible » vivent maintenant dans l'indice
-        # du bandeau (« 3 — sensible ») : plus besoin de le répéter en label ici.
-        indice = str(len(lignes))
-        if etape.sensible:
-            indice += " — sensible"
-        self._carte_commandes.set_indice(indice)
 
         # « Copier » ne prend plus une rangée à lui : il se pose, compact, à droite
         # de la légende de la première commande (voir `_rangee_avec_copier`).
@@ -3474,20 +4464,20 @@ class InstallationPage(QWidget):
             copier.styleSheet() + "QPushButton { padding:2px 10px; font-size:13px; }"
         )
 
+        numeroter = len(lignes) > 1
         for rang, (cmd_obj, ligne) in enumerate(zip(etape.commandes, lignes)):
             if rang:
-                layout.addSpacing(GAP)  # chaque commande, avec ses explications, à part
-            legende = (
-                self._label_legende(self._substituer(etape, cmd_obj.legende))
-                if cmd_obj.legende else None
-            )
+                layout.addSpacing(PAD_H)  # chaque commande, avec ses explications, à part
+            texte_legende = self._substituer(etape, cmd_obj.legende)
+            if numeroter:
+                texte_legende = f"**{rang + 1}.** {texte_legende or 'Commande'}"
+            legende = self._label_legende(texte_legende) if texte_legende else None
             copier_ici = copier if rang == 0 else None
             if cmd_obj.fichier:
                 self._ajouter_fichier_ecrit(layout, etape, cmd_obj, ligne, legende, copier_ici)
             else:
                 self._ajouter_commande(layout, cmd_obj, ligne, legende, copier_ici)
-
-        self._carte_commandes.setVisible(True)
+        return len(lignes)
 
     # ── Outils d'explication (12/10/2026, ui/explications.py) ─────────────
     @staticmethod
@@ -3598,19 +4588,16 @@ class InstallationPage(QWidget):
             return self._engine.blocs_affiches(etape)[etape.blocs.index(bloc)]
         return bloc
 
-    def _maj_detail_blocs(self, etape):
-        """Affiche les textes que l'utilisateur doit copier/coller manuellement."""
+    def _maj_detail_blocs(self, etape) -> int:
+        """Onglet « À coller » : les textes que l'utilisateur doit copier/coller
+        lui-même. Rend le nombre de blocs (0 : pas d'onglet)."""
         layout = self._blocs_container.layout()
         self._vider_layout(layout)
 
         if not etape.blocs:
-            self._carte_blocs.setVisible(False)
-            return
+            return 0
 
         blocs = self._engine.blocs_affiches(etape) if self._engine else list(etape.blocs)
-        # Le titre du bandeau porte déjà « À coller manuellement » : plus besoin
-        # de le répéter en label ici, l'indice donne le compte.
-        self._carte_blocs.set_indice(str(len(blocs)))
 
         for bloc in blocs:
             ligne = QHBoxLayout()
@@ -3654,8 +4641,7 @@ class InstallationPage(QWidget):
             if view.lignes_expliquees():
                 layout.addWidget(Depliant("Expliquer toutes les lignes",
                                           tableau_explications(view.lignes_expliquees())))
-
-        self._carte_blocs.setVisible(True)
+        return len(blocs)
 
     def _ouvrir_editeur_bloc(self, chemin: str, contenu: str) -> None:
         """Éditeur intégré (brique 70) sur la connexion DU PARCOURS.
@@ -3685,267 +4671,207 @@ class InstallationPage(QWidget):
         return self._engine.texte_substitue(etape, texte) if self._engine else texte
 
     def _maj_detail(self, etape):
+        """Remplit la page de lecture pour l'étape sélectionnée."""
         self._detail_titre.setText(etape.titre)
-        self._maj_fil_ariane_donnees(etape)
 
         expl = self._substituer(etape, etape.explication)
         essentiel = self._substituer(etape, etape.essentiel)
         plus_loin = self._substituer(etape, etape.aller_plus_loin)
 
-        if essentiel:
-            self._carte_essentiel.setVisible(True)
-            self._essentiel_expl.setHtml(render_markdown(essentiel))
-            self._explication_native.setVisible(False)
-            self._carte_detail.setVisible(True)
-            self._carte_detail.set_indice(_indice_sections(expl))
-            self._detail_expl_carte.setHtml(render_markdown(expl))
-        else:
-            self._carte_essentiel.setVisible(False)
-            self._carte_detail.setVisible(False)
-            self._explication_native.setVisible(True)
-            self._explication_native.setHtml(render_markdown(expl))
-
+        # Tête de lecture : l'essentiel ; un parcours qui n'en a pas met son
+        # explication en tête, et l'onglet « Pourquoi » disparaît.
+        self._essentiel_expl.setHtml(render_markdown(essentiel or expl))
+        pourquoi = expl if essentiel else ""
+        if pourquoi:
+            self._detail_expl_carte.setHtml(render_markdown(pourquoi))
         if plus_loin:
-            self._carte_plus_loin.setVisible(True)
-            self._carte_plus_loin.set_indice(_indice_sections(plus_loin))
             self._plus_loin_expl.setHtml(render_markdown(plus_loin))
-            # Le pli choisi par l'utilisateur est conservé d'une étape à l'autre :
-            # qui lit « Pour aller plus loin » veut le garder ouvert.
-        else:
-            self._carte_plus_loin.setVisible(False)
 
-        self._maj_detail_cmds(etape)
-        self._maj_detail_blocs(etape)
+        n_cmds = self._maj_detail_cmds(etape)
+        n_blocs = self._maj_detail_blocs(etape)
+        # Onglets de contenu ; « Si ça échoue » s'y ajoute dans `_maj_detail_boutons`.
+        self._onglets_contenu = {}
+        if pourquoi:
+            self._onglets_contenu[_ONGLET_POURQUOI] = "Pourquoi"
+        if n_cmds:
+            self._onglets_contenu[_ONGLET_COMMANDES] = f"Ce que l'appli va faire · {n_cmds}"
+        if n_blocs:
+            self._onglets_contenu[_ONGLET_BLOCS] = f"À coller · {n_blocs}"
+        if plus_loin:
+            self._onglets_contenu[_ONGLET_PLUS_LOIN] = "Aller plus loin"
+
         self._maj_situation(etape)
         self._maj_detail_boutons()
-        # Chaque étape se lit depuis son début (la hauteur réelle des textes n'est
-        # connue qu'après le prochain passage de la boucle d'événements).
+        etat = self._engine.etat(etape.etape_id) if self._engine else Etat.NON_VERIFIEE
+        self._choisir_onglet(echec=etat == Etat.ECHOUEE)
+        # Chaque étape se lit depuis son début.
         self._scroll_area.verticalScrollBar().setValue(0)
 
     def _maj_situation(self, etape) -> None:
-        """Chapitre · étape N sur M, et pastilles « qui agit / quelle prudence »."""
+        """Surtitre (chapitre · étape N sur M) et pastilles « qui agit / quelle prudence »."""
         parcours = self._parcours_courant()
         situation = (
             situation_etape(self._etapes_affichees(parcours[0]), etape.etape_id)
             if parcours is not None else None
         )
-        self._lbl_situation.setText(situation.texte() if situation else "")
-        self._lbl_situation.setVisible(situation is not None)
+        texte = situation.texte() if situation else ""
+        if texte and self._est_multicible():
+            texte += " · " + _LIBELLE_CIBLE.get(getattr(etape, "cible", "primaire"), "Second serveur")
+        self._lbl_situation.setText(texte)
+        self._lbl_situation.setVisible(bool(texte))
         libelles = pastilles_etape(etape)
         for rang, chip in enumerate(self._pastilles_etape):
             if rang >= len(libelles):
                 chip.setVisible(False)
                 continue
-            mise_en_garde = libelles[rang] == "Demande confirmation"
+            mise_en_garde = libelles[rang] == PASTILLE_CONFIRMATION
             couleur = COLORS["warning"] if mise_en_garde else COLORS["text_secondary"]
             chip.setText(libelles[rang])
             chip.setStyleSheet(
                 f"color:{couleur}; border:1px solid {couleur if mise_en_garde else COLORS['border']}; "
-                f"border-radius:{RADIUS_PILL}px; padding:1px 8px; font-size:{FONT_PT_SM - 2}px;"
+                f"border-radius:{RADIUS_PILL}px; padding:1px {GAP_SM}px; font-size:{FONT_PT_XS}px;"
             )
             chip.setVisible(True)
 
     def _maj_detail_boutons(self):
+        """Tout ce qui suit l'état de l'étape affichée : pastille d'état, encadré
+        du bilan, onglet « Si ça échoue », barre d'action."""
         etape = self._etape_courante_obj()
         if etape is None:
             return
         etat = self._engine.etat(etape.etape_id) if self._engine else Etat.NON_VERIFIEE
-        self._detail_etat.setText(f"{_ICONE_ETAT.get(etat, '')} {_LIBELLE_ETAT.get(etat, '—').capitalize()}".strip())
-        self._detail_etat.setStyleSheet(_style_badge_etat(etat))
+        # Badge et bilan : l'état affiché (souvenir de la dernière vérification
+        # compris, et dit comme tel) ; la barre d'action, elle, suit le moteur.
+        affiche = self._etat_affiche(etape.etape_id)
+        libelle = f"{_ICONE_ETAT.get(affiche, '')} {_LIBELLE_ETAT.get(affiche, '—').capitalize()}"
+        if self._vient_du_souvenir(etape.etape_id):
+            date = ep.date_verification(self._magasin.etat(), self._parcours_id_courant)
+            libelle += f" · d'après la vérification du {date}" if date else " · d'après la dernière vérification"
+        self._detail_etat.setText(libelle.strip())
+        self._detail_etat.setStyleSheet(_style_badge_etat(affiche))
+
+        # L'aide existe dès que l'étape en a une (pas seulement une fois échouée) :
+        # on préfère savoir que ce recours existe avant d'en avoir besoin.
+        aide_echec = self._substituer(etape, etape.aide_echec)
+        if aide_echec:
+            self._carte_echec_expl.setHtml(render_markdown(aide_echec))
+        onglets = dict(self._onglets_contenu)
+        if aide_echec:
+            onglets[_ONGLET_ECHEC] = "Si ça échoue"
+        avant = self._onglets.tabData(self._onglets.currentIndex()) \
+            if self._onglets.count() else None
+        self._poser_onglets(sorted(onglets.items()))
+
+        bilan = self._substituer(etape, etape.bilan)
+        montrer_bilan = est_en_place(affiche) and bool(bilan)
+        self._encadre_bilan.setVisible(montrer_bilan)
+        if montrer_bilan:
+            self._bilan_titre.setText(
+                "Déjà en place — pour mémoire" if affiche == Etat.DEJA_FAIT
+                else "C'est fait" if affiche == Etat.COCHEE else "C'est en place"
+            )
+            self._carte_bilan_expl.setHtml(render_markdown(bilan))
+
+        # Onglets recréés : garder celui qu'on lisait s'il existe encore.
+        cles = self._cles_onglets()
+        if avant in cles:
+            self._onglets.setCurrentIndex(cles.index(avant))
+            self._pile_onglets.setCurrentIndex(avant)
+        elif cles:
+            self._choisir_onglet()
+        self._maj_barre_action(etape, etat, bilan, bool(aide_echec))
+
+    def _maj_barre_action(self, etape, etat, bilan: str, aide_echec: bool) -> None:
+        """La barre collée en bas : contenu donné par `barre_action` (règle pure),
+        la page ne fait que montrer les boutons demandés, dans l'ordre."""
         # `_pret()` et pas seulement la connexion primaire : en lecture d'un
         # parcours à deux serveurs dont le second est coupé, aucun geste.
         connecte = self._pret() and self._engine is not None
-        manuelle = etape.type == "manuelle"
-        manuelle_verifiable = manuelle and bool(etape.condition or etape.check)
-        en_cours = etat == Etat.EN_COURS
-
-        self._chk_manuelle.setVisible(manuelle)
-        self._btn_echec_manuelle.setVisible(manuelle and bool(etape.aide_echec))
-        self._btn_verifier.setVisible((not manuelle) or manuelle_verifiable)
-        self._btn_executer.setVisible(not manuelle)
-        self._btn_passer.setVisible(not manuelle and etape.optionnelle)
-        self._btn_precedent.setEnabled(self._ligne_relative(-1) >= 0)
-        self._btn_suivant.setEnabled(
-            self._ligne_relative(1) >= 0 and not self._bloque_sans_connexion())
-
-        if manuelle:
-            # Sans moteur (lecture sans connexion), « C'est fait » reste cochable
-            # pour suivre la consigne du ruban, sans être retenu ; « Ça n'a pas
-            # marché » n'aurait aucun effet : grisé (l'aide reste lisible).
-            self._btn_echec_manuelle.setEnabled(self._engine is not None)
-            self._chk_manuelle.blockSignals(True)
-            self._chk_manuelle.setChecked(etat == Etat.COCHEE)
-            self._chk_manuelle.blockSignals(False)
-            self._btn_verifier.setEnabled(connecte and manuelle_verifiable and not en_cours)
-        else:
-            self._btn_verifier.setEnabled(connecte and not en_cours)
-            self._btn_executer.setEnabled(connecte and not en_cours)
-            self._btn_passer.setEnabled(connecte and not en_cours)
-
-        aide_echec = self._substituer(etape, etape.aide_echec)
-        bilan = self._substituer(etape, etape.bilan)
-
-        # Visible dès que l'étape a une aide (pas seulement une fois échouée) :
-        # on préfère qu'elle sache que ce recours existe avant d'en avoir besoin.
-        # Repliée par défaut à chaque CHANGEMENT d'étape, dépliée d'elle-même sur
-        # ECHOUEE — mais jamais refermée de force tant qu'on reste sur la même
-        # étape (un nouvel essai qui repasse par EN_COURS ne doit pas escamoter
-        # la carte que l'utilisateur regarde encore, ni son éventuel repli
-        # manuel avant un nouvel échec).
-        nouvelle_etape = self._etape_echec_derniere != etape.etape_id
-        self._etape_echec_derniere = etape.etape_id
-        if aide_echec:
-            self._carte_echec.setVisible(True)
-            self._carte_echec_expl.setHtml(render_markdown(aide_echec))
-            if etat == Etat.ECHOUEE:
-                self._carte_echec.set_deplie(True)
-            elif nouvelle_etape:
-                self._carte_echec.set_deplie(False)
-        else:
-            self._carte_echec.setVisible(False)
-            
-        if etat in (Etat.REUSSIE, Etat.DEJA_FAIT) and bilan:
-            self._carte_bilan.setVisible(True)
-            texte_bilan = bilan
-            if etat == Etat.DEJA_FAIT:
-                texte_bilan = "> Déjà en place sur ce serveur — pour mémoire :\n\n" + texte_bilan
-            self._carte_bilan_expl.setHtml(render_markdown(texte_bilan))
-            self._carte_bilan.set_titre(
-                "Déjà en place" if etat == Etat.DEJA_FAIT else "Ce qui vient de se passer"
-            )
-        else:
-            self._carte_bilan.setVisible(False)
-
-        # L'écran suit l'état : le résultat (réussite) ou le recours (échec) passe
-        # en tête de détail au lieu de dormir tout en bas de la colonne.
-        if etat == Etat.ECHOUEE and aide_echec:
-            self._placer_carte_prioritaire(self._carte_echec)
-        elif etat in (Etat.REUSSIE, Etat.DEJA_FAIT) and bilan:
-            self._placer_carte_prioritaire(self._carte_bilan)
-        else:
-            self._placer_carte_prioritaire(None)
-        self._maj_ruban(etape, etat)
-
-    def _placer_carte_prioritaire(self, carte) -> None:
-        """Monte `carte` (échec ou bilan) en tête du détail ; `None` les remet à leur
-        place naturelle, en bas. Ne touche à rien si la disposition est déjà bonne
-        (cet appel suit chaque changement d'état : pas de scintillement)."""
-        if carte is self._carte_prioritaire:
-            return
-        self._carte_prioritaire = carte
-        v = self._v_scroll
-        for c in (self._carte_echec, self._carte_bilan):
-            v.removeWidget(c)
-        if carte is not None:
-            v.insertWidget(0, carte)
-        # Dernier élément du layout = le ressort ; les cartes se rangent avant lui.
-        for c in (self._carte_echec, self._carte_bilan):
-            if c is not carte:
-                v.insertWidget(v.count() - 1, c)
-
-    def _maj_ruban(self, etape, etat) -> None:
-        """Ruban « Exécuter va : … » et bouton mis en avant, selon l'état.
-
-        Étape à faire : « Exécuter » est le bouton principal. Étape terminée,
-        c'est « Étape suivante » — le geste suivant de l'utilisateur, plus un
-        bouton qui relancerait ce qui est déjà fait.
-        """
+        # Étape qui s'exécute (peut-être pas celle affichée) : « Arrêter » la vise.
+        en_execution = self._engine.etape_en_execution() if self._engine is not None else None
         ligne_suivante = self._ligne_relative(1)
         suivante = self._etape_par_ligne(ligne_suivante) if ligne_suivante >= 0 else None
-        ruban = ruban_action(
+        enchainement = None
+        if self._enchainer_actif and self._engine is not None:
+            enchainement = Enchainement(
+                max(self._enchainer_rang, 1),
+                max(self._enchainer_total, 1),
+                prochain_arret(
+                    self._engine.etapes_visibles(), self._etats_connus(),
+                    self._enchainer_attente or self._etape_courante, self._second_connecte(),
+                ),
+            )
+        barre = barre_action(
             etape,
             etat,
-            [self._substituer(etape, c.legende) for c in etape.commandes],
-            suivante.titre if suivante is not None else None,
+            legendes=[self._substituer(etape, c.legende) for c in etape.commandes],
+            titre_suivante=suivante.titre if suivante is not None else None,
+            connecte=connecte,
+            suivante_lisible=not self._bloque_sans_connexion(),
+            enchainement=enchainement,
+            bilan=bilan,
+            aide_echec=aide_echec,
+            raison=self._raison_echec.get(etape.etape_id, ""),
+            commande=self._commande_en_cours.get(etape.etape_id) if etat == Etat.EN_COURS else None,
+            arret=self._engine.etat_arret(en_execution) if en_execution else "",
+            en_cours_ailleurs=(self._engine.parcours_etape_titre(en_execution)
+                               if en_execution and en_execution != etape.etape_id else ""),
         )
-        self._ruban_titre.setText(ruban.titre)
-        lignes_ruban = list(ruban.lignes)
-        if self._bloque_sans_connexion():
-            # Seulement hors connexion : la suite exige le serveur.
-            lignes_ruban.append(_CONSIGNE_SANS_CONNEXION)
-        lignes = [html.escape(ligne) for ligne in lignes_ruban]
-        if len(lignes) > 1:
-            lignes = [f"• {ligne}" for ligne in lignes]
-        self._ruban_texte.setText("<br>".join(lignes))
-        self._ruban_texte.setVisible(bool(lignes))
-        # Largeur qu'aurait le ruban sur UNE ligne (marge de sécurité pour le gras
-        # du titre) ; 0 s'il y a plusieurs lignes : il reste alors empilé.
-        if len(lignes_ruban) <= 1:
-            police = self._ruban_texte.fontMetrics()
-            self._largeur_ruban = (
-                police.horizontalAdvance(ruban.titre) * 11 // 10
-                + police.horizontalAdvance(lignes_ruban[0] if lignes_ruban else "")
-                + 6 + 24 + 4 + 8
-            )
+
+        couleur = {
+            "en_place": COLORS["success"],
+            "echouee": COLORS["danger"],
+            "en_cours": COLORS["info"],
+            "enchainement": COLORS["info"],
+            "sans_connexion": COLORS["text_light"],
+            "terminee": COLORS["text_secondary"],
+        }.get(barre.mode, COLORS["primary"])
+        self._maj_style_barre(couleur)
+        self._lbl_icone_barre.setText(barre.icone)
+        self._lbl_icone_barre.setStyleSheet(
+            f"color:{couleur}; font-size:{FONT_PT_MOYEN}px; font-weight:800; "
+            "border:none; background:transparent;"
+        )
+        self._lbl_resume.set_texte(barre.resume, barre.detail)
+        # Barre déterminée quand le moteur dit « commande k sur n », sinon
+        # indéterminée (sondes, action spéciale).
+        commande = self._commande_en_cours.get(etape.etape_id) if etat == Etat.EN_COURS else None
+        if commande is not None:
+            self._progres_barre.setRange(0, commande[1])
+            self._progres_barre.setValue(commande[0])
         else:
-            self._largeur_ruban = 0
-        if etat == Etat.ECHOUEE:
-            self._maj_style_ruban(COLORS["danger"])
-        elif est_en_place(etat):
-            self._maj_style_ruban(COLORS["success"])
-        else:
-            self._maj_style_ruban(COLORS["primary"])
+            self._progres_barre.setRange(0, 0)
+        self._progres_barre.setVisible(barre.mode in ("en_cours", "enchainement"))
 
-        if ruban.principal != self._principal_courant:
-            self._principal_courant = ruban.principal
-            apply_button_style_to_widget(
-                self._btn_executer, "primary" if ruban.principal == "executer" else "secondary"
-            )
-            apply_button_style_to_widget(
-                self._btn_suivant, "primary" if ruban.principal == "suivant" else "secondary"
-            )
-        self._btn_suivant.setText(
-            "Étape suivante ▶" if ruban.principal == "suivant" else "Suivant ▶"
-        )
-        self._btn_executer.setText(
-            "Exécuter (avec confirmation)" if etape.sensible else "Exécuter"
-        )
-        self._agencer_zone_action()
-
-    def _agencer_zone_action(self) -> None:
-        """Ruban sur une ligne si le titre et le texte y tiennent ; côte à côte avec
-        les boutons si, en plus, la largeur le permet. Sinon, tout empilé.
-
-        Rappelé à chaque changement d'étape ET de taille de fenêtre : c'est la
-        largeur réelle de la colonne qui décide, pas un seuil d'écran.
-        """
-        dispo = self._bas_droite.width()
-        une_ligne = 0 < self._largeur_ruban <= dispo
-        boutons = [
-            b.sizeHint().width()
-            for b in self._barre_actions.findChildren(QPushButton)
-            if b.isVisibleTo(self._barre_actions)
-        ] + [
-            c.sizeHint().width()
-            for c in self._barre_actions.findChildren(QCheckBox)
-            if c.isVisibleTo(self._barre_actions)
-        ]
-        largeur_boutons = sum(boutons) + 8 * max(len(boutons) - 1, 0)
-        cote_a_cote = une_ligne and self._largeur_ruban + largeur_boutons + 8 <= dispo
-
-        self._lay_ruban.setDirection(
-            QBoxLayout.LeftToRight if une_ligne else QBoxLayout.TopToBottom
-        )
-        self._ruban_texte.setAlignment(Qt.AlignVCenter if une_ligne else Qt.AlignTop)
-        self._lay_action.setDirection(
-            QBoxLayout.LeftToRight if cote_a_cote else QBoxLayout.TopToBottom
-        )
-        # Un FlowLayout annonce comme taille souhaitée celle de son plus large
-        # bouton : à côté du ruban, il faut lui réserver toute la rangée.
-        self._barre_actions.setMinimumWidth(largeur_boutons if cote_a_cote else 0)
-        self._lay_action.setAlignment(
-            self._barre_actions, Qt.AlignVCenter if cote_a_cote else Qt.Alignment()
-        )
-
-    def _maj_style_ruban(self, couleur: str) -> None:
-        if couleur == self._couleur_ruban:
-            return
-        self._couleur_ruban = couleur
-        self._ruban.setStyleSheet(
-            f"#rubanAction {{ background:{COLORS['bg_alt']}; "
-            f"border:1px solid {COLORS['border']}; border-left:4px solid {couleur}; "
-            f"border-radius:{RADIUS}px; }}"
-        )
+        # Boutons demandés, dans l'ordre demandé, juste avant « › ».
+        for bouton in self._boutons_barre.values():
+            bouton.setVisible(False)
+        position = self._lay_barre_action.indexOf(self._btn_suivant)
+        for demande in barre.boutons:
+            bouton = self._boutons_barre[demande.role]
+            self._lay_barre_action.removeWidget(bouton)
+            position = self._lay_barre_action.indexOf(self._btn_suivant)
+            self._lay_barre_action.insertWidget(position, bouton)
+            libelle = demande.libelle
+            if demande.role == "suivant":
+                libelle = bouton.fontMetrics().elidedText(
+                    libelle, Qt.ElideRight, _LARGEUR_MAX_SUIVANT)
+                bouton.setToolTip(demande.libelle)
+            if demande.role != "copier_bilan" or bouton.text() != "Copié ✓":
+                bouton.setText(libelle)
+            style = _STYLE_BOUTON_BARRE[demande.style]
+            if self._style_boutons_barre.get(demande.role) != style:
+                self._style_boutons_barre[demande.role] = style
+                if style == "vert":
+                    bouton.setStyleSheet(_style_bouton_vert())
+                else:
+                    apply_button_style_to_widget(bouton, style)
+            bouton.setEnabled(demande.actif)
+            if demande.info:
+                bouton.setToolTip(demande.info)
+            bouton.setVisible(True)
+        self._btn_precedent.setEnabled(self._ligne_relative(-1) >= 0)
+        self._btn_suivant.setEnabled(ligne_suivante >= 0 and not self._bloque_sans_connexion())
 
     def _etape_courante_obj(self):
         if self._etape_courante is None:
@@ -3966,12 +4892,16 @@ class InstallationPage(QWidget):
     # ======================================================================
     def _verifier_courante(self):
         etape = self._etape_courante_obj()
+        if etape and self._engine and self._demander_champs_optionnels():
+            return
         if etape and self._engine and self._verifier_cible_prete(etape):
             self._engine.verifier(etape.etape_id)
 
     def _executer_courante(self):
         etape = self._etape_courante_obj()
         if not etape or not self._engine:
+            return
+        if self._demander_champs_optionnels():
             return
         if not self._verifier_cible_prete(etape):
             return
@@ -4018,6 +4948,24 @@ class InstallationPage(QWidget):
         self._coupures_en_attente.add(etape_id)
         self._tester_cle_async(etape_id, priv)
 
+    def _arreter_courante(self) -> None:
+        """« Arrêter » : plus de commande suivante, celle qui tourne est arrêtée
+        par son flux (jamais de commande d'arrêt envoyée au serveur). Vise
+        l'étape QUI S'EXÉCUTE, même si la page en affiche une autre."""
+        if self._engine is None:
+            return
+        etape_id = self._engine.etape_en_execution()
+        if etape_id and self._engine.arreter(etape_id):
+            self._console.append_line("— Arrêt demandé : la commande en cours est interrompue.")
+            self._maj_detail_boutons()
+
+    def _sur_commande_progression(self, etape_id: str, rang: int, total: int, legende: str) -> None:
+        if self._signal_perime():
+            return
+        self._commande_en_cours[etape_id] = (rang, total, legende)
+        # Toujours : « Arrêter » vise l'étape qui s'exécute, même affichée ailleurs.
+        self._maj_detail_boutons()
+
     def _passer_courante(self):
         etape = self._etape_courante_obj()
         if etape and self._engine:
@@ -4028,8 +4976,8 @@ class InstallationPage(QWidget):
 
         Sans connexion, on peut lire les étapes manuelles du début (« Installer
         Ubuntu Server », « Première connexion SSH ») ; au-delà, chaque étape agit
-        sur le serveur. « Suivant » est donc grisé dès que l'étape suivante n'est
-        plus manuelle, et le ruban dit comment continuer. Connecté, rien de tout
+        sur le serveur. « › » est donc grisé dès que l'étape suivante n'est
+        plus manuelle, et la barre d'action dit comment continuer. Connecté, rien de tout
         cela ne s'affiche : qui a déjà son serveur ne le voit jamais.
         """
         if self._pret() and self._engine is not None:
@@ -4053,132 +5001,6 @@ class InstallationPage(QWidget):
             nouveau += delta
         return nouveau if nouveau in self._row_to_etape else -1
 
-    def _maj_fil_ariane_donnees(self, etape) -> None:
-        """Prépare « précédente | actuelle | suivante » (mode sommaire masqué).
-
-        Calculé à chaque étape sélectionnée, indépendamment de la visibilité du
-        sommaire : le fil est déjà prêt si le sommaire est masqué ensuite sans
-        reprendre une étape.
-        """
-        ligne_prec = self._ligne_relative(-1)
-        ligne_suiv = self._ligne_relative(1)
-        etape_prec = self._etape_par_ligne(ligne_prec) if ligne_prec >= 0 else None
-        etape_suiv = self._etape_par_ligne(ligne_suiv) if ligne_suiv >= 0 else None
-
-        self._fil_donnees = {
-            "prec": (etape_prec.titre, etape_prec.optionnelle) if etape_prec else None,
-            "actuelle": (etape.titre, etape.optionnelle),
-            "suiv": (etape_suiv.titre, etape_suiv.optionnelle) if etape_suiv else None,
-        }
-        self._ajuster_fil_ariane()
-
-    def _ajuster_fil_ariane(self) -> None:
-        """Fait tenir le fil d'Ariane dans la largeur disponible.
-
-        Le titre de l'étape ACTUELLE n'est jamais tronqué — c'est la seule
-        information que cette rangée ne peut pas se permettre de perdre. En
-        cas de manque de place, l'ordre de repli est : 1) l'étape précédente
-        disparaît en premier (elle est déjà passée) ; 2) la fin du titre de
-        l'étape suivante est tronquée ; 3) si ça ne suffit toujours pas,
-        l'étape suivante disparaît à son tour.
-
-        Largeurs calculées par `QFontMetrics` plutôt que via `sizeHint()` des
-        widgets : plusieurs bascules de visibilité/texte s'enchaînent ici sans
-        repasser par la boucle d'événements, et `sizeHint()` d'un widget à
-        layout peut alors répondre une valeur pas encore à jour (constaté en
-        test : un bloc laissait passer le calcul « ça tient » puis se
-        retrouvait quand même masqué). Le calcul arithmétique n'a pas ce
-        problème.
-        """
-        donnees = self._fil_donnees
-        if not donnees:
-            return
-
-        prec, actuelle, suiv = donnees["prec"], donnees["actuelle"], donnees["suiv"]
-        titre_actuelle, opt_actuelle = actuelle
-
-        self._fil_actuelle.setText(titre_actuelle)
-        self._fil_actuelle_opt.setVisible(opt_actuelle)
-
-        if prec is None:
-            self._fil_bloc_prec.setVisible(False)
-        else:
-            self._fil_prec.setText(prec[0])
-            self._fil_prec_opt.setVisible(prec[1])
-            self._fil_bloc_prec.setVisible(True)
-
-        if suiv is None:
-            self._fil_bloc_suiv.setVisible(False)
-        else:
-            self._fil_suiv.setText(suiv[0])
-            self._fil_suiv_opt.setVisible(suiv[1])
-            self._fil_bloc_suiv.setVisible(True)
-
-        if not self._fil_ariane.isVisible():
-            return  # sommaire visible : rien à ajuster tant que ce n'est pas montré
-
-        largeur_ligne = self._droite.width() or self.width()
-        reserve = (self._btn_sommaire.width() or 32) + self._detail_etat.sizeHint().width() + 32
-        disponible = max(largeur_ligne - reserve, 0)
-
-        espace = self._fil_layout.spacing()
-        largeur_sep = QFontMetrics(self._fil_sep_suiv.font()).horizontalAdvance("│")
-
-        def largeur_texte(label: QLabel, texte: str) -> int:
-            return QFontMetrics(label.font()).horizontalAdvance(texte)
-
-        largeur_actuelle = largeur_texte(self._fil_actuelle, titre_actuelle)
-        if opt_actuelle:
-            largeur_actuelle += espace + largeur_texte(self._fil_actuelle_opt, "(optionnelle)")
-
-        largeur_prec = 0
-        if prec is not None:
-            largeur_prec = largeur_texte(self._fil_prec, prec[0])
-            if prec[1]:
-                largeur_prec += self._fil_bloc_prec.layout().spacing() + largeur_texte(
-                    self._fil_prec_opt, "(optionnelle)"
-                )
-            largeur_prec += self._fil_bloc_prec.layout().spacing() + largeur_sep
-
-        def largeur_bloc_suiv(texte: str, avec_badge: bool) -> int:
-            l = largeur_sep + self._fil_bloc_suiv.layout().spacing() + largeur_texte(self._fil_suiv, texte)
-            if avec_badge:
-                l += self._fil_bloc_suiv.layout().spacing() + largeur_texte(
-                    self._fil_suiv_opt, "(optionnelle)"
-                )
-            return l
-
-        largeur_suiv = largeur_bloc_suiv(suiv[0], suiv[1]) if suiv is not None else 0
-
-        total = largeur_actuelle
-        if prec is not None:
-            total += espace + largeur_prec
-        if suiv is not None:
-            total += espace + largeur_suiv
-
-        if total <= disponible:
-            return  # tout tient
-
-        # 1) l'étape précédente cède la place en premier.
-        if prec is not None:
-            self._fil_bloc_prec.setVisible(False)
-            total_sans_prec = largeur_actuelle + (espace + largeur_suiv if suiv is not None else 0)
-            if total_sans_prec <= disponible:
-                return
-
-        # 2) on tronque la fin du titre de l'étape suivante.
-        if suiv is not None:
-            place_bloc = disponible - largeur_actuelle - espace
-            place_texte = place_bloc - largeur_sep - self._fil_bloc_suiv.layout().spacing()
-            fm = QFontMetrics(self._fil_suiv.font())
-            if place_texte > fm.horizontalAdvance("…"):
-                self._fil_suiv.setText(fm.elidedText(suiv[0], Qt.ElideRight, place_texte))
-                self._fil_suiv_opt.setVisible(False)
-                return
-
-            # 3) toujours pas de place : l'étape suivante disparaît aussi.
-            self._fil_bloc_suiv.setVisible(False)
-
     def _etape_precedente(self):
         cible = self._ligne_relative(-1)
         if cible >= 0:
@@ -4192,6 +5014,11 @@ class InstallationPage(QWidget):
     def _cocher_manuelle(self, coche: bool):
         etape = self._etape_courante_obj()
         if etape and self._engine and etape.type == "manuelle":
+            if not coche:
+                # « Décocher » : la déclaration quitte aussi l'état rangé (avant le
+                # moteur, pour que la pastille ne reprenne pas l'ancien souvenir).
+                self._magasin.noter(self._parcours_id_courant,
+                                    {etape.etape_id: ep.RETIRER}, ep.maintenant_iso())
             self._engine.cocher_manuelle(etape.etape_id, coche)
 
     def _signaler_echec_manuelle(self):
@@ -4214,20 +5041,59 @@ class InstallationPage(QWidget):
     # ======================================================================
     def _tout_verifier(self):
         if self._engine:
+            if self._demander_champs_optionnels():
+                return
             if self._est_multicible() and not self._second_connecte():
-                show_error(
-                    self,
-                    "Second serveur non connecté",
-                    "Connectez le second serveur avant de vérifier toutes les étapes.",
-                )
+                self._ouvrir_dialogue_connexion("second", (
+                    "Connectez le second serveur avant de vérifier toutes les étapes."
+                ))
                 return
             self._console.append_line("— Vérification de toutes les étapes…")
+            self._masquer_info()
+            pid = self._parcours_id_courant
+            self._verification_globale = (
+                pid, ep.valeurs_rangees(self._magasin.etat(), pid), {}
+            )
             self._engine.verifier_tout()
+
+    def _sur_verification_terminee(self, moteur) -> None:
+        """Fin de « Tout vérifier » : ce qui a bougé, dans la page (pas de popup)."""
+        verification, self._verification_globale = self._verification_globale, None
+        if moteur is not self._engine or verification is None:
+            return
+        pid, avant, changements = verification
+        if pid != self._parcours_id_courant:
+            return
+        apres = ep.valeurs_rangees(ep.appliquer({pid: {"etapes": avant}}, pid, changements), pid)
+        titres = {e.etape_id: e.titre for e in moteur.parcours.etapes}
+        total = sum(1 for e in moteur.etapes_visibles()
+                    if moteur.etat(e.etape_id) != Etat.NON_CONCERNEE)
+        self._montrer_info(ep.bilan_verification(
+            avant, apres, titres, total, enregistre=self._magasin.enregistre()))
+
+    def _sur_verification_interrompue(self, moteur, motif: str) -> None:
+        """« Tout vérifier » arrêté par une panne : dit dans la page, et rien
+        n'a été rangé pour les étapes qui restaient."""
+        verification, self._verification_globale = self._verification_globale, None
+        if moteur is not self._engine or verification is None:
+            return
+        if verification[0] != self._parcours_id_courant:
+            return
+        self._montrer_info(ep.bilan_interruption(motif))
 
     def _enchainer(self):
         if not self._engine:
             return
+        if self._demander_champs_optionnels():
+            return
         self._enchainer_actif = True
+        # Compteur « étape i sur n » de la barre d'action : n = ce qui restait à
+        # faire au départ, i avance à chaque étape lancée.
+        self._enchainer_total = sum(
+            1 for e in self._engine.etapes_visibles()
+            if not est_resolue(self._engine.etat(e.etape_id))
+        )
+        self._enchainer_rang = 0
         self._btn_enchainer.setEnabled(False)
         self._console.append_line("— Enchaînement des étapes restantes…")
         self._avancer_enchainement()
@@ -4242,16 +5108,18 @@ class InstallationPage(QWidget):
             self._selectionner(etape.etape_id)
             if etape.type == "manuelle":
                 return self._stop_enchainement(
-                    f"En attente : cochez l'étape manuelle « {etape.titre} »."
+                    f"En attente : l'étape « {etape.titre} » est à faire vous-même."
                 )
             if getattr(etape, "cible", "primaire") != "primaire" and not self._second_connecte():
                 return self._stop_enchainement(
-                    "En attente : connectez le second serveur (onglet « Second serveur ») "
+                    "En attente : connectez le second serveur (écran « Parcours ») "
                     f"pour l'étape « {etape.titre} »."
                 )
             if etape.sensible and not self._confirmer_sensible(etape):
                 return self._stop_enchainement("Enchaînement interrompu (confirmation refusée).")
             self._enchainer_attente = etape.etape_id
+            self._enchainer_rang += 1
+            self._maj_detail_boutons()
             self._lancer_execution(etape)
             return
         self._stop_enchainement("Toutes les étapes sont en place.")
@@ -4262,14 +5130,22 @@ class InstallationPage(QWidget):
         self._btn_enchainer.setEnabled(self.is_connected() and self._engine is not None)
         self._console.append_line(f"— {message}")
         self._planifier_repli()
+        self._maj_detail_boutons()
 
     # ======================================================================
     #                       SIGNAUX DU MOTEUR (thread UI)
     # ======================================================================
     def _on_etat_change(self, etape_id: str, etat):
+        if self._signal_perime():
+            return
         pastille = self._pastilles.get(etape_id)
         if pastille is not None:
-            _style_pastille_liste(pastille, etat)
+            _style_pastille_liste(pastille, self._etat_affiche(etape_id))
+        if etat == Etat.EN_COURS:
+            # Nouvel essai : la raison de l'échec précédent ne vaut plus.
+            self._raison_echec.pop(etape_id, None)
+        else:
+            self._commande_en_cours.pop(etape_id, None)
         self._maj_chapitres()
         # La console suit l'action : dépliée dès qu'une commande tourne, laissée
         # ouverte après un échec, repliée quelques secondes après un succès.
@@ -4281,18 +5157,14 @@ class InstallationPage(QWidget):
             self._planifier_repli()
         if etape_id == self._etape_courante:
             self._maj_detail_boutons()
-            # Réussite ou échec qu'on vient de provoquer : le résultat est en tête
-            # de détail, on y ramène la lecture (pas sur DEJA_FAIT, qui arrive en
-            # masse à « Tout vérifier » pendant qu'on lit).
+            # Réussite ou échec qu'on vient de provoquer : le bilan est en tête de
+            # lecture, on y ramène (pas sur DEJA_FAIT, qui arrive en masse à
+            # « Tout vérifier » pendant qu'on lit). Sur un échec, l'onglet
+            # « Si ça échoue » s'ouvre de lui-même.
+            if etat == Etat.ECHOUEE:
+                self._choisir_onglet(echec=True)
             if etat in (Etat.REUSSIE, Etat.ECHOUEE):
                 QTimer.singleShot(0, lambda: self._scroll_area.verticalScrollBar().setValue(0))
-        # Popup du bilan : seulement sur une REUSSIE « fraîche » (executer() ou
-        # une action spéciale via marquer_reussie — jamais verifier()/DEJA_FAIT,
-        # qui ne mène jamais à cet état) et hors enchaînement, où elle
-        # empilerait une boîte de dialogue par étape réussie. La carte repliable
-        # reste le rappel permanent ; le popup est le rappel qu'on ne rate pas.
-        if etat == Etat.REUSSIE and not self._enchainer_actif:
-            self._afficher_bilan_popup(etape_id)
         # Pilotage de l'enchaînement : n'agir que sur un état TERMINAL de l'étape
         # attendue (EN_COURS est transitoire).
         if self._enchainer_actif and etape_id == self._enchainer_attente:
@@ -4300,50 +5172,89 @@ class InstallationPage(QWidget):
                 self._enchainer_attente = None
                 self._avancer_enchainement()
             elif etat in (Etat.ECHOUEE, Etat.A_FAIRE):
+                etape = self._etape_par_id(etape_id)
                 self._stop_enchainement(
-                    f"Enchaînement arrêté sur « {etape_id} » ({_LIBELLE_ETAT.get(etat)})."
+                    f"Enchaînement arrêté sur « {etape.titre if etape else etape_id} » "
+                    f"({_LIBELLE_ETAT.get(etat)})."
                 )
 
-    def _afficher_bilan_popup(self, etape_id: str) -> None:
-        etape = self._etape_par_id(etape_id)
-        if etape is None or not etape.bilan:
-            return
-        texte = self._substituer(etape, etape.bilan)
-        _BilanDialog(self, etape.titre, texte).exec()
-
     def _on_sortie(self, etape_id: str, texte: str):
+        if self._signal_perime():
+            return
         for ligne in texte.splitlines() or [texte]:
             self._console.append_line(ligne)
+            # Dernière ligne utile : la « raison courte » d'un échec, dans la barre.
+            if ligne.strip():
+                self._raison_echec[etape_id] = ligne.strip()[:200]
         # Une sortie arrive : message d'erreur, mot de passe refusé… à ne pas rater.
         self._montrer_console_auto()
+        if etape_id == self._etape_courante and self._engine is not None \
+                and self._engine.etat(etape_id) == Etat.ECHOUEE:
+            self._maj_detail_boutons()
 
     def _on_progression(self, fait: int, total: int):
-        self._maj_progression(fait, total)
+        if self._signal_perime():
+            return
+        # Le compte du moteur ignore le souvenir rangé : recompté à l'affichage.
+        self._maj_progression_affichee()
+
+    def _signal_perime(self) -> bool:
+        """Vrai si le signal vient d'un moteur remplacé depuis (changement de
+        parcours ou reconnexion pendant un « Tout vérifier ») : il ne doit plus
+        toucher à l'écran du parcours courant. Sa mémoire des états, elle, reste
+        juste (voir `_memoriser_etat`, branché avec l'identifiant du parcours)."""
+        emetteur = self.sender()
+        return isinstance(emetteur, DeroulementParcours) and emetteur is not self._engine
 
     def _emettre_progression_initiale(self, parcours):
         if self._engine is not None:
-            return  # le moteur émettra sa propre progression
-        self._maj_progression(0, len(self._etapes_affichees(parcours)))
+            # Moteur déjà là (reconnexion) : son compte, pas celui d'avant.
+            self._maj_progression_affichee()
+            return
+        self._maj_progression_affichee()
 
     def _maj_progression(self, fait: int, total: int) -> None:
-        self._lbl_prog.setText(f"{fait}/{total} étape(s) en place")
+        texte = f"{fait}/{total} en place"
+        date = self._date_souvenir()
+        if date:
+            texte += f" · d'après la vérification du {date}"
+        self._lbl_prog.setText(texte)
+        self._btn_etapes.setText(f"Étapes {fait}/{total}")
+        self._btn_etapes.setToolTip(f"Afficher la liste des étapes ({texte})")
         self._maj_chapitres()
 
     def _maj_chapitres(self) -> None:
-        """Compteur « fait/total » de chaque chapitre (en-têtes de la liste) et
-        segments de la barre de progression. Recalculé d'après les états du moteur
-        — la source de vérité — à chaque changement."""
-        segments = []
-        for chapitre, entete in self._chapitres_liste:
-            fait = sum(
-                1 for eid in chapitre.etape_ids
-                if self._engine is not None and est_en_place(self._engine.etat(eid))
-            )
-            total = len(chapitre.etape_ids)
-            segments.append((chapitre.titre, fait, total))
+        """Rail (en-têtes « ✓/○ Chapitre x/y », chapitre courant seul déplié) et
+        barre segmentée, recalculés d'après les états du moteur — la source de
+        vérité — à chaque changement d'état ou d'étape."""
+        affiches = {eid: self._etat_affiche(eid)
+                    for chapitre, _entete in self._chapitres_liste for eid in chapitre.etape_ids}
+        segments = segments_chapitres(
+            [c for c, _e in self._chapitres_liste], affiches, self._etape_courante
+        )
+        for (chapitre, entete), seg in zip(self._chapitres_liste, segments):
             if entete is not None:
-                entete.setText(f"{chapitre.titre} · {fait}/{total}")
-        self._barre_progression.set_segments(segments)
+                complet = seg.fait == seg.total
+                entete.setText(
+                    f"{'✓' if complet else '○'}  {chapitre.titre}  ·  {seg.fait}/{seg.total}"
+                )
+                police = entete.font()
+                police.setWeight(QFont.Bold if seg.courant else QFont.DemiBold)
+                entete.setFont(police)
+                couleur = (COLORS["success"] if complet
+                           else COLORS["text_primary"] if seg.courant
+                           else COLORS["text_secondary"])
+                entete.setForeground(QBrush(QColor(couleur)))
+            # Un chapitre sans en-tête (étapes d'avant le premier) reste déplié.
+            for eid in chapitre.etape_ids:
+                item = self._items.get(eid)
+                if item is not None:
+                    self._liste.setRowHidden(
+                        self._liste.row(item), entete is not None and not seg.courant
+                    )
+        self._barre_progression.set_segments(
+            [(s.titre, s.fait, s.total, s.courant) for s in segments]
+        )
 
     # ======================================================================
     #                    SUDO & ACTIONS SPÉCIALES (UI)
@@ -4457,7 +5368,7 @@ class InstallationPage(QWidget):
         if not host or not user:
             engine.marquer_echouee(
                 etape.etape_id,
-                "Hôte ou utilisateur vide sur l'écran Préparer : rien à recopier.")
+                "Hôte ou utilisateur vide dans la connexion des parcours : rien à recopier.")
             return
         if self._fake:
             engine.emettre_sortie(
@@ -4537,7 +5448,8 @@ class InstallationPage(QWidget):
             return
         valeurs = {
             "host": host, "port": port, "user": user, "key_path": cle,
-            # Préparer retrouvera ce serveur après la bascule (pages recréées).
+            # La connexion des parcours retrouvera ce serveur après la bascule
+            # (pages recréées).
             "install_host": host, "install_port": port, "install_user": user,
             "install_key_path": cle,
         }
@@ -6318,41 +7230,24 @@ class InstallationPage(QWidget):
     # ======================================================================
     #                    NAVIGATION PRÉPARER / DÉROULER
     # ======================================================================
-    def _placer_combo(self, sur_derouler: bool) -> None:
-        """Déplace le sélecteur de parcours entre la carte « Parcours » (Préparer)
-        et le sommaire (Dérouler) — jamais les deux à la fois, c'est le MÊME
-        widget (voir `_combo_sur_derouler`)."""
-        if sur_derouler == self._combo_sur_derouler:
-            return
-        ancien = (
-            self._layout_slot_combo_derouler
-            if self._combo_sur_derouler
-            else self._layout_slot_combo_preparer
-        )
-        nouveau = (
-            self._layout_slot_combo_derouler
-            if sur_derouler
-            else self._layout_slot_combo_preparer
-        )
-        ancien.removeWidget(self._combo)
-        nouveau.addWidget(self._combo)
-        self._combo_sur_derouler = sur_derouler
-
-    def _aller_preparer(self) -> None:
-        """Retour sur Préparer — manuel (bouton) ou automatique (voir
-        `_maj_disponibilite`). Ne touche à rien d'autre : connexions restent
-        ouvertes, sommaire et détail restent construits tels quels, cachés
-        dans `_stack_principal`."""
-        self._placer_combo(sur_derouler=False)
-        self._stack_principal.setCurrentWidget(self._page_preparer)
+    def _aller_bibliotheque(self) -> None:
+        """Retour à la bibliothèque — manuel (« ‹ Parcours ») ou automatique
+        (voir `_maj_disponibilite`). Ne touche à rien d'autre : connexions
+        restent ouvertes, rail et lecture restent construits tels quels,
+        cachés dans `_stack_principal`."""
+        self._fermer_tiroir()
+        self._stack_principal.setCurrentWidget(self._page_bibliotheque)
+        self._rafraichir_bibliotheque()
+        self._appliquer_agencement_bibliotheque()
 
     def _aller_derouler(self) -> None:
-        self._placer_combo(sur_derouler=True)
         self._stack_principal.setCurrentWidget(self._page_derouler)
         self._maj_pastille_connexion()
+        self._appliquer_agencement()
 
     def _cliquer_derouler(self) -> None:
-        """Bouton « Dérouler le parcours ▶ » / « Lire le parcours ▶ ».
+        """Ouvre le parcours courant sur l'écran d'étape (ex-bouton « Dérouler
+        le parcours ▶ » de Préparer).
 
         Prêt (connecté) : s'assure que le moteur existe, puis ouvre Dérouler.
         Pas prêt : ouvre Dérouler en LECTURE — étapes visibles, explications
@@ -6376,7 +7271,7 @@ class InstallationPage(QWidget):
 
         Porte d'entrée du premier lancement « Je n'ai pas encore de serveur »
         (`MainWindow.open_first_run_settings`) : la première étape du parcours
-        s'affiche d'emblée, sans passer par la carte de connexion.
+        s'affiche d'emblée, sans passer par la bibliothèque.
         """
         self.set_params(parcours_id=parcours_id)
         if self._stack_principal.currentWidget() is not self._page_derouler:
@@ -6388,35 +7283,48 @@ class InstallationPage(QWidget):
             primaire_connecte=self.is_connected(),
             parcours_multicible=self._est_multicible(),
             second_connecte=self._second_connecte(),
-            parcours_id=self._combo.currentData() if hasattr(self, "_combo") else "",
+            parcours_id=self._parcours_id_courant,
         )
 
     def _maj_pastille_connexion(self) -> None:
-        """Rappel, en tête de Dérouler, du serveur sur lequel les commandes
-        partent — seul repère restant depuis que la carte de connexion (avec
-        son hôte/IP en toutes lettres) est repassée sur Préparer."""
-        if not self.is_connected():
-            self._pastille_connexion.setStyleSheet(f"color:{COLORS['text_light']};")
-            self._lbl_connexion_derouler.setText("Déconnecté")
-            return
-        self._pastille_connexion.setStyleSheet(f"color:{COLORS['success']};")
+        """Rappel, dans la barre du parcours, du serveur sur lequel les commandes
+        partent. Orange quand ce n'est pas celui du reste de l'application : la
+        connexion du parcours est dédiée, et dérouler sur le mauvais serveur ne
+        doit pas passer inaperçu."""
         user = self._in_user.text().strip() or "root"
         host = self._in_host.text().strip()
+        niveau = niveau_pastille_serveur(
+            self.is_connected(), host, self._config.get("host") or ""
+        )
+        couleur = {"meme": COLORS["success"], "autre": COLORS["warning"]}.get(
+            niveau, COLORS["text_light"])
+        self._pastille_connexion.setStyleSheet(f"color:{couleur};")
+        if niveau == "deconnecte":
+            self._lbl_connexion_derouler.set_texte(
+                "Non connecté", "Lecture seule : cliquez ici pour vous connecter."
+            )
+            return
+        txt = f"{user}@{host}"
+        bulle = f"Les commandes de ce parcours partent sur {txt}."
+        if niveau == "autre":
+            bulle += (
+                " Attention : ce n'est pas le serveur auquel le reste de l'application "
+                f"est connecté ({self._config.get('host')})."
+            )
         if self._est_multicible():
             user_r = getattr(self, "_in_second_user", self._in_user).text().strip() or "root"
             host_r = getattr(self, "_in_second_host", self._in_host).text().strip()
-            second = (
-                f"{user_r}@{host_r}" if self._second_connecte() else "non connecté"
-            )
-            txt = f"{user}@{host} (serveur principal) · second : {second}"
-        else:
-            txt = f"{user}@{host}"
-        self._lbl_connexion_derouler.setText(txt)
+            second = f"{user_r}@{host_r}" if self._second_connecte() else "non connecté"
+            txt += f" · second : {second}"
+            bulle += f" Second serveur : {second}."
+        bulle += " Cliquez pour changer de serveur."
+        self._lbl_connexion_derouler.set_texte(txt, bulle)
 
     # ======================================================================
     #                            DISPONIBILITÉ UI
     # ======================================================================
     def _maj_disponibilite(self):
+        self._viser_magasin()
         pret = self._pret()
         if pret:
             # Connexion établie pendant la lecture : on repasse en mode normal.
@@ -6425,23 +7333,20 @@ class InstallationPage(QWidget):
         toutes_cibles = not self._est_multicible() or self._second_connecte()
         self._btn_tout.setEnabled(connecte_avec_moteur and toutes_cibles)
         self._btn_enchainer.setEnabled(connecte_avec_moteur and not self._enchainer_actif)
-        # Toujours cliquable : sans connexion, il ouvre le parcours en lecture.
-        self._btn_derouler.setEnabled(True)
-        self._btn_derouler.setText(
-            "Dérouler le parcours ▶" if pret else "Lire le parcours sans connexion ▶")
         self._maj_pastille_connexion()
-        self._appliquer_agencement_connexions()
+        self._maj_visibilite_second()
+        self._maj_bandeau()
         self._maj_detail_boutons()
 
         # Perte de connexion (ou parcours multi-cible pas encore prêt) pendant
-        # qu'on regarde Dérouler : on repasse sur Préparer, seul endroit d'où
-        # on peut agir (demandé par Yannis le 27/08/2026, brique lisibilité,
-        # point 5). Rien n'est perdu : sommaire et détail restent construits,
-        # cachés dans `_stack_principal` — un « Dérouler le parcours » y
-        # ramène tel quel, à la même étape.
+        # qu'on regarde Dérouler : on repasse sur la bibliothèque, dont le
+        # bandeau dit quoi faire (demandé par Yannis le 27/08/2026, brique
+        # lisibilité, point 5). Rien n'est perdu : rail et lecture restent
+        # construits, cachés dans `_stack_principal` — rouvrir la carte du
+        # parcours y ramène tel quel, à la même étape.
         if (self._stack_principal.currentWidget() is self._page_derouler and not pret
                 and not self._lecture_sans_connexion):
-            self._aller_preparer()
+            self._aller_bibliotheque()
 
     def fermer_services(self) -> None:
         """Arrête et joint les connexions dédiées à la fermeture de l'app."""

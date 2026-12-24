@@ -23,3 +23,19 @@ PARCOURS_IDS = [
     "usage_npm", "usage_pangolin", "usage_box", "usage_nextcloud", "usage_uptime_kuma",
     "usage_dockge", "usage_compose_internet", "reprise_sinistre", "perte_du_pc",
 ]
+
+# Familles de la bibliothèque des parcours (page Installation & guides, écran
+# d'accueil refait le 24/12/2026). Une donnée, pas du code de page : la page ne
+# connaît aucun identifiant. Ordre = ordre d'affichage. Les fiches d'usage
+# (catégorie « usage ») forment leur propre famille sans figurer ici, et un
+# parcours d'installation absent de cette table va dans « Ajouter des services »
+# (voir `core.bibliotheque_parcours.famille_du_parcours`).
+FAMILLES_PARCOURS = {
+    # Le chemin conseillé, dans l'ordre : une base saine, Docker, l'accès.
+    "monter": ("base_saine", "docker_apps", "acces_services"),
+    "ajouter": (
+        "catalogue", "arr_stack", "postgresql", "bases_de_donnees",
+        "heberger_proches", "tor_relais",
+    ),
+    "proteger": ("sauvegarde_distante", "coffre_hors_site"),
+}

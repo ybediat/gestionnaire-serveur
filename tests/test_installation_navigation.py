@@ -71,3 +71,15 @@ def test_hote_normalise_ignore_casse_espaces_et_point_final():
     assert hote_normalise("  Serveur.Local.\u00a0") == "serveur.local"
     assert hote_normalise("[fe80::1]") == "fe80::1"
     assert hote_normalise(None) == ""
+
+
+# Pastille serveur de l'écran d'étape (24/12/2026) : orange quand le parcours
+# vise une autre machine que le reste de l'application.
+def test_pastille_serveur_meme_autre_deconnecte():
+    from modules.installation import niveau_pastille_serveur
+
+    assert niveau_pastille_serveur(False, "srv", "srv") == "deconnecte"
+    assert niveau_pastille_serveur(True, "Serveur.Local.", "serveur.local") == "meme"
+    assert niveau_pastille_serveur(True, "neuf.local", "serveur.local") == "autre"
+    # L'application sans serveur configuré : rien à signaler.
+    assert niveau_pastille_serveur(True, "neuf.local", "") == "meme"

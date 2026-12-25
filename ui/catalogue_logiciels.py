@@ -184,7 +184,8 @@ class VitrineCatalogue(QWidget):
         self._btn_verifier = QPushButton("Vérifier ce qui est installé")
         apply_button_style_to_widget(self._btn_verifier, "secondary")
         self._btn_verifier.setToolTip(
-            "Regarde sur le serveur quels logiciels sont déjà en place. Rien n'est modifié."
+            "Regarde sur le serveur quels logiciels sont déjà en place. Rien n'est modifié.\n"
+            "Un logiciel à déployer vous-même se marque avec « C'est fait » sur sa fiche."
         )
         self._btn_verifier.clicked.connect(self.verifier)
         outils.addWidget(self._btn_verifier)

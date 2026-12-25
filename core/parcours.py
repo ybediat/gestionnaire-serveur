@@ -31,7 +31,7 @@ import posixpath
 import re
 import shlex
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterable
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -1282,9 +1282,15 @@ class DeroulementParcours(QObject):
         return True
 
     # ------------------------------------------------------------ vérification
-    def verifier_tout(self) -> None:
-        """Condition + check de chaque étape VISIBLE, en séquence (audit du serveur)."""
+    def verifier_tout(self, etape_ids: Iterable[str] | None = None) -> None:
+        """Condition + check de chaque étape VISIBLE, en séquence (audit du serveur).
+
+        `etape_ids` : seulement celles-là (témoin d'un logiciel du catalogue
+        pris dans un autre parcours), avec les mêmes signaux de fin et de panne."""
         etapes = self.etapes_visibles()
+        if etape_ids is not None:
+            voulues = set(etape_ids)
+            etapes = [e for e in etapes if e.etape_id in voulues]
         for e in etapes:
             if self._etape_a_besoin_sudo(e):
                 self._assurer_sudo(e)

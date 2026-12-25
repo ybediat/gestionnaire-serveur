@@ -12,7 +12,7 @@ Fonctions PURES, testées par `tests/test_catalogue_logiciels.py` :
   d'après ce que chaque logiciel déclare (aucun nom de rayon dans la page) ;
 - `filtrer` : recherche, rayon, installés / à installer ;
 - `etapes_de_la_fiche` : ce qu'il faut avant, l'installation, les compléments ;
-- `parcours_vitrine` / `regrouper` / `resume_catalogue` : la carte unique de la
+- `parcours_vitrine` / `regrouper_familles` / `resume_catalogue` : la carte unique de la
   bibliothèque qui remplace celles des trois parcours.
 """
 from __future__ import annotations
@@ -272,6 +272,42 @@ def etape_presentee(parcours: Parcours, logiciel: Logiciel, etape: Etape) -> Eta
     })
 
 
+def complements_a_montrer(logiciel: Logiciel, apres: Sequence[Etape],
+                          etat_de) -> list[Etape]:
+    """Les compléments d'une fiche à lister, d'après `etat_de(etape_id)`.
+
+    Un complément qui ne concerne pas ce serveur (pas de puce NVIDIA) se tait,
+    et avec lui ce qui n'était là que parce qu'il l'exigeait : sans « Faire
+    rejoindre votre PostgreSQL », ni le réseau `bdd` ni sa page de lecture
+    n'ont de raison d'apparaître sur la fiche PostgreSQL."""
+    propres = {e.etape_id for e in apres
+               if e.logiciel == logiciel.logiciel_id or e.etape_id in logiciel.avec}
+    besoin: set[str] = set()
+    gardes: list[Etape] = []
+    # À rebours : un préalable vient toujours avant l'étape qui l'exige.
+    for etape in reversed(apres):
+        if etat_de(etape.etape_id) == Etat.NON_CONCERNEE:
+            continue
+        if etape.etape_id in propres or etape.etape_id in besoin:
+            gardes.append(etape)
+            besoin.update(etape.requiert)
+    return gardes[::-1]
+
+
+def etapes_temoins(fiches: Iterable[Fiche]) -> dict[str, list[str]]:
+    """Étapes témoins prises dans un AUTRE parcours que celui de leur fiche
+    (PostgreSQL : `postgresql/deployer_postgres`), par parcours. « Vérifier ce
+    qui est installé » les contrôle aussi, elles seules."""
+    temoins: dict[str, list[str]] = {}
+    for fiche in fiches:
+        parcours_id, _, etape_id = fiche.logiciel.temoin.partition("/")
+        if etape_id and parcours_id != fiche.parcours.parcours_id:
+            liste = temoins.setdefault(parcours_id, [])
+            if etape_id not in liste:
+                liste.append(etape_id)
+    return temoins
+
+
 def a_montrer_avant(etape: Etape, etat: Etat | None) -> bool:
     """Un prérequis que l'appli contrôle seule en installant (Dockge) ne
     s'affiche que s'il manque : inutile d'en faire une ligne sur chaque fiche."""
@@ -313,6 +349,22 @@ def regrouper(parcours_liste: Iterable[Parcours], vitrine: Parcours) -> list[Par
             resultat.append(parcours)
         elif vitrine not in resultat:
             resultat.append(vitrine)
+    return resultat
+
+
+def regrouper_familles(familles: Mapping[str, Sequence[Parcours]],
+                       vitrine: Parcours) -> dict[str, list[Parcours]]:
+    """`regrouper` sur toute la bibliothèque : UNE carte, dans la première
+    famille (ordre d'affichage) qui contient un parcours en catalogue. Un
+    parcours en catalogue rangé dans une autre famille n'y fait pas de seconde carte."""
+    resultat: dict[str, list[Parcours]] = {}
+    placee = False
+    for famille, liste in familles.items():
+        if placee:
+            resultat[famille] = [p for p in liste if not est_catalogue(p)]
+        else:
+            resultat[famille] = regrouper(liste, vitrine)
+            placee = vitrine in resultat[famille]
     return resultat
 
 

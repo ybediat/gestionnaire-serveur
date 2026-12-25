@@ -197,6 +197,38 @@ def test_etapes_de_nextcloud_et_mariadb_et_mumble():
     assert (_ids(e.avant), _ids(e.apres)) == (["responsabilites", "mumble_prep"], ["sauvegardes"])
 
 
+def test_un_complement_non_concerne_emporte_ce_qu_il_etait_seul_a_exiger():
+    """PostgreSQL : sans « Faire rejoindre… », ni le réseau `bdd` ni sa page
+    de lecture ne restent dans « Avec PostgreSQL »."""
+    f = _fiche("bases_de_donnees/postgresql")
+    apres = cl.etapes_de_la_fiche(f.parcours, f.logiciel).apres
+    assert _ids(apres) == ["patrons_connexion", "reseau_bdd", "postgresql_rejoindre_bdd"]
+    tous = cl.complements_a_montrer(f.logiciel, apres, lambda _eid: Etat.NON_VERIFIEE)
+    assert _ids(tous) == _ids(apres)
+    sans = cl.complements_a_montrer(
+        f.logiciel, apres,
+        lambda eid: Etat.NON_CONCERNEE if eid == "postgresql_rejoindre_bdd" else Etat.A_FAIRE)
+    assert sans == []
+    # Un complément déclaré (`avec`) ou propre reste, même sans rien exiger.
+    m = _fiche("heberger_proches/mumble")
+    apres = cl.etapes_de_la_fiche(m.parcours, m.logiciel).apres
+    assert _ids(cl.complements_a_montrer(m.logiciel, apres, lambda _eid: None)) == ["sauvegardes"]
+
+
+def test_les_temoins_d_un_autre_parcours_sont_verifies_eux_seuls():
+    assert cl.etapes_temoins(FICHES) == {"postgresql": ["deployer_postgres"]}
+
+
+def test_une_seule_carte_dans_toute_la_bibliotheque():
+    vitrine = cl.parcours_vitrine(FICHES)
+    a = _parcours(Logiciel("a", "A"))
+    b = Parcours("b", "B", "", (), presentation="catalogue")
+    ordinaire = Parcours("o", "O", "", ())
+    familles = cl.regrouper_familles({"un": [ordinaire], "deux": [a, ordinaire], "trois": [b]},
+                                     vitrine)
+    assert familles == {"un": [ordinaire], "deux": [vitrine, ordinaire], "trois": []}
+
+
 def test_le_controle_automatique_ne_s_affiche_que_s_il_manque():
     dockge = _fiche("catalogue/nextcloud").parcours.etapes[0]
     assert not cl.a_montrer_avant(dockge, None)

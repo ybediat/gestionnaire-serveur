@@ -277,6 +277,22 @@ def epingler_cles_hote(hotes, port: int, cles: list[tuple[str, str]],
     return change
 
 
+def cle_hote_connue(hotes, port: int,
+                    magasin: "_MagasinClesDeverrouillage | None" = None) -> bool:
+    """Ce PC connaît-il déjà la clé d'HÔTE du dropbear pour l'un de ces hôtes ?
+
+    Lecture seule du magasin dédié (index « hôte:port »). Sert à la
+    vérification d'avant redémarrage (24/12/2026) : sans entrée, l'appli
+    devra faire confirmer l'empreinte présentée au démarrage avant d'envoyer
+    la passphrase — mieux vaut le savoir avant d'appuyer sur « Redémarrer ».
+    """
+    if int(port or 0) <= 0:
+        return False
+    data = (magasin or _MagasinClesDeverrouillage())._load()
+    return any(isinstance(data.get(f"{h}:{int(port)}"), dict)
+               for h in dict.fromkeys(h for h in (hotes or []) if h))
+
+
 class _PolitiqueDeverrouillage(paramiko.MissingHostKeyPolicy):
     """Confie la décision au magasin dédié, pour CETTE cible (hôte, port)."""
 

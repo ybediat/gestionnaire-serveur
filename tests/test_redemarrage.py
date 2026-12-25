@@ -588,3 +588,53 @@ def test_detection_dropbear_point_de_dpkg_ecarte():
 def _empreinte_de(ligne: str) -> str:
     from core.cles_ssh import parser_authorized_keys
     return parser_authorized_keys(ligne)[0].empreinte
+
+
+# ============================================================================
+#     VÉRIFICATION AVANT REDÉMARRAGE (24/12/2026)
+# ============================================================================
+def test_avertissement_fichier_de_cle_absent_du_pc():
+    """Clé autorisée côté serveur, mais la clé privée a disparu du PC."""
+    from core.redemarrage import CAS_FICHIER_CLE_ABSENT
+
+    assert avertissement(True, True, cle_pc=True, fichier_cle=False) == CAS_FICHIER_CLE_ABSENT
+    assert avertissement(True, True, cle_pc=True, fichier_cle=True) == CAS_PRET
+    # Clé non autorisée : le message « clé absente » prime.
+    assert avertissement(True, True, cle_pc=False, fichier_cle=False) == CAS_CLE_ABSENTE
+    # Disque non chiffré : rien à déverrouiller, le fichier n'importe pas.
+    assert avertissement(False, True, cle_pc=True, fichier_cle=False) == CAS_CLAIR
+
+
+def test_texte_du_cas_fichier_de_cle_absent():
+    import modules.sante as sante
+    from core.redemarrage import CAS_FICHIER_CLE_ABSENT
+
+    assert CAS_FICHIER_CLE_ABSENT in sante._REDEM_TEXTES
+    assert CAS_FICHIER_CLE_ABSENT in sante._REDEM_CONFIRMATIONS
+
+
+def test_cle_hote_connue_lit_le_magasin(tmp_path):
+    from core import deverrouillage as dv
+
+    magasin = dv._MagasinClesDeverrouillage(str(tmp_path / "kh_unlock.json"))
+    assert not dv.cle_hote_connue(["serveur"], 2222, magasin)
+    dv.epingler_cles_hote(["serveur"], 2222, [("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5AAAAIabc")], magasin)
+    assert dv.cle_hote_connue(["autre", "serveur"], 2222, magasin)
+    # Autre port, port nul ou aucun hôte : inconnue.
+    assert not dv.cle_hote_connue(["serveur"], 22, magasin)
+    assert not dv.cle_hote_connue(["serveur"], 0, magasin)
+    assert not dv.cle_hote_connue([], 2222, magasin)
+
+
+def test_le_clic_redemarrer_relit_le_deverrouillage_avant_de_confirmer():
+    """Le clic relance la détection (avec sudo) AVANT la confirmation : la
+    confirmation ne repose plus sur un état périmé ou « pas vérifié »."""
+    import modules.sante as sante
+
+    page = next(c for c in vars(sante).values()
+                if isinstance(c, type) and hasattr(c, "_on_reboot_click"))
+    clic = inspect.getsource(page._on_reboot_click)
+    assert "build_detect_dropbear_cmd" in clic
+    assert "build_detect_luks_cmd" in clic
+    assert "confirm_action" not in clic
+    assert "confirm_action" in inspect.getsource(page._confirmer_redemarrage)

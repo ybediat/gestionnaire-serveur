@@ -10,7 +10,7 @@ carte n'affiche QUE la progression (`progression`, `termine`) — logé près du
 propriétaire de la connexion persistante, il est possédé et instancié par
 `ui/main_window.py`.
 
-Threads — à lire avant de toucher à ce fichier. `core.ssh.sonde_port` et
+Threads — à lire avant de toucher à ce fichier. `core.ssh.sonde_ssh` et
 `core.deverrouillage.Deverrouillage.deverrouiller` sont BLOQUANTS (réseau) :
 jamais appelés depuis le thread UI. Ils tournent dans un
 `threading.Thread(daemon=True)` **ordinaire**, PAS un QThread : CLAUDE.md est
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from typing import Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -41,7 +42,7 @@ from core.deverrouillage import (
 from core.cles_ssh import cle_privee_chiffree
 from core.journal import journal
 from core.redemarrage import DESTINATION_REDEMARRAGE
-from core.ssh import sonde_port
+from core.ssh import SONDE_DROPBEAR, SONDE_RIEN, SONDE_SSH, sonde_ssh
 
 # Cadence de la sonde de port (secondes) : assez rapprochée pour une carte
 # réactive, assez espacée pour ne pas matraquer le réseau ni le journal.
@@ -58,6 +59,19 @@ _TIMEOUT_SONDE = 2.0  # timeout d'une tentative de connexion TCP
 #     entière.
 _MAX_ATTENTE_CHUTE = 60
 _MAX_ATTENTE_RETOUR = 300
+# Le port SSH répond mais la connexion échoue (clé absente de ce PC, compte
+# refusé…) : au-delà de ce nombre d'échecs d'affilée, on s'arrête en donnant
+# la raison. Avant le 24/12/2026, chaque échec relançait l'attente avec un
+# budget neuf : la séquence tournait sans fin, sans dire pourquoi.
+_MAX_ECHECS_RECONNEXION = 3
+
+
+def raison_echec_reconnexion(etat: str) -> str:
+    """Raison lisible d'un état « erreur: … » de `SshService.state_changed`."""
+    texte = (etat or "").strip()
+    if not texte.lower().startswith("erreur"):
+        return ""
+    return texte.split(":", 1)[1].strip() if ":" in texte else ""
 
 
 class RedemarrageControleur(QObject):
@@ -76,7 +90,8 @@ class RedemarrageControleur(QObject):
     termine = Signal()
 
     # Signaux internes de re-routage vers le thread UI (voir docstring du module).
-    _sonde_faite = Signal(str, bool, bool)   # (phase, ssh_ok, dropbear_ok)
+    # (phase, ssh_ok, dropbear_ok, hôte où dropbear a répondu)
+    _sonde_faite = Signal(str, bool, bool, str)
     _unlock_faite = Signal(bool, str, bool)  # (ok, message, connexion_etablie)
     # Le dropbear présente une clé jamais vue : (empreinte, type, blob, liste perdue ?).
     _cle_inconnue_vue = Signal(str, str, str, bool)
@@ -110,6 +125,14 @@ class RedemarrageControleur(QObject):
         # `reprendre_attente` — aucun reboot n'a été envoyé, ce qui change les
         # libellés d'issue (voir `_reussir` et le timeout de `_on_sonde_faite`).
         self._reprise = False
+        # Échecs de connexion SSH d'affilée alors que le port répondait.
+        self._echecs_reconnexion = 0
+        # Hôte sous lequel dropbear a répondu (adresse principale ou repli
+        # local) : c'est là qu'on envoie la passphrase.
+        self._hote_dropbear_vu = ""
+        # `state_changed` branché sur `_on_etat_reconnexion` (à débrancher si
+        # la séquence est abandonnée pendant une reconnexion).
+        self._reconnexion_en_attente = False
 
         self._sonde_faite.connect(self._on_sonde_faite)
         self._unlock_faite.connect(self._on_unlock_faite)
@@ -138,6 +161,7 @@ class RedemarrageControleur(QObject):
             return False
         self._en_cours = True
         self._reprise = True
+        self._echecs_reconnexion = 0
         self._phase = "retour"
         self._debut_phase = time.monotonic()
         self._deverrouillage_en_cours = False
@@ -170,6 +194,7 @@ class RedemarrageControleur(QObject):
         self._cibles_sequence = self._resoudre_cibles()
         self._en_cours = True
         self._reprise = False
+        self._echecs_reconnexion = 0
         self._tenter_deverrouillage = tenter_deverrouillage
         self._emettre("info", "Envoi de la demande de redémarrage…")
         self._evenement(DESTINATION_REDEMARRAGE, "Redémarrage demandé", "info")
@@ -220,29 +245,62 @@ class RedemarrageControleur(QObject):
     def _planifier_sonde(self, delai_ms: int) -> None:
         QTimer.singleShot(delai_ms, self._lancer_sonde)
 
+    def _cibles_de_repli(self, host_ssh: str) -> tuple[str, int, str]:
+        """Adresse de repli du profil (`alt_host`, souvent l'IP locale) :
+        (hôte SSH, port SSH, hôte Dropbear), ou ("", 0, "") sans repli.
+
+        `connect_to` essaie déjà ce repli pour la connexion : les sondes
+        doivent regarder aux mêmes endroits, sinon un serveur joignable
+        seulement par son adresse locale n'est jamais vu revenir."""
+        alt = str(self._config.get("alt_host") or "").strip()
+        if not alt or alt == host_ssh:
+            return "", 0, ""
+        try:
+            alt_port = int(self._config.get("alt_port") or self._config.get("port") or 0)
+        except (TypeError, ValueError):
+            alt_port = 0
+        return alt, alt_port, cible_depuis_config(self._config, host_normal=alt).host
+
     def _lancer_sonde(self) -> None:
         if not self._en_cours or self._deverrouillage_en_cours:
             return
         host_ssh, port_ssh, host_drop, port_drop = self._cibles()
+        alt_ssh, alt_port, alt_drop = self._cibles_de_repli(host_ssh)
         phase = self._phase
         tenter_drop = self._tenter_deverrouillage
 
         def probe():
+            # La BANNIÈRE SSH est lue, pas seulement le port TCP (24/12/2026) :
+            # depuis un réseau tiers, un port « ouvert » peut n'être qu'un
+            # pare-feu qui accepte tout, ou une autre machine à la même
+            # adresse privée. Seul un vrai serveur SSH compte comme « revenu ».
+            principal = sonde_ssh(host_ssh, port_ssh, timeout=_TIMEOUT_SONDE)
             if phase == "chute":
-                ok = sonde_port(host_ssh, port_ssh, timeout=_TIMEOUT_SONDE)
-                self._sonde_faite.emit(phase, ok, False)
+                self._sonde_faite.emit(phase, principal == SONDE_SSH, False, "")
                 return
-            ssh_ok = sonde_port(host_ssh, port_ssh, timeout=_TIMEOUT_SONDE)
-            dropbear_ok = False
+            ssh_ok = principal == SONDE_SSH
+            if not ssh_ok and alt_ssh and alt_port:
+                ssh_ok = sonde_ssh(alt_ssh, alt_port, timeout=_TIMEOUT_SONDE) == SONDE_SSH
+            hote_drop = ""
             if not ssh_ok and tenter_drop and port_drop:
-                dropbear_ok = sonde_port(host_drop, port_drop, timeout=_TIMEOUT_SONDE)
-            self._sonde_faite.emit(phase, ssh_ok, dropbear_ok)
+                # Dropbear réglé sur le port SSH lui-même : sa bannière suffit.
+                if principal == SONDE_DROPBEAR and port_drop == port_ssh:
+                    hote_drop = host_drop
+                elif sonde_ssh(host_drop, port_drop, timeout=_TIMEOUT_SONDE) != SONDE_RIEN:
+                    hote_drop = host_drop
+                elif alt_drop and alt_drop != host_drop and sonde_ssh(
+                        alt_drop, port_drop, timeout=_TIMEOUT_SONDE) != SONDE_RIEN:
+                    hote_drop = alt_drop
+            self._sonde_faite.emit(phase, ssh_ok, bool(hote_drop), hote_drop)
 
         threading.Thread(target=probe, daemon=True).start()
 
-    def _on_sonde_faite(self, phase: str, ssh_ok: bool, dropbear_ok: bool) -> None:
+    def _on_sonde_faite(self, phase: str, ssh_ok: bool, dropbear_ok: bool,
+                        hote_dropbear: str = "") -> None:
         if not self._en_cours or phase != self._phase:
             return  # séquence terminée/abandonnée entre-temps, ou sonde périmée
+        if dropbear_ok:
+            self._hote_dropbear_vu = hote_dropbear
         ecoule = time.monotonic() - self._debut_phase
 
         if phase == "chute":
@@ -315,6 +373,9 @@ class RedemarrageControleur(QObject):
     def _lancer_deverrouillage(self, passphrase: str,
                                cle_approuvee: tuple[str, str] | None = None) -> None:
         cible = cible_depuis_config(self._config, host_normal=self._cibles()[0])
+        if self._hote_dropbear_vu:
+            # Là où dropbear a vraiment répondu (adresse de repli comprise).
+            cible = replace(cible, host=self._hote_dropbear_vu)
         phrase_cle = ""
         if not self._fake and cible.key_path and cle_privee_chiffree(cible.key_path):
             # Clé protégée par une phrase de passe (contre-relecture sécurité du
@@ -423,6 +484,7 @@ class RedemarrageControleur(QObject):
     def _sur_retour_ssh(self) -> None:
         self._emettre("info", "Le serveur répond de nouveau : reconnexion…")
         self._ssh.state_changed.connect(self._on_etat_reconnexion)
+        self._reconnexion_en_attente = True
         # `reconnecter` (MainWindow.request_connect) rend False sans même
         # appeler `connect_to` si l'utilisateur annule la saisie du mot de
         # passe : sans ce garde, plus AUCUN `state_changed` n'arriverait et la
@@ -430,6 +492,7 @@ class RedemarrageControleur(QObject):
         lance = self._reconnecter()
         if not lance:
             self._ssh.state_changed.disconnect(self._on_etat_reconnexion)
+            self._reconnexion_en_attente = False
             self._echouer(
                 "Serveur injoignable après le redémarrage",
                 "Reconnexion annulée (mot de passe non saisi). Reconnectez-vous "
@@ -437,15 +500,34 @@ class RedemarrageControleur(QObject):
             )
 
     def _on_etat_reconnexion(self, state: str) -> None:
+        if state == "connecté" or state.startswith("erreur"):
+            self._reconnexion_en_attente = False
         if state == "connecté":
             self._ssh.state_changed.disconnect(self._on_etat_reconnexion)
             self._reussir()
         elif state.startswith("erreur"):
             self._ssh.state_changed.disconnect(self._on_etat_reconnexion)
+            raison = raison_echec_reconnexion(state)
+            self._echecs_reconnexion += 1
+            if self._echecs_reconnexion >= _MAX_ECHECS_RECONNEXION:
+                # Le port répond mais SSH refuse toujours : attendre davantage
+                # ne changera rien (clé, compte, mot de passe…). On le dit.
+                titre = ("Serveur toujours injoignable" if self._reprise
+                         else "Serveur injoignable après le redémarrage")
+                self._echouer(
+                    titre,
+                    "Le serveur répond, mais la connexion SSH échoue à chaque essai"
+                    + (f" : {raison}" if raison else ".")
+                    + " Vérifiez la clé SSH et le compte de ce serveur dans les "
+                    "Réglages (le fichier de la clé existe-t-il sur ce PC ?), puis "
+                    "« Se connecter ».",
+                )
+                return
             # Le port répondait, mais la connexion SSH elle-même a échoué
             # (service pas totalement levé, ...) : on retente l'attente
             # plutôt que d'abandonner sur un simple faux départ.
-            self._emettre("info", "Reconnexion impossible pour l'instant, nouvel essai…")
+            detail = f" ({raison})" if raison else ""
+            self._emettre("info", f"Reconnexion impossible pour l'instant{detail}, nouvel essai…")
             self._demarrer_phase_retour()
 
     # --------------------------------------------------------------- issues
@@ -479,7 +561,26 @@ class RedemarrageControleur(QObject):
         self._phase = ""
         self._reprise = False
         self._cibles_sequence = None
+        self._hote_dropbear_vu = ""
+        self._echecs_reconnexion = 0
         self.termine.emit()
+
+    def abandonner(self) -> None:
+        """Arrête la surveillance en cours sans rien envoyer (changement de
+        serveur). Avant le 24/12/2026, la séquence continuait de sonder les
+        adresses de l'ANCIEN serveur tout en reconnectant le nouveau."""
+        if not self._en_cours:
+            return
+        if self._reconnexion_en_attente:
+            try:
+                self._ssh.state_changed.disconnect(self._on_etat_reconnexion)
+            except (RuntimeError, TypeError):
+                pass
+        self._reconnexion_en_attente = False
+        self._passphrase_attente = None
+        self._deverrouillage_en_cours = False
+        self._emettre("info", "Surveillance du retour arrêtée (changement de serveur).")
+        self._terminer()
 
     def _emettre(self, niveau: str, texte: str) -> None:
         journal.info(f"↳ redémarrage : {texte}")

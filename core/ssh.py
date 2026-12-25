@@ -498,6 +498,51 @@ def sonde_port(host: str, port: int, timeout: float = 2.0) -> bool:
         return False
 
 
+SONDE_RIEN = ""              # personne, ou un port ouvert qui ne parle pas SSH
+SONDE_SSH = "ssh"            # un serveur SSH « normal » (OpenSSH…)
+SONDE_DROPBEAR = "dropbear"  # le dropbear de l'initramfs : le disque attend
+
+
+def type_banniere_ssh(ligne: str) -> str:
+    """Classe la bannière reçue (« SSH-2.0-OpenSSH_9.6 », « SSH-2.0-dropbear_2025.89 »…)."""
+    texte = (ligne or "").strip()
+    if not texte.startswith("SSH-"):
+        return SONDE_RIEN
+    return SONDE_DROPBEAR if "dropbear" in texte.casefold() else SONDE_SSH
+
+
+def sonde_ssh(host: str, port: int, timeout: float = 2.0) -> str:
+    """Qui répond en SSH sur `host:port` ? Ne lève jamais.
+
+    Lit la BANNIÈRE que tout serveur SSH envoie dès la connexion (ce n'est
+    pas une connexion SSH : rien n'est authentifié ni envoyé). Constaté le
+    24/12/2026 : depuis un réseau tiers, une connexion TCP « aboutissait »
+    sur le port 22 (pare-feu ou proxy du réseau qui accepte tout, ou autre
+    machine à la même adresse privée) alors que le serveur attendait sa
+    passphrase dans dropbear. `sonde_port` concluait « le serveur est
+    revenu » et dropbear n'était jamais sondé. Rend SONDE_RIEN, SONDE_SSH ou
+    SONDE_DROPBEAR. Bloquante (au plus ~2×`timeout`) : jamais dans le thread UI.
+    """
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            recu = b""
+            # La bannière tient sur une ligne (RFC 4253 : 255 octets au plus) ;
+            # quelques lignes de texte peuvent la précéder.
+            while len(recu) < 1024:
+                morceau = sock.recv(256)
+                if not morceau:
+                    break
+                recu += morceau
+                for ligne in recu.split(b"\n"):
+                    type_ = type_banniere_ssh(ligne.decode("ascii", "replace"))
+                    if type_:
+                        return type_
+    except OSError:
+        return SONDE_RIEN
+    return SONDE_RIEN
+
+
 # ============================================================================
 #                     POLITIQUE DE CLÉ D'HÔTE (TOFU, JSON)
 # ============================================================================
@@ -1200,7 +1245,12 @@ class SshService(QObject):
                 self.cle_hote_inconnue.emit(exc.hostname, exc.empreinte, exc.perdu)
             if est_echec_auth(exc):
                 self.auth_refusee.emit()
-            self.state_changed.emit(f"erreur: {_message_echec_connexion(exc)}")
+            # La raison va aussi au Journal (24/12/2026) : sans elle, une
+            # reconnexion qui échoue en boucle n'y laissait que « injoignable,
+            # essai du repli… », sans dire pourquoi le repli échouait aussi.
+            message = _message_echec_connexion(exc)
+            journal.err(f"Connexion impossible : {message}")
+            self.state_changed.emit(f"erreur: {message}")
 
         def work():
             alt = ""
@@ -1224,7 +1274,8 @@ class SshService(QObject):
                 return
             except Exception as exc:  # noqa: BLE001
                 if alt and alt != host:
-                    journal.info(f"Hôte {host} injoignable, essai du repli {alt}:{alt_port}…")
+                    journal.info(f"Hôte {host} injoignable ({_message_echec_connexion(exc)}), "
+                                 f"essai du repli {alt}:{alt_port}…")
                     try:
                         client = self._do_connect(alt, alt_port, user, key_path, password)
                         cible_connectee = (alt, alt_port)

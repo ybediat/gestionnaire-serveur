@@ -2906,6 +2906,10 @@ class MainWindow(QMainWindow):
                 self._sync_server_combo()   # revenir sur le serveur resté actif
                 return
 
+        # Une surveillance du retour en cours vise l'ANCIEN serveur : l'arrêter
+        # avant de basculer (sinon elle reconnecterait le nouveau profil en
+        # sondant les adresses de l'ancien — constaté le 24/12/2026).
+        self._redemarrage_controleur.abandonner()
         self._ssh.stop_all_streams()
         self._ssh.disconnect()
         self._config.activer(profil_id)

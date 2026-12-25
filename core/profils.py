@@ -317,7 +317,14 @@ CHAMPS_CONSERVES = (
 # Jamais recopiés par « Dupliquer » : propres au fichier d'état du serveur
 # d'ORIGINE. Une copie destinée à un autre serveur poserait sinon la question
 # « serveur réinstallé ? » à sa première connexion.
-CHAMPS_NON_DUPLIQUES = ("id_serveur", "oubli_id_serveur")
+# Ce que la duplication ne copie pas : l'identité du serveur, et ce qui décrit
+# ce qui est INSTALLÉ sur la machine source (voie choisie, étapes en place,
+# parcours à reprendre). Copiées, ces valeurs feraient croire qu'une voie a été
+# choisie ou qu'une étape est faite sur un serveur où rien n'a été fait.
+CHAMPS_NON_DUPLIQUES = (
+    "id_serveur", "oubli_id_serveur",
+    "voies_parcours", "etat_parcours", "parcours_reprise",
+)
 
 # Nom donné au profil unique issu d'un config.json version 1.
 NOM_PROFIL_MIGRE = "Mon serveur"

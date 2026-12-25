@@ -457,6 +457,20 @@ def test_duplication_ne_copie_pas_l_identifiant():
     assert copie["backup_dir"] == "/srv/x"
 
 
+def test_duplication_ne_copie_pas_l_etat_des_parcours():
+    # Un serveur dupliqué n'a encore rien d'installé : ni voie choisie, ni
+    # étape en place, ni parcours à reprendre.
+    from core.profils import dupliquer, profil_vierge
+    source = profil_vierge("A")
+    source.update(voies_parcours={"acces_services": "pangolin"},
+                  etat_parcours={"acces_services": {"etapes": {}, "verifie_le": ""}},
+                  parcours_reprise={"parcours_id": "acces_services"})
+    copie = dupliquer(source, "B")
+    vierge = profil_vierge("B")
+    for cle in ("voies_parcours", "etat_parcours", "parcours_reprise"):
+        assert copie[cle] == vierge[cle]
+
+
 def test_enveloppe_interieure_illisible_mise_de_cote(tmp_path, monkeypatch):
     from core import fichiers_proteges as fp
     interieure = {"_protege": fp.MECANISME_TROUSSEAU, "donnees": "illisible"}

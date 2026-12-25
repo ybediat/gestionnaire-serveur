@@ -93,6 +93,7 @@ from common_styles import (
     apply_title_style_to_label,
 )
 from core import authelia, chemins_serveur, pangolin, reseaux
+from core import choix_voie as cv
 from core import bibliotheque_parcours as bp
 from core import etat_parcours as ep
 from core.bibliotheque_parcours import hote_normalise
@@ -2682,13 +2683,6 @@ class InstallationPage(QWidget):
         v = QVBoxLayout(rail)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(6)
-        self._lbl_voie_rail = QLabel("")
-        self._lbl_voie_rail.setWordWrap(True)
-        self._lbl_voie_rail.setStyleSheet(
-            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_XS}px;"
-        )
-        v.addWidget(self._lbl_voie_rail)
-        self._lbl_voie_rail.setVisible(False)
 
         self._liste = _ListeSommaire()
         self._liste.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -2820,22 +2814,102 @@ class InstallationPage(QWidget):
         lv.setContentsMargins(4, 4, 12, 12)
         lv.setSpacing(GAP)
 
-        # ── Choix de voie (parcours à embranchement) : posé en tête de lecture
-        # tant qu'aucune voie n'est choisie. Ensuite il disparaît ; la voie est
-        # rappelée en tête du rail et « Changer de voie… » vit dans le menu ⋯.
-        self._carte_voie = CarteRepliable("Choisir votre voie", deplie=True)
+        # ── Choix de voie (parcours à embranchement). Trois éléments, en tête de
+        # lecture, calculés par core/choix_voie.py :
+        # - le CARREFOUR, tant qu'aucune voie n'est choisie pour ce serveur : la
+        #   question, puis une carte par voie (jamais de choix fait d'office ;
+        #   la détection met seulement une voie en avant) ;
+        # - le RAPPEL « Voie : X · Changer de voie », une fois la voie choisie,
+        #   visible à toutes les largeurs (le rail, lui, passe en tiroir) ;
+        # - l'ALERTE, quand le serveur montre une autre voie que celle retenue.
+        self._carte_voie = QFrame()
+        self._carte_voie.setObjectName("carrefourVoies")
+        self._carte_voie.setStyleSheet(
+            f"#carrefourVoies {{ background:{COLORS['card_bg']}; border:1px solid "
+            f"{COLORS['border']}; border-radius:{RADIUS}px; }}"
+            "#carrefourVoies QLabel { background:transparent; border:none; }"
+        )
+        v_carrefour = QVBoxLayout(self._carte_voie)
+        v_carrefour.setContentsMargins(PAD_H, PAD_H, PAD_H, PAD_H)
+        v_carrefour.setSpacing(GAP)
+        surtitre = QLabel("Avant d'aller plus loin")
+        surtitre.setStyleSheet(
+            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_XS}px; font-weight:600;"
+        )
+        v_carrefour.addWidget(surtitre)
+        titre_carrefour = QLabel("Choisissez votre voie")
+        titre_carrefour.setWordWrap(True)
+        titre_carrefour.setStyleSheet(
+            f"color:{COLORS['text_primary']}; font-size:{FONT_PT_SECTION}px; font-weight:700;"
+        )
+        v_carrefour.addWidget(titre_carrefour)
         self._voie_question = _texte_pedagogique()
         self._voie_question.anchorClicked.connect(self._on_lien_clique)
         self._voie_question.highlighted.connect(
             lambda url: infobulle_lien(url, self._voie_question)
         )
-        self._carte_voie.ajouter(self._voie_question)
-        self._voie_boutons = QVBoxLayout()
-        self._voie_boutons.setContentsMargins(0, 0, 0, 0)
-        self._voie_boutons.setSpacing(GAP)
-        self._carte_voie.ajouter_layout(self._voie_boutons)
+        v_carrefour.addWidget(self._voie_question)
+        # Les cartes passent à la ligne d'elles-mêmes : trois de front sur une
+        # lecture large, empilées sur un petit écran.
+        self._conteneur_voies = QWidget()
+        self._voie_boutons = FlowLayout(
+            self._conteneur_voies, marge=0, espacement=GAP, centrer=False
+        )
+        v_carrefour.addWidget(self._conteneur_voies)
+        note = QLabel(
+            "Vous pourrez changer de voie plus tard : ce choix ne modifie rien sur le serveur."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px;")
+        v_carrefour.addWidget(note)
         lv.addWidget(self._carte_voie)
         self._carte_voie.setVisible(False)
+
+        self._rangee_voie = QWidget()
+        h_voie = QHBoxLayout(self._rangee_voie)
+        h_voie.setContentsMargins(0, 0, 0, 0)
+        h_voie.setSpacing(GAP_SM)
+        self._lbl_voie_retenue = QLabel("")
+        self._lbl_voie_retenue.setTextFormat(Qt.RichText)
+        self._lbl_voie_retenue.setStyleSheet(
+            f"color:{COLORS['text_primary']}; font-size:{FONT_PT_SM}px;"
+        )
+        h_voie.addWidget(self._lbl_voie_retenue)
+        btn_changer = QPushButton("Changer de voie")
+        apply_button_style_to_widget(btn_changer, "subtle")
+        btn_changer.setToolTip("Revenir au choix de la voie (rien ne change sur le serveur)")
+        btn_changer.clicked.connect(lambda: self._choisir_voie(""))
+        h_voie.addWidget(btn_changer)
+        h_voie.addStretch(1)
+        lv.addWidget(self._rangee_voie)
+        self._rangee_voie.setVisible(False)
+
+        self._alerte_voie = QFrame()
+        self._alerte_voie.setObjectName("alerteVoie")
+        self._alerte_voie.setStyleSheet(
+            f"#alerteVoie {{ background:{COLORS['warning_soft']}; border:1px solid "
+            f"{COLORS['warning']}; border-radius:{RADIUS}px; }}"
+            "#alerteVoie QLabel { background:transparent; border:none; }"
+        )
+        h_alerte = QHBoxLayout(self._alerte_voie)
+        h_alerte.setContentsMargins(PAD_H, PAD_XS, PAD_V, PAD_XS)
+        h_alerte.setSpacing(PAD_V)
+        self._lbl_alerte_voie = QLabel("")
+        self._lbl_alerte_voie.setWordWrap(True)
+        self._lbl_alerte_voie.setMinimumWidth(80)
+        self._lbl_alerte_voie.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._lbl_alerte_voie.setStyleSheet(
+            f"color:{COLORS['text_primary']}; font-size:{FONT_PT_SM}px;"
+        )
+        h_alerte.addWidget(self._lbl_alerte_voie, 1)
+        self._btn_alerte_voie = QPushButton("Prendre cette voie")
+        apply_button_style_to_widget(self._btn_alerte_voie, "secondary")
+        self._btn_alerte_voie.clicked.connect(
+            lambda: self._choisir_voie(self._voie_detectee)
+        )
+        h_alerte.addWidget(self._btn_alerte_voie, 0, Qt.AlignVCenter)
+        lv.addWidget(self._alerte_voie)
+        self._alerte_voie.setVisible(False)
         self._voie_detectee = ""
 
         # ── En-tête : surtitre (chapitre · étape N sur M), grand titre, pastilles.
@@ -3975,9 +4049,11 @@ class InstallationPage(QWidget):
             # « Vérifier » demandé depuis une carte avant que le moteur existe.
             self._verifier_apres_moteur = ""
             QTimer.singleShot(0, self._tout_verifier)
-        # Aucune voie choisie : regarder (sans sudo, lecture seule) si l'une est
-        # déjà installée sur ce serveur, pour la signaler dans la carte de choix.
-        if parcours.embranchement is not None and not self._engine.voie:
+        # Regarder (sans sudo, lecture seule) si une voie est déjà installée sur
+        # ce serveur : mise en avant dans le carrefour, ou alerte si ce n'est pas
+        # la voie retenue (choix d'un essai précédent, par exemple).
+        self._voie_detectee = ""
+        if parcours.embranchement is not None:
             moteur = self._engine
             self._engine.detecter_voie(
                 lambda v, m=moteur: self._sur_voie_detectee(m, v)
@@ -3998,13 +4074,17 @@ class InstallationPage(QWidget):
         return etapes_de_la_voie(parcours, self._voie_affichee(parcours))
 
     def _maj_carte_voie(self, parcours) -> None:
-        """Choix de voie : question + un bouton par voie en tête de lecture tant
-        qu'aucune n'est choisie ; ensuite, « Voie : X » en tête du rail, et
-        « Changer de voie… » dans le menu ⋯."""
+        """Carrefour tant qu'aucune voie n'est choisie ; ensuite le rappel
+        « Voie : X · Changer de voie » et, si le serveur montre une autre voie
+        que celle retenue, l'alerte qui le dit (voir core/choix_voie.py)."""
         emb = parcours.embranchement
-        choisie = emb.voie(self._voie_affichee(parcours)) if emb is not None else None
+        voie = self._voie_affichee(parcours)
+        choisie = emb.voie(voie) if emb is not None else None
         self._carte_voie.setVisible(emb is not None and choisie is None)
-        self._lbl_voie_rail.setVisible(choisie is not None)
+        self._rangee_voie.setVisible(choisie is not None)
+        alerte = cv.alerte_autre_voie(parcours, voie, self._voie_detectee)
+        self._lbl_alerte_voie.setText(alerte)
+        self._alerte_voie.setVisible(bool(alerte))
         if emb is None:
             return
         while self._voie_boutons.count():
@@ -4012,42 +4092,65 @@ class InstallationPage(QWidget):
             if item.widget() is not None:
                 item.widget().deleteLater()
         if choisie is not None:
-            self._lbl_voie_rail.setText(
-                f"Voie : <b>{html.escape(choisie.titre)}</b> — seules ses étapes "
-                "sont affichées."
-            )
+            titre = html.escape(choisie.titre)
+            self._lbl_voie_retenue.setText(f"Voie : <b>{titre}</b>")
             return
-        self._carte_voie.set_titre("Choisir votre voie")
         self._voie_question.setHtml(render_markdown(emb.question))
-        # La voie mise en avant (déjà installée, sinon recommandée) vient en
-        # PREMIER. L'ordre de `emb.voies`, lui, reste celui de la détection
-        # (la voie modulaire avant le VPN seul, puisqu'elle contient wg-easy) :
-        # deux besoins différents, qu'on ne mélange pas.
-        en_avant = self._voie_detectee or emb.recommandee
-        for v in sorted(emb.voies, key=lambda v: v.voie_id != en_avant):
-            texte = v.titre
-            if v.voie_id == self._voie_detectee:
-                texte += " — déjà installée sur ce serveur"
-            elif v.voie_id == emb.recommandee and not self._voie_detectee:
-                texte += " (recommandée)"
-            bouton = QPushButton(texte)
-            apply_button_style_to_widget(bouton, "primary" if v.voie_id == en_avant else "secondary")
-            bouton.clicked.connect(lambda _=False, vid=v.voie_id: self._choisir_voie(vid))
-            self._voie_boutons.addWidget(bouton)
-            # Le résumé (pour qui, ce que ça demande) est ce qui aide à choisir :
-            # visible sous le bouton, pas caché dans une infobulle.
-            if v.resume:
-                resume = QLabel(render_markdown(v.resume))
-                resume.setTextFormat(Qt.RichText)
-                resume.setWordWrap(True)
-                resume.setStyleSheet(
-                    f"color:{COLORS['text_secondary']}; border:none; background:transparent;"
-                )
-                self._voie_boutons.addWidget(resume)
+        for carte in cv.cartes_carrefour(parcours, self._voie_detectee):
+            self._voie_boutons.addWidget(self._carte_voie_widget(carte))
+
+    def _carte_voie_widget(self, carte) -> QWidget:
+        """Une carte du carrefour : badge, titre, résumé, nombre d'étapes, bouton."""
+        cadre = QFrame(self._conteneur_voies)
+        cadre.setObjectName("carteVoie")
+        bord = COLORS["primary"] if carte.en_avant else COLORS["border"]
+        # Bordure doublée pour la carte mise en avant (moitié du liseré d'accent).
+        epaisseur = BORDURE_ACCENT // 2 if carte.en_avant else 1
+        cadre.setStyleSheet(
+            f"#carteVoie {{ background:{COLORS['card_bg']}; border:{epaisseur}px solid "
+            f"{bord}; border-radius:{RADIUS}px; }}"
+            "#carteVoie QLabel { background:transparent; border:none; }"
+        )
+        cadre.setMinimumWidth(220)
+        cadre.setMaximumWidth(320)
+        cadre.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        v = QVBoxLayout(cadre)
+        v.setContentsMargins(PAD_H, PAD_H, PAD_H, PAD_H)
+        v.setSpacing(GAP_SM)
+        if carte.badge:
+            badge = QLabel(carte.badge)
+            fond = COLORS["success_soft"] if carte.badge.startswith("Déjà") else COLORS["primary_soft"]
+            texte = COLORS["success"] if carte.badge.startswith("Déjà") else COLORS["primary"]
+            badge.setStyleSheet(
+                f"QLabel {{ background:{fond}; color:{texte}; border-radius:{RADIUS_SM}px; "
+                f"padding:{PAD_XS // 2}px {PAD_V}px; font-size:{FONT_PT_XS}px; font-weight:700; }}"
+            )
+            v.addWidget(badge, 0, Qt.AlignLeft)
+        titre = QLabel(carte.titre)
+        titre.setWordWrap(True)
+        titre.setStyleSheet(
+            f"color:{COLORS['text_primary']}; font-size:{FONT_PT_CARTE}px; font-weight:700;"
+        )
+        v.addWidget(titre)
+        if carte.resume:
+            resume = QLabel(render_markdown(carte.resume))
+            resume.setTextFormat(Qt.RichText)
+            resume.setWordWrap(True)
+            resume.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px;")
+            v.addWidget(resume)
+        v.addStretch(1)
+        nombre = QLabel(f"{carte.nb_etapes} étapes")
+        nombre.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_XS}px;")
+        v.addWidget(nombre)
+        bouton = QPushButton(carte.libelle_bouton)
+        apply_button_style_to_widget(bouton, "primary" if carte.en_avant else "secondary")
+        bouton.clicked.connect(lambda _=False, vid=carte.voie_id: self._choisir_voie(vid))
+        v.addWidget(bouton)
+        return cadre
 
     def _sur_voie_detectee(self, moteur, voie_id: str) -> None:
         # Réponse d'un moteur remplacé entre-temps (changement de parcours) : ignorée.
-        if moteur is not self._engine or not voie_id:
+        if moteur is not self._engine:
             return
         self._voie_detectee = voie_id
         self._maj_carte_voie(moteur.parcours)

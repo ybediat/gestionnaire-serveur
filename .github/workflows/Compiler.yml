@@ -144,8 +144,11 @@ jobs:
  
       - name: Archive zip
         shell: pwsh
+        # Move-Item et non Rename-Item : Rename-Item renomme sur place (le
+        # dossier serait resté dans dist_nuitka\) ; ici on le remonte à la
+        # racine sous le nom GestionnaireServeur, comme le « mv » côté Linux.
         run: |
-          Rename-Item dist_nuitka\main.dist GestionnaireServeur
+          Move-Item dist_nuitka\main.dist GestionnaireServeur
           Compress-Archive -Path GestionnaireServeur -DestinationPath GestionnaireServeur-windows-x64.zip
  
       - uses: actions/upload-artifact@v5
@@ -186,4 +189,5 @@ jobs:
             --target "${{ github.sha }}" \
             --title "Gestionnaire Serveur — compilation du $date_fr (n° ${{ github.run_number }})" \
             --notes "Compilé à la demande depuis ${{ github.ref_name }} (${{ github.sha }})."
+ 
  

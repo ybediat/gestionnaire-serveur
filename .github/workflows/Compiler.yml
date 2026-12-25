@@ -5,6 +5,9 @@
 # bouton « Run workflow ». Aucun déclenchement automatique (push, PR…) : les
 # minutes gratuites d'un dépôt privé ne partent que quand on le décide.
 #
+# Trois cases à cocher au lancement : Linux, Windows, Release. Seules les
+# versions cochées sont compilées (aucune cochée = rien ne se passe).
+#
 # Coût indicatif : le job Linux compte 1×, le job Windows compte 2× (les
 # minutes Windows sont facturées double sur un dépôt privé).
 # ============================================================================
@@ -13,8 +16,12 @@ name: Compiler l'application
 on:
   workflow_dispatch:
     inputs:
+      linux:
+        description: "Compiler la version Linux"
+        type: boolean
+        default: true
       windows:
-        description: "Compiler aussi la version Windows (minutes comptées double)"
+        description: "Compiler la version Windows (minutes comptées double)"
         type: boolean
         default: false
       publier:
@@ -34,6 +41,7 @@ concurrency:
 jobs:
   linux:
     name: Linux (x86_64)
+    if: ${{ inputs.linux }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # Compilé DANS une Ubuntu 22.04 (glibc 2.35) : le binaire tourne sur toute
@@ -150,8 +158,13 @@ jobs:
   publier:
     name: Release GitHub
     needs: [linux, windows]
-    # Publie si demandé, Linux réussi, et Windows réussi OU non demandé.
-    if: ${{ !cancelled() && inputs.publier && needs.linux.result == 'success' && needs.windows.result != 'failure' }}
+    # Publie si demandé, si aucune version cochée n'a échoué et si au moins
+    # une a été compilée (une version non cochée est « skipped », ce qui ne
+    # bloque pas la publication des autres).
+    if: >-
+      ${{ !cancelled() && inputs.publier
+          && needs.linux.result != 'failure' && needs.windows.result != 'failure'
+          && (needs.linux.result == 'success' || needs.windows.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

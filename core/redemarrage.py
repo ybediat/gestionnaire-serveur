@@ -271,6 +271,12 @@ CAS_CLAIR = "clair"                    # racine non chiffrée : reviendra seul
 CAS_PRET = "pret"                      # chiffrée + déverrouillage distant prêt
 CAS_SANS_DROPBEAR = "sans_dropbear"    # chiffrée SANS déverrouillage prêt
 CAS_CLE_ABSENTE = "cle_absente"        # chiffrée, dropbear prêt, mais pas la clé de CE PC
+# Chiffrée, dropbear prêt, clé de CE PC autorisée côté serveur… mais le
+# fichier de la clé PRIVÉE n'est plus sur ce PC (seul le `.pub` reste, ou le
+# chemin du profil pointe dans le vide) : l'empreinte correspond, pourtant la
+# connexion à dropbear échouerait au démarrage. Constaté possible le
+# 24/12/2026 : `empreinte_cle_locale` lit le `.pub` en priorité.
+CAS_FICHIER_CLE_ABSENT = "fichier_cle_absent"
 # Chiffrée, mais la détection dropbear n'a PAS PU tourner : elle a besoin de
 # sudo et une lecture automatique ne demande jamais le mot de passe. Cas
 # fréquent juste après le lancement de l'appli (mot de passe pas encore saisi).
@@ -279,7 +285,8 @@ CAS_CLE_ABSENTE = "cle_absente"        # chiffrée, dropbear prêt, mais pas la 
 CAS_NON_VERIFIE = "non_verifie"
 
 
-def avertissement(luks: bool, dropbear: bool | None, cle_pc: bool = True) -> str:
+def avertissement(luks: bool, dropbear: bool | None, cle_pc: bool = True,
+                  fichier_cle: bool = True) -> str:
     """Choisit le cas d'avertissement de la carte « Redémarrer le serveur ».
 
     Le 4e cas du tableau §4 de la brique — « détection illisible » — n'a pas
@@ -300,6 +307,10 @@ def avertissement(luks: bool, dropbear: bool | None, cle_pc: bool = True) -> str
     `dropbear=None` : la détection n'a pas été lancée faute de droits root
     (mot de passe sudo pas encore saisi). « Je ne sais pas » n'est pas « non » :
     CAS_NON_VERIFIE, qui invite à rafraîchir au lieu d'affirmer une absence.
+
+    `fichier_cle` : le fichier de la clé PRIVÉE configurée existe-t-il sur ce
+    PC ? Ne compte que si la clé est autorisée côté serveur (sinon c'est déjà
+    CAS_CLE_ABSENTE) : CAS_FICHIER_CLE_ABSENT.
     """
     if not luks:
         return CAS_CLAIR
@@ -307,4 +318,6 @@ def avertissement(luks: bool, dropbear: bool | None, cle_pc: bool = True) -> str
         return CAS_NON_VERIFIE
     if not dropbear:
         return CAS_SANS_DROPBEAR
-    return CAS_PRET if cle_pc else CAS_CLE_ABSENTE
+    if not cle_pc:
+        return CAS_CLE_ABSENTE
+    return CAS_PRET if fichier_cle else CAS_FICHIER_CLE_ABSENT

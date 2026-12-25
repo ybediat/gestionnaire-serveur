@@ -21,6 +21,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from core import etat_serveur as es
+from core.cles_hote import magasin_normalise
 from core.fichiers_proteges import ecrire_json, lire_json
 
 
@@ -108,6 +109,7 @@ def retirer_entrees(chemin_magasin: str, adresses: list[tuple[str, int]]) -> lis
     donnees = lire_json(chemin_magasin)
     if not isinstance(donnees, dict) or not adresses:
         return []
+    donnees = magasin_normalise(donnees)
     cibles = {normaliser_index(f"{hote}:{port}") for hote, port in adresses}
     retirees = [cle for cle in donnees if normaliser_index(cle) in cibles]
     for cle in retirees:

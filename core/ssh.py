@@ -38,7 +38,8 @@ from PySide6.QtCore import (
 
 from core.fake_fixtures import FIXTURES, appliquer_effets, load_fixture_body
 from core.fichiers_proteges import dossier_donnees, ecrire_json, fichier_mis_de_cote, lire_json
-from core.cles_ssh import phrase_cle_correcte
+from core.cles_hote import index_hote, magasin_normalise
+from core.cles_ssh import CleLocaleInutilisable, charger_cle_privee, phrase_cle_correcte
 from core.journal import journal
 from core.ssh_tunnel import (
     FakeSshTunnel,
@@ -65,9 +66,13 @@ _WATCHDOG_INTERVAL_MS = 20_000
 # sous 10 est laissée aux flux (stream) et au SFTP, non comptés ici.
 _MAX_CONCURRENT_CHANNELS = 5
 
-# Reconnexion automatique après une coupure subie (21/12/2026) : une seule, puis
-# plus rien si la connexion retombe dans ce délai (voir `reconnexion_auto_permise`).
+# Reconnexion automatique après une coupure subie. Au plus `_MAX_COUPURES_AUTO`
+# coupures rattrapées par période (voir `reconnexion_auto_permise`), et pour
+# chacune quelques essais espacés : après une veille ou un changement de Wi-Fi,
+# le réseau n'est souvent pas revenu au bout de 2 secondes (25/12/2026).
 _REPOS_RECONNEXION_AUTO = 300.0  # secondes
+_MAX_COUPURES_AUTO = 3
+DELAIS_RECONNEXION_AUTO = (2, 8, 20, 45)  # secondes, avant chaque essai
 
 
 # ============================================================================
@@ -498,6 +503,96 @@ def sonde_port(host: str, port: int, timeout: float = 2.0) -> bool:
         return False
 
 
+SONDE_RIEN = ""              # personne, ou un port ouvert qui ne parle pas SSH
+SONDE_SSH = "ssh"            # un serveur SSH « normal » (OpenSSH…)
+SONDE_DROPBEAR = "dropbear"  # le dropbear de l'initramfs : le disque attend
+
+
+def type_banniere_ssh(ligne: str) -> str:
+    """Classe la bannière reçue (« SSH-2.0-OpenSSH_9.6 », « SSH-2.0-dropbear_2025.89 »…)."""
+    texte = (ligne or "").strip()
+    if not texte.startswith("SSH-"):
+        return SONDE_RIEN
+    return SONDE_DROPBEAR if "dropbear" in texte.casefold() else SONDE_SSH
+
+
+def sonde_ssh(host: str, port: int, timeout: float = 2.0) -> str:
+    """Qui répond en SSH sur `host:port` ? Ne lève jamais.
+
+    Lit la BANNIÈRE que tout serveur SSH envoie dès la connexion (ce n'est
+    pas une connexion SSH : rien n'est authentifié ni envoyé). Constaté le
+    24/12/2026 : depuis un réseau tiers, une connexion TCP « aboutissait »
+    sur le port 22 (pare-feu ou proxy du réseau qui accepte tout, ou autre
+    machine à la même adresse privée) alors que le serveur attendait sa
+    passphrase dans dropbear. `sonde_port` concluait « le serveur est
+    revenu » et dropbear n'était jamais sondé. Rend SONDE_RIEN, SONDE_SSH ou
+    SONDE_DROPBEAR. Bloquante (au plus ~2×`timeout`) : jamais dans le thread UI.
+    """
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            recu = b""
+            # La bannière tient sur une ligne (RFC 4253 : 255 octets au plus) ;
+            # quelques lignes de texte peuvent la précéder.
+            while len(recu) < 1024:
+                morceau = sock.recv(256)
+                if not morceau:
+                    break
+                recu += morceau
+                for ligne in recu.split(b"\n"):
+                    type_ = type_banniere_ssh(ligne.decode("ascii", "replace"))
+                    if type_:
+                        return type_
+    except (OSError, UnicodeError, ValueError):
+        # UnicodeError : nom d'hôte mal formé (espace insécable, point double).
+        return SONDE_RIEN
+    return SONDE_RIEN
+
+
+def raison_silence(host: str, port: int, timeout: float = 4.0) -> str:
+    """Dit en clair ce que donne `host:port`, pour expliquer une attente.
+
+    Un refus et un silence n'ont pas la même cause : le premier vient d'une
+    machine allumée où rien n'écoute, le second d'un port non redirigé par la
+    box, d'un pare-feu ou d'une machine éteinte. Bloquante, ne lève jamais.
+    """
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            pass
+    except ConnectionRefusedError:
+        return "refusé (une machine répond, mais rien n'écoute sur ce port)"
+    except socket.timeout:
+        return "aucune réponse (port non redirigé, pare-feu ou machine éteinte)"
+    except socket.gaierror:
+        return "adresse introuvable"
+    except (OSError, UnicodeError, ValueError):
+        return "injoignable depuis ce réseau"
+    type_ = sonde_ssh(host, port, timeout)
+    if type_ == SONDE_DROPBEAR:
+        return "Dropbear répond"
+    return "un serveur SSH répond" if type_ == SONDE_SSH else "ouvert, mais rien n'y parle SSH"
+
+
+def cle_presentee(host: str, port: int, timeout: float = 6.0) -> tuple[str, str] | None:
+    """(type, blob) de la clé d'hôte présentée par `host:port`, ou None.
+
+    S'arrête à la négociation : aucune authentification, aucun secret envoyé.
+    Bloquante, ne lève jamais.
+    """
+    transport = None
+    try:
+        sock = socket.create_connection((host, int(port)), timeout=timeout)
+        transport = paramiko.Transport(sock)
+        transport.start_client(timeout=timeout)
+        cle = transport.get_remote_server_key()
+        return cle.get_name(), cle.get_base64()
+    except (OSError, EOFError, paramiko.SSHException, UnicodeError, ValueError):
+        return None
+    finally:
+        if transport is not None:
+            transport.close()
+
+
 # ============================================================================
 #                     POLITIQUE DE CLÉ D'HÔTE (TOFU, JSON)
 # ============================================================================
@@ -571,8 +666,7 @@ class _KnownHostsStore:
         self._path = path
 
     def _load(self) -> dict:
-        data = lire_json(self._path)
-        return data if isinstance(data, dict) else {}
+        return magasin_normalise(lire_json(self._path))
 
     def _save(self, data: dict) -> None:
         try:
@@ -652,7 +746,7 @@ class _TofuPolicy(paramiko.MissingHostKeyPolicy):
         self._approuvees = approuvees if approuvees is not None else {}
 
     def missing_host_key(self, client, hostname, key):
-        index = f"{hostname}:{self._port}"
+        index = index_hote(hostname, self._port)
         if self._approuvees.get(index) == (key.get_name(), key.get_base64()):
             self._store.ajouter(index, key.get_name(), key.get_base64())
             self._approuvees.pop(index, None)
@@ -729,13 +823,15 @@ class _TransportOrdonne(paramiko.Transport):
         return "aucun motif reçu (réseau, veille du PC ou arrêt du serveur ?)"
 
 
-def reconnexion_auto_permise(derniere: float | None, maintenant: float) -> bool:
-    """Peut-on se reconnecter seul ? Non si on vient déjà de le faire.
+def reconnexion_auto_permise(coupures: list[float], maintenant: float) -> bool:
+    """Peut-on se reconnecter seul ? Non après trop de coupures rapprochées.
 
-    Sans ce repos, un serveur qui coupe à chaque connexion ferait boucler
-    l'appli, et finirait par faire bannir le PC (fail2ban).
+    `coupures` : heures des coupures déjà rattrapées. Sans cette limite, un
+    serveur qui coupe à chaque connexion ferait boucler l'appli, et finirait
+    par faire bannir le PC (fail2ban).
     """
-    return derniere is None or maintenant - derniere >= _REPOS_RECONNEXION_AUTO
+    recentes = [h for h in coupures if maintenant - h < _REPOS_RECONNEXION_AUTO]
+    return len(recentes) < _MAX_COUPURES_AUTO
 
 
 def _rendre_au_thread_principal(lecteur: QObject) -> None:
@@ -1028,7 +1124,7 @@ def _message_echec_connexion(exc: Exception) -> str:
     hors ligne. `CleHoteChangee` et le `TimeoutError` maison de
     `_run_with_timeout` sont déjà en français : on les laisse passer tels quels.
     """
-    if isinstance(exc, CleHoteChangee):
+    if isinstance(exc, (CleHoteChangee, CleHoteInconnue, CleLocaleInutilisable)):
         return str(exc)
     texte = str(exc)
     if isinstance(exc, TimeoutError) and "expirée" in texte:
@@ -1068,6 +1164,16 @@ def message_delai_depasse(timeout) -> str:
             "continue peut-être sur le serveur : attendez avant de la relancer.")
 
 
+def est_echec_reseau(exc: Exception) -> bool:
+    """Serveur injoignable pour l'instant (réessayer a un sens), par opposition
+    à un refus : clé, mot de passe, clé d'hôte (réessayer mènerait au ban)."""
+    if isinstance(exc, (paramiko.AuthenticationException, CleHoteChangee,
+                        CleHoteInconnue, CleLocaleInutilisable)):
+        return False
+    return (isinstance(exc, (OSError, EOFError))
+            or "protocol banner" in str(exc).lower())
+
+
 def est_echec_auth(exc: Exception) -> bool:
     """L'échec de connexion vient-il d'identifiants refusés (mot de passe ou
     clé), et non d'un serveur injoignable ?
@@ -1105,6 +1211,9 @@ class SshService(QObject):
     # La connexion est tombée sans qu'on l'ait demandé. Émis dans le thread UI,
     # APRÈS state_changed("déconnecté") ; `main_window` décide de se reconnecter.
     session_perdue = Signal()
+    # La tentative de connexion a échoué faute de réseau (serveur injoignable,
+    # pas un refus). Émis d'un worker, AVANT state_changed("erreur: …").
+    connexion_injoignable = Signal()
 
     # Signaux internes de re-routage vers le thread UI.
     _perte_reperee = Signal(object)               # client paramiko concerné
@@ -1200,7 +1309,14 @@ class SshService(QObject):
                 self.cle_hote_inconnue.emit(exc.hostname, exc.empreinte, exc.perdu)
             if est_echec_auth(exc):
                 self.auth_refusee.emit()
-            self.state_changed.emit(f"erreur: {_message_echec_connexion(exc)}")
+            if est_echec_reseau(exc):
+                self.connexion_injoignable.emit()
+            # La raison va aussi au Journal (24/12/2026) : sans elle, une
+            # reconnexion qui échoue en boucle n'y laissait que « injoignable,
+            # essai du repli… », sans dire pourquoi le repli échouait aussi.
+            message = _message_echec_connexion(exc)
+            journal.err(f"Connexion impossible : {message}")
+            self.state_changed.emit(f"erreur: {message}")
 
         def work():
             alt = ""
@@ -1217,19 +1333,38 @@ class SshService(QObject):
                     alt_port = port
             try:
                 client = self._do_connect(host, port, user, key_path, password)
-            except (CleHoteChangee, CleHoteInconnue) as exc:
-                # Pas de repli sur `alt` ici : un changement de clé d'hôte est
-                # une décision de sécurité, pas une histoire d'adresse injoignable.
-                echec(exc)
+            except CleLocaleInutilisable as exc:
+                echec(exc)   # même clé pour le repli : inutile de l'essayer
                 return
-            except Exception as exc:  # noqa: BLE001
-                if alt and alt != host:
-                    journal.info(f"Hôte {host} injoignable, essai du repli {alt}:{alt_port}…")
+            except (CleHoteChangee, CleHoteInconnue) as exc:
+                # Une autre machine peut répondre à l'adresse locale du serveur
+                # quand le PC est sur un réseau tiers (constaté le 24/12/2026).
+                # Le repli n'est essayé que si SA clé est déjà connue : elle est
+                # alors vérifiée comme d'habitude, rien n'est accepté en plus.
+                # Sinon, c'est une décision de sécurité : on demande.
+                client = None
+                if alt and alt != host and self._known_hosts.connue(index_hote(alt, alt_port)):
+                    journal.info(f"{host}:{port} ne présente pas la clé attendue, "
+                                 f"essai du repli {alt}:{alt_port}…")
                     try:
                         client = self._do_connect(alt, alt_port, user, key_path, password)
                         cible_connectee = (alt, alt_port)
                     except Exception as exc2:  # noqa: BLE001
-                        echec(exc2)
+                        journal.info(f"Repli {alt}:{alt_port} : {_message_echec_connexion(exc2)}")
+                if client is None:
+                    echec(exc)
+                    return
+            except Exception as exc:  # noqa: BLE001
+                if alt and alt != host:
+                    journal.info(f"Hôte {host} injoignable ({_message_echec_connexion(exc)}), "
+                                 f"essai du repli {alt}:{alt_port}…")
+                    try:
+                        client = self._do_connect(alt, alt_port, user, key_path, password)
+                        cible_connectee = (alt, alt_port)
+                    except Exception as exc2:  # noqa: BLE001
+                        # Un refus d'authentification en dit plus long qu'un
+                        # repli injoignable : ne pas le cacher derrière.
+                        echec(exc if est_echec_auth(exc) and not est_echec_auth(exc2) else exc2)
                         return
                 else:
                     echec(exc)
@@ -1279,10 +1414,9 @@ class SshService(QObject):
                 raise paramiko.AuthenticationException(
                     "Phrase de passe de la clé SSH refusée."
                 )
-            kwargs["key_filename"] = key_path
-            kwargs["passphrase"] = password
+            kwargs["pkey"] = charger_cle_privee(key_path, password)
         elif key_path:
-            kwargs["key_filename"] = key_path
+            kwargs["pkey"] = charger_cle_privee(key_path)
         else:
             kwargs["password"] = password
 
@@ -1292,6 +1426,28 @@ class SshService(QObject):
         if transport is not None:
             transport.set_keepalive(30)
         return client
+
+    def machine_attendue(self, host: str, port: int,
+                         adresses: list[tuple[str, int]]) -> bool | None:
+        """La machine qui répond sur `host:port` est-elle bien ce serveur ?
+
+        Compare la clé d'hôte présentée à celles déjà retenues pour les
+        `adresses` de ce serveur. None si on ne peut pas le savoir (aucune clé
+        retenue, ou pas de réponse). Bloquante : jamais dans le thread UI.
+
+        Constaté le 24/12/2026 : sur un réseau tiers, une vieille machine
+        répondait en SSH à l'adresse locale du serveur. L'appli le croyait
+        revenu, alors qu'il attendait sa passphrase.
+        """
+        propre = self._known_hosts.connue(index_hote(host, port))
+        connues = [propre] if propre else [
+            e for h, p in adresses if (e := self._known_hosts.connue(index_hote(h, p)))]
+        if not connues:
+            return None
+        cle = cle_presentee(host, port)
+        if cle is None:
+            return None
+        return any((e.get("type"), e.get("key")) == cle for e in connues)
 
     def approuver_cle_hote(self, hostname: str) -> None:
         """L'utilisateur a confirmé l'empreinte montrée pour `hostname` : la
@@ -1483,7 +1639,7 @@ class SshService(QObject):
             self._signaler_perte(client)
             return result
         try:
-            stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+            stdin, stdout, stderr = self._ouvrir_commande(client, cmd, timeout)
             if input_data is not None:
                 payload = input_data.encode("utf-8") if isinstance(input_data, str) else input_data
                 try:
@@ -1522,6 +1678,23 @@ class SshService(QObject):
             if result.exit_code == -1:
                 self._signaler_perte(client)
         return result
+
+    def _ouvrir_commande(self, client, cmd, timeout):
+        """`exec_command`, avec patience si le serveur n'a plus de session libre.
+
+        sshd accepte 10 sessions par connexion (MaxSessions). Les suivis en
+        direct en occupent sans être comptés par `_channel_slots` : la commande
+        de trop échouait aussitôt (« Connect failed », code -1), ce qui
+        ressemblait à une coupure. Un refus arrive AVANT l'envoi de la
+        commande : réessayer ne peut donc pas l'exécuter deux fois.
+        """
+        for pause in (0.3, 1.0, 2.5, None):
+            try:
+                return client.exec_command(cmd, timeout=timeout)
+            except paramiko.ChannelException:
+                if pause is None or self._est_mort(client):
+                    raise
+                time.sleep(pause)   # worker : jamais le thread UI
 
     def run_async(self, cmd, on_done, timeout=60, input_data=None, resume=None,
                   auto=False):

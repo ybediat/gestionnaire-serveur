@@ -90,7 +90,7 @@ from core.backup_storage import destination_sauvegarde
 from core.cles_ssh import cle_privee_chiffree, phrase_cle_correcte
 from core.journal import journal
 from core.redemarrage import DESTINATION_REDEMARRAGE
-from core.ssh import reconnexion_auto_permise
+from core.ssh import DELAIS_RECONNEXION_AUTO, reconnexion_auto_permise
 from ui.helpers import (
     NIVEAU_COLORS,
     adapter_dialogue_ecran,
@@ -1719,8 +1719,11 @@ class MainWindow(QMainWindow):
         # faux dès qu'une connexion aboutit) : sans ce garde, une reconnexion
         # automatique en boucle empilerait les fenêtres d'avertissement.
         self._auth_refus_signale = False
-        # Heure (monotonic) de la dernière reconnexion automatique, None sinon.
-        self._derniere_reconnexion_auto: float | None = None
+        # Heures (monotonic) des coupures rattrapées automatiquement.
+        self._coupures_auto: list[float] = []
+        # Rang du prochain essai de reconnexion automatique, None hors séquence.
+        self._essai_reconnexion_auto: int | None = None
+        self._echec_reseau = False      # le dernier échec est-il un simple « injoignable » ?
         self._pages: dict[str, QWidget] = {}
         self._page_defs: dict[str, PageDef] = {}
         self._loaded_page_ids: set[str] = set()
@@ -1806,6 +1809,10 @@ class MainWindow(QMainWindow):
         ssh.state_changed.connect(self._maj_actions_connexion)
         ssh.state_changed.connect(self._maj_pages_conditionnelles)
         ssh.session_perdue.connect(self._sur_session_perdue)
+        injoignable = getattr(ssh, "connexion_injoignable", None)
+        if injoignable is not None:  # défensif, même motif que sudo_refuse
+            injoignable.connect(self._sur_connexion_injoignable)
+        ssh.state_changed.connect(self._suivre_reconnexion_auto)
         # « Surveiller le retour » se grise aussi pendant une séquence de
         # redémarrage (l'état SSH est alors « déconnecté »).
         self._redemarrage_controleur.progression.connect(self._maj_actions_connexion)
@@ -2906,6 +2913,10 @@ class MainWindow(QMainWindow):
                 self._sync_server_combo()   # revenir sur le serveur resté actif
                 return
 
+        # Une surveillance du retour en cours vise l'ANCIEN serveur : l'arrêter
+        # avant de basculer (sinon elle reconnecterait le nouveau profil en
+        # sondant les adresses de l'ancien — constaté le 24/12/2026).
+        self._redemarrage_controleur.abandonner()
         self._ssh.stop_all_streams()
         self._ssh.disconnect()
         self._config.activer(profil_id)
@@ -2965,7 +2976,10 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------- coupure subie (21/12/2026)
     def _sur_session_perdue(self) -> None:
-        """La connexion est tombée toute seule : on la rouvre UNE fois.
+        """La connexion est tombée toute seule : on essaie de la rouvrir.
+
+        Quelques essais espacés (`DELAIS_RECONNEXION_AUTO`) tant que le serveur
+        est injoignable ; un refus (clé, mot de passe) arrête tout de suite.
 
         Seule la connexion est rétablie (les pages se rafraîchissent alors comme
         après « Se connecter »). Aucune commande interrompue n'est relancée :
@@ -2978,25 +2992,52 @@ class MainWindow(QMainWindow):
         # personne n'a demandée : on laisse le bouton « Se connecter ».
         sans_saisie = bool(self._config.get("key_path") or self._password_cache)
         maintenant = time.monotonic()
-        if not sans_saisie or not reconnexion_auto_permise(
-                self._derniere_reconnexion_auto, maintenant):
+        if not sans_saisie or not reconnexion_auto_permise(self._coupures_auto, maintenant):
             self.evenement("accueil", "Connexion au serveur perdue", "probleme")
             journal.info("Pas de reconnexion automatique : utilisez « Se connecter ».")
             return
-        self._derniere_reconnexion_auto = maintenant
+        self._coupures_auto = [*self._coupures_auto[-9:], maintenant]
         self.evenement("accueil", "Connexion au serveur perdue, reconnexion automatique")
-        journal.info("Reconnexion automatique dans 2 secondes (une seule tentative)…")
-        profil = self._config.profil_actif_id()
-        QTimer.singleShot(2000, lambda: self._reconnexion_auto(profil))
+        self._planifier_reconnexion_auto(0)
 
-    def _reconnexion_auto(self, profil: str) -> None:
+    def _planifier_reconnexion_auto(self, essai: int) -> None:
+        self._essai_reconnexion_auto = essai
+        delai = DELAIS_RECONNEXION_AUTO[essai]
+        journal.info(f"Reconnexion automatique dans {delai} secondes "
+                     f"(essai {essai + 1} sur {len(DELAIS_RECONNEXION_AUTO)})…")
+        profil = self._config.profil_actif_id()
+        QTimer.singleShot(delai * 1000, lambda: self._reconnexion_auto(profil, essai))
+
+    def _reconnexion_auto(self, profil: str, essai: int) -> None:
         """Se reconnecte, sauf si la situation a changé pendant l'attente."""
-        if (self._ssh_state != "déconnecté"          # déjà relancée à la main
-                or self._config.profil_actif_id() != profil
+        if self._essai_reconnexion_auto != essai:
+            return      # connexion ou déconnexion demandée à la main entre-temps
+        if (self._config.profil_actif_id() != profil
+                or self._ssh_state in ("connecté", "connexion")
                 or not (self._config.get("key_path") or self._password_cache)
                 or self._redemarrage_controleur.en_cours()):
+            self._essai_reconnexion_auto = None
             return
+        self._echec_reseau = False
         self.request_connect()
+
+    def _sur_connexion_injoignable(self) -> None:
+        self._echec_reseau = True
+
+    def _suivre_reconnexion_auto(self, state: str) -> None:
+        """Enchaîne l'essai suivant si le serveur est seulement injoignable."""
+        essai = self._essai_reconnexion_auto
+        if essai is None or state == "connexion":
+            return
+        if state.startswith("erreur") and self._echec_reseau \
+                and essai + 1 < len(DELAIS_RECONNEXION_AUTO):
+            self._echec_reseau = False
+            self._planifier_reconnexion_auto(essai + 1)
+            return
+        # Connecté, refusé, déconnecté à la main, ou essais épuisés.
+        self._essai_reconnexion_auto = None
+        if state.startswith("erreur"):
+            journal.info("Reconnexion automatique abandonnée : utilisez « Se connecter ».")
 
     def reconnecter(self) -> bool:
         """Ferme la connexion principale si elle est ouverte, puis la rouvre

@@ -687,6 +687,42 @@ def phrase_cle_correcte(chemin_prive: str, phrase: str) -> bool:
     return True
 
 
+def charger_cle_privee(chemin_prive: str, phrase: str | None = None):
+    """Charge la clé privée pour paramiko (`pkey=`), avec des erreurs lisibles.
+
+    Remplace `key_filename=` (25/12/2026) : paramiko essaie alors le fichier
+    comme RSA, puis ECDSA, puis Ed25519, et ne garde que la DERNIÈRE erreur.
+    Une clé RSA refusée par le serveur ressortait en « Invalid key » : l'appli
+    ne savait pas qu'il s'agissait d'un refus, et ne le disait pas.
+
+    Lève `CleLocaleInutilisable` (fichier absent, illisible, phrase fausse).
+    """
+    import paramiko
+
+    chemin = (chemin_prive or "").strip()
+    if not os.path.isfile(os.path.expanduser(chemin)):
+        raise CleLocaleInutilisable(
+            f"Clé SSH introuvable sur ce PC : {chemin or '(aucun fichier)'}. "
+            "Vérifiez son emplacement dans les Réglages."
+        )
+    try:
+        return paramiko.PKey.from_path(
+            chemin, phrase.encode("utf-8") if phrase and cle_privee_chiffree(chemin) else None)
+    except TypeError as exc:
+        raise CleLocaleInutilisable(
+            "Clé SSH protégée par une phrase de passe, qui n'a pas été donnée."
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 — format inconnu, droits, phrase fausse
+        raise CleLocaleInutilisable(
+            f"Clé SSH illisible sur ce PC ({os.path.basename(chemin)}) : fichier abîmé, "
+            "format non pris en charge ou phrase de passe fausse."
+        ) from exc
+
+
+class CleLocaleInutilisable(Exception):
+    """La clé privée de ce PC ne peut pas servir : le serveur n'y est pour rien."""
+
+
 def empreinte_cle_locale(chemin_prive: str) -> str:
     """Empreinte de la clé privée du profil (via son `.pub`, sinon la privée).
 
@@ -1011,8 +1047,7 @@ def essai_connexion_cle(
             hostname=host,
             port=int(port or 22),
             username=user,
-            key_filename=chemin_prive,
-            passphrase=passphrase or None,
+            pkey=charger_cle_privee(chemin_prive, passphrase),
             timeout=15,
             allow_agent=False,
             look_for_keys=False,

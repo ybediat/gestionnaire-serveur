@@ -170,6 +170,12 @@ _REDEM_TEXTES = {
         "de CE PC n'y figure pas (elle peut appartenir à un autre PC) : depuis "
         "ici, il faudrait un accès physique après le redémarrage. Ajoutez la "
         "clé de ce PC avec « Gérer les clés du déverrouillage… ».", "danger"),
+    redemarrage.CAS_FICHIER_CLE_ABSENT: (
+        "⚠ Le serveur autorise bien la clé de ce PC pour le déverrouillage "
+        "distant, mais le fichier de la clé privée est introuvable sur ce PC "
+        "(déplacé ou supprimé) : après le redémarrage, l'appli ne pourrait pas "
+        "taper la passphrase. Remettez le fichier en place, ou ajoutez une "
+        "nouvelle clé avec « Gérer les clés du déverrouillage… ».", "danger"),
     redemarrage.CAS_NON_VERIFIE: (
         "⚠ Disque chiffré : le déverrouillage distant n'a pas encore été "
         "vérifié, la lecture demande les droits root. Cliquez « Rafraîchir » "
@@ -197,6 +203,12 @@ _REDEM_CONFIRMATIONS = {
         "passphrase. Il faudra un autre PC dont la clé est autorisée, ou un "
         "ACCÈS PHYSIQUE au serveur."
     ),
+    redemarrage.CAS_FICHIER_CLE_ABSENT: (
+        "⚠ Le fichier de la clé privée du déverrouillage distant est "
+        "introuvable sur ce PC : après ce redémarrage, l'appli ne pourra pas "
+        "taper la passphrase. Il faudra un autre PC dont la clé est autorisée, "
+        "ou un ACCÈS PHYSIQUE au serveur."
+    ),
     redemarrage.CAS_NON_VERIFIE: (
         "⚠ Le déverrouillage distant n'a pas pu être vérifié (droits root "
         "nécessaires, mot de passe sudo pas encore saisi). S'il n'est pas en "
@@ -205,6 +217,15 @@ _REDEM_CONFIRMATIONS = {
         "vérifier d'abord."
     ),
 }
+
+# Complément quand tout est prêt SAUF la clé d'hôte du dropbear, que ce PC ne
+# connaît pas encore (lecture impossible) : le déverrouillage reste possible,
+# mais l'appli fera confirmer l'empreinte au démarrage.
+_REDEM_NOTE_CLE_HOTE = (
+    "La clé d'hôte du déverrouillage distant n'a pas pu être relue sur le "
+    "serveur : au démarrage, l'appli vous montrera son empreinte à confirmer "
+    "avant d'envoyer la passphrase."
+)
 
 # Couleur du texte de qualité dans `DialogClesDropbear` (brique 46) — même
 # échelle que `modules/securite.py::_COULEURS_QUALITE`, redéfinie ici plutôt
@@ -774,6 +795,14 @@ class SantePage(QWidget):
         self._redem_luks = True
         self._redem_dropbear_ok: bool | None = None
         self._redem_cle_pc_ok = False   # clé de CE PC présente côté serveur ?
+        # Fichier de la clé PRIVÉE présent sur ce PC ? (le `.pub` seul suffit
+        # à l'empreinte, pas à la connexion) — CAS_FICHIER_CLE_ABSENT.
+        self._redem_fichier_cle_ok = True
+        # Clé d'HÔTE du dropbear connue de ce PC (épinglée) ? Sinon simple
+        # rappel : l'empreinte sera à confirmer au démarrage.
+        self._redem_cle_hote_ok = True
+        # Vérification d'avant redémarrage en cours (clic sur « Redémarrer »).
+        self._redem_verif_en_cours = False
         self._redem_cas = redemarrage.CAS_SANS_DROPBEAR
 
         # Dernier état physique émis (EtatSmart ou None, raison) : la page
@@ -1430,10 +1459,38 @@ class SantePage(QWidget):
             self._completer_profil_dropbear(result.stdout)
             self._epingler_cles_dropbear(result.stdout)
         empreinte = ""
+        chemin_cle = str(self._config.get("dropbear_key_path") or "").strip()
         if pret_serveur and deverrouillage.deverrouillage_configure(self._config):
-            empreinte = empreinte_cle_locale(str(self._config.get("dropbear_key_path") or ""))
+            empreinte = empreinte_cle_locale(chemin_cle)
         self._redem_cle_pc_ok = redemarrage.cle_locale_autorisee(result.stdout, empreinte)
+        # L'empreinte vient du `.pub` en priorité : elle peut correspondre alors
+        # que la clé PRIVÉE, seule utile pour se connecter, a disparu du PC.
+        self._redem_fichier_cle_ok = bool(chemin_cle) and os.path.isfile(chemin_cle)
+        self._redem_cle_hote_ok = self._cle_hote_dropbear_connue()
         self._render_redemarrage()
+
+    def _hotes_dropbear(self) -> list[str]:
+        """Hôtes sous lesquels le dropbear peut être joint : celui réglé pour le
+        déverrouillage, celui de la connexion ouverte, l'hôte et son repli."""
+        hote_profil = str(self._config.get("host") or "")
+        hotes = [deverrouillage.cible_depuis_config(self._config, hote_profil).host]
+        obtenir = getattr(self._ssh, "cible_connectee", None)
+        cible = obtenir() if callable(obtenir) else None
+        if cible:
+            hotes.append(deverrouillage.cible_depuis_config(self._config, cible[0]).host)
+        # Toutes les adresses de ce serveur : au retour, dropbear est cherché
+        # sur chacune (l'adresse publique hors de chez soi, la locale sinon).
+        hotes += [hote_profil, str(self._config.get("alt_host") or "")]
+        return [h.strip() for h in hotes if h and h.strip()]
+
+    def _cle_hote_dropbear_connue(self) -> bool:
+        """La clé d'hôte du dropbear est-elle déjà retenue sur ce PC ?"""
+        from core.ssh import FakeSshService
+
+        if isinstance(self._ssh, FakeSshService):
+            return True   # simulation : le magasin réel de ce PC n'est pas lu
+        port = int(self._config.get("dropbear_port") or 0)
+        return deverrouillage.cle_hote_connue(self._hotes_dropbear(), port)
 
     def _epingler_cles_dropbear(self, sortie: str):
         """Retient les clés d'HÔTE de dropbear lues sur le serveur par la
@@ -1448,13 +1505,7 @@ class SantePage(QWidget):
         port = int(self._config.get("dropbear_port") or 0)
         if not cles or port <= 0:
             return
-        hote_profil = str(self._config.get("host") or "")
-        hotes = [deverrouillage.cible_depuis_config(self._config, hote_profil).host]
-        obtenir = getattr(self._ssh, "cible_connectee", None)
-        cible = obtenir() if callable(obtenir) else None
-        if cible:
-            hotes.append(deverrouillage.cible_depuis_config(self._config, cible[0]).host)
-        if deverrouillage.epingler_cles_hote(hotes, port, cles):
+        if deverrouillage.epingler_cles_hote(self._hotes_dropbear(), port, cles):
             journal.info("Clé d'hôte du déverrouillage distant relue sur le serveur et retenue.")
 
     def _completer_profil_dropbear(self, sortie: str):
@@ -1500,10 +1551,13 @@ class SantePage(QWidget):
 
     def _render_redemarrage(self):
         cas = redemarrage.avertissement(
-            self._redem_luks, self._redem_dropbear_ok, self._redem_cle_pc_ok
+            self._redem_luks, self._redem_dropbear_ok, self._redem_cle_pc_ok,
+            self._redem_fichier_cle_ok,
         )
         self._redem_cas = cas
         texte, niveau = _REDEM_TEXTES[cas]
+        if cas == redemarrage.CAS_PRET and not self._redem_cle_hote_ok:
+            texte = f"{texte} {_REDEM_NOTE_CLE_HOTE}"
         self._redem_avertissement.setStyleSheet(
             f"color:{_LEVEL_TEXT_COLOR.get(niveau, COLORS['text_secondary'])};"
         )
@@ -1557,15 +1611,86 @@ class SantePage(QWidget):
             evenement(redemarrage.DESTINATION_REDEMARRAGE, "Adresse du déverrouillage modifiée", "info", detail)
 
     def _on_reboot_click(self):
+        """Vérifie le déverrouillage distant MAINTENANT, puis confirme.
+
+        Avant le 24/12/2026, la confirmation reprenait le dernier état lu par
+        un rafraîchissement de la page : périmé (clé retirée entre-temps), ou
+        « pas encore vérifié » faute de sudo — on pouvait alors redémarrer un
+        serveur chiffré sans savoir si ce PC saurait le déverrouiller. Le
+        redémarrage demande de toute façon sudo : le mot de passe est saisi
+        ICI (geste explicite), la détection est relancée avec, et la
+        confirmation montre l'état tout juste lu (serveur prêt, clé de ce PC
+        autorisée, fichier de la clé présent, clé d'hôte connue).
+        """
         if not self._require_connected():
             return
         controleur = getattr(self._services, "redemarrage", None)
+        if (controleur is not None and controleur.en_cours()) or self._redem_verif_en_cours:
+            return
+        cmd_dropbear = redemarrage.build_detect_dropbear_cmd()
+        a_lancer, entree = preparer_sudo(self, cmd_dropbear, self._ssh)
+        if a_lancer is None:
+            return  # saisie du mot de passe sudo annulée : rien n'est lu ni envoyé
+
+        self._redem_verif_en_cours = True
+        self._redem_btn.setEnabled(False)
+        self._redem_progress.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        self._redem_progress.setText("Vérification du déverrouillage distant avant le redémarrage…")
+        self._redem_progress.setVisible(True)
+        recus: dict[str, object] = {}
+
+        def apres(nom: str, traiter):
+            def rappel(result):
+                traiter(result)
+                recus[nom] = result
+                if len(recus) == 2:
+                    self._fin_verification_avant_redemarrage(a_lancer, recus["dropbear"])
+            return rappel
+
+        self._ssh.run_async(redemarrage.build_detect_luks_cmd(),
+                            apres("luks", self._on_detect_luks))
+        self._ssh.run_async(a_lancer, apres("dropbear", self._on_detect_dropbear),
+                            input_data=entree)
+
+    def _fin_verification_avant_redemarrage(self, cmd_dropbear: str, result_dropbear):
+        """Les deux détections sont revenues : confirmer avec l'état frais.
+
+        Une lecture qui n'a pas pu se faire (mot de passe sudo refusé,
+        connexion coupée) n'est PAS un « non configuré » : on le dit et on
+        s'arrête là, sans proposer de redémarrer sur un état inconnu.
+        """
+        from core.ssh import est_refus_sudo
+
+        self._redem_verif_en_cours = False
+        self._redem_btn.setEnabled(True)
+        if not self._ssh.is_connected():
+            self._redem_progress.setVisible(False)
+            return  # connexion perdue pendant la vérification : rien n'est envoyé
+        code = getattr(result_dropbear, "exit_code", -1)
+        stderr = getattr(result_dropbear, "stderr", "") or ""
+        if code == -1 or est_refus_sudo(cmd_dropbear, stderr):
+            self._redem_dropbear_ok = None   # « je ne sais pas », pas « non »
+            self._redem_cle_pc_ok = False
+            self._render_redemarrage()
+            self._redem_progress.setStyleSheet(f"color:{COLORS['danger']};")
+            self._redem_progress.setText(
+                "Vérification du déverrouillage distant impossible (mot de passe "
+                "sudo refusé ou connexion interrompue) : le redémarrage n'a pas "
+                "été envoyé. Réessayez."
+            )
+            return
+        self._redem_progress.setVisible(False)
+        self._confirmer_redemarrage()
+
+    def _confirmer_redemarrage(self):
+        controleur = getattr(self._services, "redemarrage", None)
         if controleur is not None and controleur.en_cours():
             return
-
         description = _REDEM_CONFIRMATIONS.get(
             self._redem_cas, _REDEM_CONFIRMATIONS[redemarrage.CAS_SANS_DROPBEAR]
         )
+        if self._redem_cas == redemarrage.CAS_PRET and not self._redem_cle_hote_ok:
+            description = f"{description}\n\n{_REDEM_NOTE_CLE_HOTE}"
         cmd = redemarrage.build_reboot_cmd()
         if not confirm_action(self, "Redémarrer le serveur", description, cmd, danger=True):
             return

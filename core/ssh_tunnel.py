@@ -144,14 +144,19 @@ class SshTunnel:
             except Exception:  # noqa: BLE001
                 pass
             finally:
+                # `shutdown` AVANT `close` : l'autre sens est bloqué dans `recv`
+                # sur cette même prise, et un simple `close` ne le réveille pas
+                # sous Linux. Le navigateur attendait alors une fin de page qui
+                # ne venait jamais (25/12/2026).
                 try:
-                    src.close()
-                except Exception:  # noqa: BLE001
+                    client_sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
                     pass
-                try:
-                    dst.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                for bout in (src, dst):
+                    try:
+                        bout.close()
+                    except Exception:  # noqa: BLE001
+                        pass
 
         t1 = threading.Thread(target=forward, args=(client_sock, chan), daemon=True)
         t2 = threading.Thread(target=forward, args=(chan, client_sock), daemon=True)

@@ -1562,7 +1562,11 @@ class InstallationPage(QWidget):
             self._cartes_biblio.append(carte)
         v.addLayout(rangee)
         self._section_monter = section
-        section.setVisible(bool(parcours_liste))
+        # La section n'a pas encore de parent : la montrer ici (setVisible(True))
+        # en ferait une fenêtre indépendante qui clignote. On ne fait que la
+        # cacher si elle est vide ; l'appelant l'ajoute ensuite à la page.
+        if not parcours_liste:
+            section.setVisible(False)
         return section
 
     def _build_section(self, famille: str, parcours_liste) -> QWidget:
@@ -1606,7 +1610,9 @@ class InstallationPage(QWidget):
             v.addWidget(grille)
             section.grille = grille
             section.elements = grille.elements()
-        section.setVisible(bool(parcours_liste))
+        # Pas encore de parent : cacher seulement (voir _build_section_monter).
+        if not parcours_liste:
+            section.setVisible(False)
         self._sections[famille] = section
         return section
 

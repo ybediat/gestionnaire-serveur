@@ -106,13 +106,11 @@ activé, la configuration SSH est validée avant d'être rechargée.
 - **Accéder à ses services** : décider qui doit atteindre quoi (soi seul, ses proches, le public)
   et installer seulement ce qu'il faut : VPN WireGuard, proxy inverse (Nginx Proxy Manager ou
   Pangolin), portail d'authentification Authelia…
-- **Catalogue de logiciels** : des logiciels en plus, chacun optionnel (pgAdmin, Adminer,
-  Navidrome…), avec ce qu'il fait, ce qu'il remplace et pourquoi on pourrait s'en passer.
+- **Catalogue de logiciels** : une fiche par logiciel, rangée par rayon (Nextcloud, Jellyfin,
+  Navidrome, pgAdmin, MariaDB et d'autres bases, un salon vocal ou un serveur de jeu pour ses
+  proches…), avec ce qu'il fait, ce qu'il remplace et pourquoi on pourrait s'en passer.
 - **Automatiser le téléchargement (\*arr)** : Prowlarr, qBittorrent, Sonarr, Radarr.
-- **Bases de données** : PostgreSQL (avec réplica optionnel), MariaDB, et des bases non
-  relationnelles, présentées famille par famille.
-- **Héberger pour ses proches** : salon vocal, petite instance du fédiverse, serveur de jeu, en
-  accès fermé.
+- **PostgreSQL** : la base de données et, si on veut, sa copie permanente sur un second serveur.
 - **Contribuer à Tor** : pont, relais ou Snowflake.
 - **Sauvegarde vers un second serveur** : copie automatique des sauvegardes sur une autre machine.
 

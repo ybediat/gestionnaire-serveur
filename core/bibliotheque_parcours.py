@@ -205,10 +205,13 @@ class ResumeParcours:
     prochaine: tuple[str, str] | None        # (etape_id, titre) de la prochaine à faire
     voies_au_choix: int                      # > 0 : aucune voie choisie (« 3 voies au choix »)
     verifie_le: str = ""                     # « JJ/MM/AAAA » de la vérification rangée, ou ""
+    texte_mention: str = ""                  # remplace la mention calculée (carte du catalogue)
 
     @property
     def mention(self) -> str:
         """« 21 étapes », « 3 voies au choix », ou « 12/21 en place »."""
+        if self.texte_mention:
+            return self.texte_mention
         if self.voies_au_choix:
             return f"{self.voies_au_choix} voies au choix"
         if self.avancement in (EN_COURS, FAIT):
@@ -309,6 +312,19 @@ class Reprise:
     mention: str              # « 12/21 en place », « 21 étapes »…
 
 
+def _reprendre_fiche(parcours: Parcours, etape_id: str, etats_connus) -> Reprise | None:
+    """Dernière fiche lue dans le catalogue : on propose de rouvrir CE logiciel,
+    s'il n'est pas installé. Un menu n'a pas de « prochaine étape »."""
+    from core import catalogue_logiciels as cl  # import local : il utilise ce module
+
+    logiciel = cl.logiciel_de_l_etape(parcours, etape_id)
+    if logiciel is None or logiciel.guide:
+        return None
+    if cl.est_installe(cl.Fiche(parcours, logiciel), etats_connus):
+        return None
+    return Reprise(parcours.parcours_id, logiciel.nom, etape_id, "", logiciel.accroche)
+
+
 def carte_reprendre(
     repere,
     hote: str,
@@ -330,6 +346,8 @@ def carte_reprendre(
     parcours = catalogue.get(str(repere.get("parcours") or ""))
     if parcours is None:
         return None
+    if parcours.presentation == "catalogue":
+        return _reprendre_fiche(parcours, str(repere.get("etape") or ""), etats_connus)
     resume = resume_parcours(parcours, etats_connus.get(parcours.parcours_id), voies.get(parcours.parcours_id, ""))
     if resume.avancement == FAIT:
         return None

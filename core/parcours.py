@@ -461,6 +461,41 @@ class Etape:
     # ou plusieurs séparés par des virgules ("vpn,modulaire") pour une étape
     # partagée par plusieurs voies — écrite une fois, affichée dans chacune.
     voie: str = ""
+    # Parcours présenté en catalogue : fiche (`Logiciel.logiciel_id`) à laquelle
+    # l'étape appartient. "" : étape commune, montrée par les fiches qui l'exigent.
+    logiciel: str = ""
+
+
+@dataclass(frozen=True)
+class Logiciel:
+    """Une fiche du catalogue de logiciels (25/12/2026) : ce qu'on lit avant
+    d'installer. L'installation elle-même reste dans les étapes du parcours,
+    qui disent à quelle fiche elles appartiennent (`Etape.logiciel`).
+
+    Un `guide` n'installe rien : ses étapes se lisent à la suite, et le
+    catalogue le montre en lien à côté du titre du rayon."""
+
+    logiciel_id: str
+    nom: str
+    accroche: str = ""                # une phrase, sur la carte
+    rayon: str = ""                   # nom libre : un nouveau nom crée le rayon ; "" → « Autres »
+    remplace: str = ""                # ce qu'on n'aura plus besoin d'utiliser
+    besoins: str = ""                 # ce qu'il faut avant, ou ce que ça demande
+    acces: str = ""                   # comment on l'ouvre une fois installé
+    mention: str = ""                 # rappel court en bas de la carte
+    mots: str = ""                    # mots de recherche en plus (besoins, équivalents)
+    etape: str = ""                   # étape principale ("" : celle nommée `logiciel_id`)
+    presentation: str = ""            # étape de présentation, fondue dans la fiche
+    avec: tuple[str, ...] = ()        # étapes communes à proposer après l'installation
+    foulee: str = ""                  # complément lancé avec l'installation si la case est cochée
+    a_installer: bool = True          # faux : rien à installer ici, la fiche se lit
+    parcours: str = ""                # parcours dédié à ouvrir à la place d'installer
+    temoin: str = ""                  # « parcours/etape » qui dit « installé » ("" : étape principale)
+    guide: bool = False
+
+    @property
+    def etape_principale(self) -> str:
+        return self.etape or self.logiciel_id
 
 
 @dataclass(frozen=True)
@@ -479,6 +514,10 @@ class Parcours:
     etapes: tuple[Etape, ...]
     categorie: str = "installation"   # "installation" | "usage"
     embranchement: Embranchement | None = None  # choix de voie en tête (facultatif)
+    # "etapes" : le déroulé habituel. "catalogue" : ses logiciels rejoignent
+    # l'unique catalogue de la bibliothèque, une fiche chacun.
+    presentation: str = "etapes"
+    logiciels: tuple[Logiciel, ...] = ()
 
 
 # ============================================================================

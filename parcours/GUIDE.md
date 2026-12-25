@@ -45,6 +45,8 @@ from core.parcours import BlocAColler, Commande, Etape, Parcours
 | `description` | markdown : son premier intertitre (`### …`) sert d'accroche sur la carte de la bibliothèque ; le tout s'affiche par « … › Présentation du parcours » (liens `lexique:` permis, cf. §7) |
 | `etapes` | `tuple[Etape, ...]`, dans l'ordre |
 | `categorie` | `"installation"` (défaut) ou `"usage"` (fiche d'usage, montrée en pastille dans « Fiches d'usage ») |
+| `presentation` | `"etapes"` (défaut : le déroulé habituel) ou `"catalogue"` (les logiciels du parcours rejoignent l'unique catalogue de la bibliothèque, une fiche chacun) |
+| `logiciels` | `tuple[Logiciel, ...]`, seulement en présentation « catalogue » (cf. « Catalogue de logiciels ») |
 
 ### `Etape`
 
@@ -72,6 +74,7 @@ Champs **obligatoires** : `etape_id`, `titre`, `explication`. Tout le reste a un
 | `sensible` | `False` | la page fait **confirmer** (commande exacte affichée) avant d'exécuter |
 | `optionnelle` | `False` | bouton **« Passer »** mis en avant |
 | `action_id` | `""` | pour `type="speciale"` : nom du callback fourni par la page |
+| `logiciel` | `""` | en présentation « catalogue » : le `logiciel_id` de la fiche où cette étape apparaît |
 
 ### `Commande`
 
@@ -129,6 +132,41 @@ Etape(
     ),
 )
 ```
+
+### Catalogue de logiciels (`Logiciel`)
+
+Un parcours où chaque étape installe un logiciel indépendant se présente en catalogue :
+`presentation="catalogue"`, une entrée `Logiciel` par logiciel, et `logiciel="…"` sur ses
+étapes. Les `etape_id`, commandes et vérifications ne changent pas : l'état rangé sur les
+serveurs reste valable. **Un parcours dont l'ordre compte reste en étapes.**
+
+**Ajouter un logiciel** : son étape d'installation (`logiciel="monappli"`), ses étapes
+annexes avec la même étiquette (elles deviennent « Avec Mon appli »), et sa fiche :
+
+```python
+Logiciel("monappli", "Mon appli",
+         accroche="Une phrase, sur la carte.",
+         rayon="Documents et écriture",
+         remplace="Google Truc, Machin",
+         besoins="Dockge en place",
+         acces="Depuis votre PC, sur le port 1234")
+```
+
+| champ | rôle |
+|---|---|
+| `rayon` | nom libre. Un nom encore jamais vu crée son rayon tout seul, juste avant « Autres » ; vide → « Autres ». Casse, accents et espaces ne comptent pas. L'ordre d'affichage est `RAYONS`, dans `parcours/__init__.py` (facultatif). Un test refuse deux rayons presque identiques (faute de frappe) |
+| `remplace`, `mots` | aussi lus par la recherche (« Spotify » trouve Navidrome) |
+| `mention` | rappel court en bas de la carte |
+| `etape` | étape d'installation, si elle ne s'appelle pas comme `logiciel_id` |
+| `presentation` | étape de lecture fondue en tête de la fiche |
+| `avec` | étapes communes à plusieurs logiciels, proposées après l'installation |
+| `foulee` | l'étape annexe (`type="speciale"`) que la case « Le faire dans la foulée de l'installation » lance |
+| `a_installer` | `False` : une fiche qui se lit, sans rien à installer |
+| `parcours`, `temoin` | le logiciel a son propre parcours : lequel ouvrir, et quelle étape (`"parcours/etape"`) dit qu'il est installé |
+| `guide` | `True` : pas un logiciel, mais des étapes à lire, en lien à côté du titre du rayon |
+
+Un prérequis (`requiert`) apparaît de lui-même dans la fiche, sous « À faire avant ». Les
+textes ne parlent jamais d'étape « suivante » ou « précédente » : une fiche s'ouvre seule.
 
 ### Parcours à voies (`Embranchement`, `Voie`)
 

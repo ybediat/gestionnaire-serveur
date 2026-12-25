@@ -13,6 +13,7 @@ import webbrowser
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
 
+from core.cles_hote import magasin_normalise
 from core.fichiers_proteges import dossier_donnees, lire_json
 from core.lien_web_console import (
     ecrire_known_hosts_epingle,
@@ -52,10 +53,10 @@ def ouvrir_lien_console(parent, ssh, config, services, conteneur: str,
         return
     hote, port_ssh = cible[0], int(cible[1])
     dossier = dossier_donnees()
-    connues = lire_json(os.path.join(dossier, "known_hosts.json"))
+    connues = magasin_normalise(lire_json(os.path.join(dossier, "known_hosts.json")))
     try:
         fichier = ecrire_known_hosts_epingle(
-            hote, port_ssh, connues if isinstance(connues, dict) else {}, dossier
+            hote, port_ssh, connues, dossier
         )
         port_local = find_free_local_port(int(port_distant))
         processus = lancer_lien_console(

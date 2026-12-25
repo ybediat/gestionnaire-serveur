@@ -49,6 +49,8 @@ from dataclasses import dataclass
 
 import paramiko
 
+from core.cles_hote import index_hote, magasin_normalise
+from core.cles_ssh import CleLocaleInutilisable, charger_cle_privee
 from core.fichiers_proteges import dossier_donnees, ecrire_json, fichier_mis_de_cote, lire_json
 from core.journal import journal
 from core.redemarrage import build_cryptroot_unlock_cmd
@@ -143,8 +145,7 @@ class _MagasinClesDeverrouillage:
         self._path = path
 
     def _load(self) -> dict:
-        data = lire_json(self._path)
-        return data if isinstance(data, dict) else {}
+        return magasin_normalise(lire_json(self._path))
 
     def _save(self, data: dict) -> None:
         try:
@@ -167,7 +168,7 @@ class _MagasinClesDeverrouillage:
         d'être perdu (`magasin_perdu`) : on refuse alors toute clé inconnue,
         puisque c'est justement la protection qui a disparu (relecture
         sécurité du 21/12/2026)."""
-        index = f"{host}:{int(port)}"
+        index = index_hote(host, port)
         keytype = key.get_name()
         fingerprint = key.get_base64()
         data = self._load()
@@ -201,7 +202,7 @@ class _MagasinClesDeverrouillage:
                 return
         elif entry.get("type") == keytype and entry.get("key") == fingerprint:
             return
-        raise paramiko.SSHException(
+        raise CleDeverrouillageRefusee(
             f"La clé d'hôte du déverrouillage distant ({index}) n'est pas celle "
             "attendue. Connexion refusée par précaution (risque d'usurpation) : "
             "la passphrase n'a pas été envoyée. Si dropbear a été réinstallé, "
@@ -215,7 +216,7 @@ class _MagasinClesDeverrouillage:
         Rend True si quelque chose a changé."""
         if not host or int(port) <= 0 or not cles:
             return False
-        index = f"{host}:{int(port)}"
+        index = index_hote(host, port)
         entree = {"cles": [{"type": t, "key": b} for t, b in cles]}
         data = self._load()
         if data.get(index) == entree:
@@ -226,6 +227,10 @@ class _MagasinClesDeverrouillage:
         except OSError:
             return False
         return True
+
+
+class CleDeverrouillageRefusee(paramiko.SSHException):
+    """La clé d'hôte de dropbear n'est pas celle retenue par ce PC."""
 
 
 class CleDeverrouillageInconnue(paramiko.SSHException):
@@ -289,7 +294,7 @@ def cle_hote_connue(hotes, port: int,
     if int(port or 0) <= 0:
         return False
     data = (magasin or _MagasinClesDeverrouillage())._load()
-    return any(isinstance(data.get(f"{h}:{int(port)}"), dict)
+    return any(isinstance(data.get(index_hote(h, port)), dict)
                for h in dict.fromkeys(h for h in (hotes or []) if h))
 
 
@@ -312,6 +317,13 @@ class _PolitiqueDeverrouillage(paramiko.MissingHostKeyPolicy):
 # ============================================================================
 #                          SERVICE RÉEL (paramiko)
 # ============================================================================
+# Pourquoi la connexion à dropbear n'a pas abouti (`Deverrouillage.refus`).
+REFUS_RESEAU = "reseau"            # injoignable pour l'instant : réessayer a un sens
+REFUS_CLE_PC = "cle_pc"            # dropbear refuse la clé SSH de ce PC
+REFUS_CLE_LOCALE = "cle_locale"    # fichier de clé absent ou illisible sur ce PC
+REFUS_CLE_HOTE = "cle_hote"        # la clé du serveur n'est pas celle retenue
+
+
 class Deverrouillage:
     """Connexion transitoire vers le dropbear de l'initramfs. Voir le module."""
 
@@ -328,6 +340,19 @@ class Deverrouillage:
         # Renseignée si le dropbear a présenté une clé inconnue : l'appelant
         # montre l'empreinte et relance avec `cle_approuvee`.
         self.cle_inconnue: CleDeverrouillageInconnue | None = None
+        self.refus = ""     # une des constantes REFUS_*, "" sinon
+
+    def verifier_acces(self) -> tuple[bool, str]:
+        """Se connecte à dropbear puis referme, sans rien lancer ni envoyer.
+
+        Fait AVANT de demander la passphrase du disque (25/12/2026) : une clé
+        refusée ou périmée se dit tout de suite, au lieu d'apparaître après
+        une saisie qui ne pouvait rien résoudre."""
+        client, message = self._connecter()
+        if client is None:
+            return False, message
+        client.close()
+        return True, ""
 
     def deverrouiller(self, passphrase: str) -> tuple[bool, str, bool]:
         """Envoie la passphrase à `cryptroot-unlock`. Retourne (ok, message,
@@ -341,19 +366,38 @@ class Deverrouillage:
         exposé — par précaution symétrique (rien ne prouve qu'un askpass mal
         embarqué ne recopierait jamais son entrée dans un message d'erreur).
         """
+        client, message = self._connecter()
+        if client is None:
+            return False, message, False
+        try:
+            ok, message = self._echanger(client, passphrase)
+            return ok, message, True
+        finally:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _connecter(self) -> tuple[paramiko.SSHClient | None, str]:
+        """Ouvre la connexion transitoire : (client, "") ou (None, message).
+
+        En cas d'échec, `refus` ou `cle_inconnue` dit pourquoi."""
         cible = self._cible
+        self.refus = ""
+        self.cle_inconnue = None
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(
             _PolitiqueDeverrouillage(self._magasin, cible.port, self._cle_approuvee)
         )
         journal.info(f"Connexion de déverrouillage vers {cible.host}:{cible.port}…")
         try:
+            pkey = (charger_cle_privee(cible.key_path, self._phrase_cle)
+                    if cible.key_path else None)
             client.connect(
                 hostname=cible.host,
                 port=cible.port,
                 username=cible.user,
-                key_filename=cible.key_path or None,
-                passphrase=self._phrase_cle or None,
+                pkey=pkey,
                 timeout=_TIMEOUT_CONNEXION,
                 banner_timeout=_TIMEOUT_CONNEXION,
                 auth_timeout=_TIMEOUT_CONNEXION,
@@ -367,19 +411,32 @@ class Deverrouillage:
                 client.close()
             except Exception:  # noqa: BLE001
                 pass
-            return False, "Clé du déverrouillage distant à confirmer.", False
+            return None, "Clé du déverrouillage distant à confirmer."
         except Exception as exc:  # noqa: BLE001 — connexion transitoire, jamais bloquante
-            journal.err(f"↳ connexion de déverrouillage impossible : {exc}")
-            return False, f"Connexion au déverrouillage distant impossible : {exc}", False
-
-        try:
-            ok, message = self._echanger(client, passphrase)
-            return ok, message, True
-        finally:
             try:
                 client.close()
             except Exception:  # noqa: BLE001
                 pass
+            self.refus, message = self._expliquer_echec(exc)
+            journal.err(f"↳ connexion de déverrouillage impossible : {message}")
+            return None, message
+        return client, ""
+
+    def _expliquer_echec(self, exc: Exception) -> tuple[str, str]:
+        """(REFUS_*, message en français) pour un échec de connexion."""
+        cible = self._cible
+        ou = f"{cible.host}:{cible.port}"
+        if isinstance(exc, CleLocaleInutilisable):
+            return REFUS_CLE_LOCALE, str(exc)
+        if isinstance(exc, CleDeverrouillageRefusee):
+            return REFUS_CLE_HOTE, str(exc)
+        if isinstance(exc, paramiko.AuthenticationException):
+            nom = os.path.basename(cible.key_path) or "aucune"
+            return REFUS_CLE_PC, (
+                f"Le déverrouillage distant ({ou}) répond, mais refuse la clé SSH de "
+                f"ce PC ({nom}) : la passphrase du disque n'a pas été envoyée."
+            )
+        return REFUS_RESEAU, f"Connexion au déverrouillage distant ({ou}) impossible : {exc}"
 
     def _echanger(self, client: paramiko.SSHClient, passphrase: str) -> tuple[bool, str]:
         cmd = build_cryptroot_unlock_cmd()
@@ -471,6 +528,11 @@ class FakeDeverrouillage:
 
     def __init__(self, cible: CibleDeverrouillage | None = None, *_args, **_kwargs):
         self._cible = cible
+        self.cle_inconnue = None
+        self.refus = ""
+
+    def verifier_acces(self) -> tuple[bool, str]:
+        return True, ""
 
     def deverrouiller(self, passphrase: str) -> tuple[bool, str, bool]:
         journal.info(f"↳ passphrase envoyée ({len(passphrase)} caractères) [simulation]")

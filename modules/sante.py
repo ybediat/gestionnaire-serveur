@@ -1470,15 +1470,18 @@ class SantePage(QWidget):
         self._render_redemarrage()
 
     def _hotes_dropbear(self) -> list[str]:
-        """Hôtes sous lesquels le dropbear sera joint : celui du profil et
-        celui de la connexion réellement ouverte (s'ils diffèrent)."""
+        """Hôtes sous lesquels le dropbear peut être joint : celui réglé pour le
+        déverrouillage, celui de la connexion ouverte, l'hôte et son repli."""
         hote_profil = str(self._config.get("host") or "")
         hotes = [deverrouillage.cible_depuis_config(self._config, hote_profil).host]
         obtenir = getattr(self._ssh, "cible_connectee", None)
         cible = obtenir() if callable(obtenir) else None
         if cible:
             hotes.append(deverrouillage.cible_depuis_config(self._config, cible[0]).host)
-        return hotes
+        # Toutes les adresses de ce serveur : au retour, dropbear est cherché
+        # sur chacune (l'adresse publique hors de chez soi, la locale sinon).
+        hotes += [hote_profil, str(self._config.get("alt_host") or "")]
+        return [h.strip() for h in hotes if h and h.strip()]
 
     def _cle_hote_dropbear_connue(self) -> bool:
         """La clé d'hôte du dropbear est-elle déjà retenue sur ce PC ?"""

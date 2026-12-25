@@ -139,7 +139,43 @@ def test_deconnexion_demandee_n_est_pas_une_perte():
     assert etats == ["déconnecté"] and pertes == []
 
 
-def test_une_seule_reconnexion_automatique():
-    assert reconnexion_auto_permise(None, 10.0)
-    assert not reconnexion_auto_permise(10.0, 12.0)      # retombée aussitôt
-    assert reconnexion_auto_permise(10.0, 10.0 + 3600)   # incident distinct
+def test_reconnexion_automatique_limitee_en_nombre():
+    assert reconnexion_auto_permise([], 10.0)
+    assert reconnexion_auto_permise([10.0, 60.0], 90.0)
+    assert not reconnexion_auto_permise([10.0, 60.0, 90.0], 100.0)   # ça retombe sans cesse
+    assert reconnexion_auto_permise([10.0, 60.0, 90.0], 3600.0)      # incident distinct
+
+
+def test_seule_une_panne_de_reseau_se_reessaie():
+    from core.cles_ssh import CleLocaleInutilisable
+    from core.ssh import CleHoteChangee, est_echec_reseau
+
+    for exc in (TimeoutError("x"), ConnectionRefusedError(), EOFError(),
+                paramiko.SSHException("Error reading SSH protocol banner")):
+        assert est_echec_reseau(exc)
+    for exc in (paramiko.AuthenticationException("x"), CleHoteChangee("h:22", "x"),
+                CleLocaleInutilisable("x")):
+        assert not est_echec_reseau(exc)
+
+
+def test_session_refusee_par_sshd_est_reessayee(monkeypatch):
+    """MaxSessions atteint : la commande n'est pas partie, on patiente."""
+    import core.ssh as cs
+
+    monkeypatch.setattr(cs.time, "sleep", lambda _s: None)
+
+    class _Client:
+        essais = 0
+
+        def get_transport(self):
+            return type("T", (), {"is_active": lambda _s: True})()
+
+        def exec_command(self, _cmd, timeout=None):
+            self.essais += 1
+            if self.essais < 3:
+                raise paramiko.ChannelException(2, "Connect failed")
+            return "ouvert"
+
+    client = _Client()
+    assert SshService()._ouvrir_commande(client, "uptime", 60) == "ouvert"
+    assert client.essais == 3

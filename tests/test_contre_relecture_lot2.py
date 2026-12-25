@@ -83,12 +83,13 @@ def test_deverrouiller_cle_inconnue_ne_part_pas(monkeypatch, tmp_path):
         self._policy.missing_host_key(self, kwargs["hostname"], CLE_A)
 
     monkeypatch.setattr(paramiko.SSHClient, "connect", faux_connect)
+    monkeypatch.setattr(deverrouillage, "charger_cle_privee", lambda *a: vus.update(cle=a))
     cible = deverrouillage.CibleDeverrouillage("serveur", 2222, "root", "/tmp/cle")
     service = deverrouillage.Deverrouillage(cible, magasin, phrase_cle="phrase")
     ok, _message, connexion = service.deverrouiller("passphrase-du-disque")
     assert (ok, connexion) == (False, False)
     assert service.cle_inconnue is not None
-    assert vus["passphrase"] == "phrase"     # C2 : la phrase de la clé est transmise
+    assert vus["cle"] == ("/tmp/cle", "phrase")     # C2 : la phrase de la clé est transmise
 
 
 # ------------------------------------------------------------------ C2

@@ -230,11 +230,14 @@ def _sonder_en_direct(controleur):
     ancien = rc.threading.Thread
 
     class _Direct:
-        def __init__(self, target, daemon=None):
-            self._t = target
+        def __init__(self, target, args=(), daemon=None):
+            self._t, self._args = target, args
 
         def start(self):
-            self._t()
+            self._t(*self._args)
+
+        def join(self, _delai=None):
+            pass
 
     rc.threading.Thread = _Direct
     try:

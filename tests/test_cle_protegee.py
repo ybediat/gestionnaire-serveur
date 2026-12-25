@@ -14,7 +14,7 @@ from core.cles_ssh import cle_privee_chiffree, generer_paire_ed25519
 
 
 def test_cle_privee_chiffree(tmp_path):
-    nue, _ = generer_paire_ed25519(str(tmp_path / "nue"), "test", "")
+    nue, publique = generer_paire_ed25519(str(tmp_path / "nue"), "test", "")
     protegee, _ = generer_paire_ed25519(str(tmp_path / "protegee"), "test", "secret")
     assert not cle_privee_chiffree(nue)
     assert cle_privee_chiffree(protegee)
@@ -34,10 +34,10 @@ def _connexion_enregistree(monkeypatch):
 
 
 def test_phrase_juste_ouvre_la_cle(tmp_path, monkeypatch):
-    protegee, _ = generer_paire_ed25519(str(tmp_path / "protegee"), "test", "secret")
+    protegee, publique = generer_paire_ed25519(str(tmp_path / "protegee"), "test", "secret")
     vu = _connexion_enregistree(monkeypatch)
     ssh_mod.SshService()._do_connect("hote", 22, "moi", protegee, "secret")
-    assert vu.get("key_filename") == protegee and vu.get("passphrase") == "secret"
+    assert vu["pkey"].get_base64() == publique.split()[1]     # clé chargée, donc ouverte
     assert "password" not in vu
 
 
@@ -50,7 +50,7 @@ def test_phrase_fausse_est_un_refus_d_authentification(tmp_path, monkeypatch):
 
 
 def test_cle_nue_sans_phrase_inchangee(tmp_path, monkeypatch):
-    nue, _ = generer_paire_ed25519(str(tmp_path / "nue"), "test", "")
+    nue, publique = generer_paire_ed25519(str(tmp_path / "nue"), "test", "")
     vu = _connexion_enregistree(monkeypatch)
     ssh_mod.SshService()._do_connect("hote", 22, "moi", nue, None)
-    assert vu.get("key_filename") == nue and "passphrase" not in vu
+    assert vu["pkey"].get_base64() == publique.split()[1] and "password" not in vu

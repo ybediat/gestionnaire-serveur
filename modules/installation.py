@@ -1475,8 +1475,7 @@ class InstallationPage(QWidget):
             [charge[0] for charge in self._parcours_charges], fake=self._fake
         )
         # Une seule carte pour tous les parcours présentés en catalogue.
-        rangees = {famille: cl.regrouper(liste, self._cat.vitrine_parcours)
-                   for famille, liste in rangees.items()}
+        rangees = cl.regrouper_familles(rangees, self._cat.vitrine_parcours)
         self._cartes_biblio: list = []      # toutes les cartes (avancement à jour)
         self._carte_reprendre = self._build_carte_reprendre()
         contenu.addWidget(self._carte_reprendre)
@@ -3385,7 +3384,7 @@ class InstallationPage(QWidget):
         return None
 
     # ------------------------------------------------- contrat set_params
-    def set_params(self, parcours_id: str = "", **_ignore):
+    def set_params(self, parcours_id: str = "", logiciel: str = "", **_ignore):
         """Ouvre un parcours donné (lien « Guide » d'une autre page, brique 25).
 
         `main_window._open_page` appelle cette méthode quand une page ouvre
@@ -3393,8 +3392,14 @@ class InstallationPage(QWidget):
         (`open_page("installation", parcours_id="usage_npm")`). Id inconnu →
         aucun changement, jamais d'erreur. Le parcours s'ouvre sur l'écran
         d'étape — en lecture tant que la connexion n'est pas prête.
+
+        `logiciel` : pour un parcours présenté en catalogue, la fiche à ouvrir
+        (« paperless » depuis la page Services) ; inconnu → le catalogue.
         """
-        if parcours_id in self._catalogue or parcours_id == cl.ID_VITRINE:
+        cle = f"{parcours_id}/{logiciel}"
+        if logiciel and any(f.cle == cle for f in self._cat.fiches):
+            self._cat.ouvrir_fiche(cle)
+        elif parcours_id in self._catalogue or parcours_id == cl.ID_VITRINE:
             self._ouvrir_parcours(parcours_id)
 
     def _ouvrir_parcours(self, parcours_id: str, etape_id: str = "") -> None:
@@ -4059,7 +4064,7 @@ class InstallationPage(QWidget):
             # « Vérifier » demandé depuis une carte avant que le moteur existe.
             self._verifier_apres_moteur = ""
             # Le catalogue enchaîne les siens sans rien demander entre deux.
-            QTimer.singleShot(0, self._lancer_verification if self._cat.en_verification
+            QTimer.singleShot(0, self._cat.relancer_verification if self._cat.en_verification
                               else self._tout_verifier)
         # Regarder (sans sudo, lecture seule) si une voie est déjà installée sur
         # ce serveur : mise en avant dans le carrefour, ou alerte si ce n'est pas
@@ -4884,8 +4889,12 @@ class InstallationPage(QWidget):
         mot = _LIBELLE_ETAT.get(affiche, "—").capitalize()
         if self._cat.sur_principale():
             # Sur la fiche d'un logiciel, on parle du logiciel, pas d'une étape.
+            # Un logiciel à déployer soi-même (étape manuelle sans contrôle) ne
+            # se « vérifie » pas : on le coche une fois installé.
+            a_cocher = etape.type == "manuelle" and not (etape.check or etape.condition)
             mot = ("Installé" if est_en_place(affiche)
                    else "Pas installé" if affiche == Etat.A_FAIRE
+                   else "À cocher une fois installé" if a_cocher and affiche == Etat.NON_VERIFIEE
                    else "Pas encore vérifié" if affiche == Etat.NON_VERIFIEE else mot)
         libelle = f"{_ICONE_ETAT.get(affiche, '')} {mot}"
         if self._vient_du_souvenir(etape.etape_id):
@@ -5202,9 +5211,10 @@ class InstallationPage(QWidget):
                 return
             self._lancer_verification()
 
-    def _lancer_verification(self) -> None:
+    def _lancer_verification(self, etape_ids=None) -> None:
         """Vérifie toutes les étapes du parcours courant, sans rien demander
-        (aussi utilisé par « Vérifier ce qui est installé » du catalogue)."""
+        (aussi utilisé par « Vérifier ce qui est installé » du catalogue, qui
+        peut n'en demander que quelques-unes : `etape_ids`)."""
         if self._engine is None:
             return
         self._console.append_line("— Vérification de toutes les étapes…")
@@ -5213,7 +5223,10 @@ class InstallationPage(QWidget):
         self._verification_globale = (
             pid, ep.valeurs_rangees(self._magasin.etat(), pid), {}
         )
-        self._engine.verifier_tout()
+        if etape_ids is None:
+            self._engine.verifier_tout()
+        else:
+            self._engine.verifier_tout(etape_ids)
 
     def _sur_verification_terminee(self, moteur) -> None:
         """Fin de « Tout vérifier » : ce qui a bougé, dans la page (pas de popup)."""

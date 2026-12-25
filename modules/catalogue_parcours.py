@@ -27,18 +27,23 @@ class CatalogueParcours:
         tous = [charge[0] for charge in page._parcours_charges]
         self.fiches = cl.fiches_du_catalogue(tous)
         self.parcours_ids = list(dict.fromkeys(f.parcours.parcours_id for f in self.fiches))
+        # Témoins pris dans un autre parcours (PostgreSQL) : vérifiés eux seuls.
+        self._temoins = cl.etapes_temoins(self.fiches)
         # Parcours sans étape, pour la carte unique de la bibliothèque.
         self.vitrine_parcours = cl.parcours_vitrine(self.fiches)
         self.ouverte = False                 # la vitrine est affichée (ou derrière une fiche)
         self.fiche: cl.Fiche | None = None   # fiche ouverte sur l'écran d'étape
         # « Vérifier ce qui est installé » : parcours qui restent à vérifier, et
         # celui dont la vérification est en cours ("" : aucune).
-        self._a_verifier: list[str] = []
+        self._a_verifier: list[tuple[str, list[str] | None]] = []
         self.en_verification = ""
+        self._etapes_en_verification: list[str] | None = None   # None : tout le parcours
         self._verification_interrompue = ""
         self._verifie_le = ""                # « JJ/MM/AAAA », vérification complète de la session
-        # Complément à lancer si l'installation en cours réussit (case cochée).
-        self._foulee = ""
+        # Complément à lancer si l'installation lancée réussit (case cochée) :
+        # (moteur, étape d'installation, complément). Lié à l'installation
+        # LANCÉE, pas à la fiche affichée : on peut en ouvrir une autre entre-temps.
+        self._foulee: tuple | None = None
 
     # ------------------------------------------------------------ widgets
     def construire_vitrine(self) -> VitrineCatalogue:
@@ -168,11 +173,11 @@ class CatalogueParcours:
             self._ligne(e) for e in etapes.avant
             if cl.a_montrer_avant(e, page._etat_affiche(e.etape_id))
         ]
-        # Un complément qui ne concerne pas ce serveur (pas de puce NVIDIA) se tait.
+        # Un complément qui ne concerne pas ce serveur (pas de puce NVIDIA) se
+        # tait, avec ce qu'il était seul à exiger.
         apres = [
             self._ligne(e, foulee=e.etape_id == logiciel.foulee and not installe)
-            for e in etapes.apres
-            if page._etat_affiche(e.etape_id) != Etat.NON_CONCERNEE
+            for e in cl.complements_a_montrer(logiciel, etapes.apres, page._etat_affiche)
         ]
         self.bloc_avant.poser("À faire avant", avant)
         self.bloc_avant.setVisible(bool(avant))
@@ -214,23 +219,26 @@ class CatalogueParcours:
 
     def avant_execution(self) -> None:
         """« Installer » : retient le complément coché, pour l'enchaîner ensuite."""
-        self._foulee = (self.fiche.logiciel.foulee
-                        if self.sur_principale() and self.bloc_apres.foulee_cochee() else "")
+        self._foulee = None
+        if self.sur_principale() and self.bloc_apres.foulee_cochee() and self.fiche.logiciel.foulee:
+            self._foulee = (self._page._engine, self.fiche.logiciel.etape_principale,
+                            self.fiche.logiciel.foulee)
 
     def sur_etat(self, etape_id: str, etat) -> None:
         """Changement d'état d'une étape du moteur courant."""
-        if not self.mode_fiche():
-            return
-        if etape_id == self.fiche.logiciel.etape_principale and self._foulee:
-            if etat in (Etat.REUSSIE, Etat.DEJA_FAIT):
-                suite, moteur = self._foulee, self._page._engine
-                self._foulee = ""
-                # Après le traitement de ce signal : le moteur a fini son étape.
-                QTimer.singleShot(0, lambda: moteur is self._page._engine
-                                  and moteur is not None and moteur.executer(suite))
-            elif etat == Etat.ECHOUEE:
-                self._foulee = ""
-        self.maj_fiche()
+        if self._foulee is not None and etape_id == self._foulee[1]:
+            moteur, _principale, suite = self._foulee
+            if etat != Etat.EN_COURS:
+                # Réussie : on enchaîne. Tout autre issue (échec, sudo refusé,
+                # « Arrêter », non concernée) : la case ne vaut plus, sinon une
+                # simple vérification plus tard la déclencherait sans clic.
+                self._foulee = None
+                if etat in (Etat.REUSSIE, Etat.DEJA_FAIT):
+                    # Après le traitement de ce signal : le moteur a fini son étape.
+                    QTimer.singleShot(0, lambda: moteur is self._page._engine
+                                      and moteur is not None and moteur.executer(suite))
+        if self.mode_fiche():
+            self.maj_fiche()
 
     # ------------------------------------------------------------ états, vérification
     def etats(self) -> dict:
@@ -276,25 +284,33 @@ class CatalogueParcours:
             return
         self.fiche = None
         self._verification_interrompue = ""
-        self._a_verifier = list(self.parcours_ids)
+        self._a_verifier = [(pid, None) for pid in self.parcours_ids]
+        self._a_verifier += [(pid, ids) for pid, ids in self._temoins.items()
+                             if pid in page._catalogue]
         self._verifier_suivant()
 
     def _verifier_suivant(self) -> None:
         page = self._page
         if not self._a_verifier and self.en_verification:
             self._verifie_le = ep.date_fr(ep.maintenant_iso())
-        self.en_verification = self._a_verifier.pop(0) if self._a_verifier else ""
+        self.en_verification, self._etapes_en_verification = (
+            self._a_verifier.pop(0) if self._a_verifier else ("", None))
         self.maj_vitrine()
         if not self.en_verification:
             return
         if page._parcours_id_courant == self.en_verification and page._engine is not None:
-            page._lancer_verification()
+            self.relancer_verification()
             return
         # Le moteur de ce parcours n'existe pas encore : la page lance la
         # vérification dès qu'il est construit (voir `_construire_moteur`).
         page._verifier_apres_moteur = self.en_verification
         if not page._choisir_parcours(self.en_verification):
             self._arreter_verification()
+
+    def relancer_verification(self) -> None:
+        """Vérifie le parcours en cours de vérification (moteur prêt) : tout,
+        ou seulement ses étapes témoins."""
+        self._page._lancer_verification(self._etapes_en_verification)
 
     def verification_finie(self, parcours_id: str, motif: str = "") -> bool:
         """Fin (ou panne, si `motif`) d'une vérification globale. Vrai si elle
@@ -315,9 +331,15 @@ class CatalogueParcours:
         self._verifie_le = self._verification_interrompue = ""
 
     def _arreter_verification(self) -> None:
-        if self.en_verification and self._page._verifier_apres_moteur == self.en_verification:
-            self._page._verifier_apres_moteur = ""
-        self._a_verifier, self.en_verification = [], ""
+        page = self._page
+        if self.en_verification and page._verifier_apres_moteur == self.en_verification:
+            page._verifier_apres_moteur = ""
+        verification = page._verification_globale
+        if self.en_verification and verification is not None and verification[0] == self.en_verification:
+            # Le moteur finit sa lecture (les états restent justes), mais sans
+            # bilan à montrer sur la fiche qu'on vient d'ouvrir.
+            page._verification_globale = None
+        self._a_verifier, self.en_verification, self._etapes_en_verification = [], "", None
 
     # ------------------------------------------------------------ agencement
     def agencer_vitrine(self, largeur: int) -> None:

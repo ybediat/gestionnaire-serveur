@@ -487,11 +487,13 @@ class ServicesPage(RechargeDiffereeMixin, QWidget):
             )
             self._right_layout.addWidget(info)
             if exemple.parcours_installation and self._services.page_exists("installation"):
-                ouvrir = QPushButton("Ouvrir le catalogue de logiciels  →")
+                ouvrir = QPushButton("Voir comment l'installer  →")
                 apply_button_style_to_widget(ouvrir, "secondary")
                 ouvrir.clicked.connect(
                     lambda: self._services.open_page(
-                        "installation", parcours_id=exemple.parcours_installation
+                        "installation", parcours_id=exemple.parcours_installation,
+                        # Fiche du logiciel si le parcours est présenté en catalogue.
+                        logiciel=exemple.id,
                     )
                 )
                 self._right_layout.addWidget(ouvrir)

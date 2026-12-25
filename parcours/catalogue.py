@@ -59,7 +59,7 @@ from __future__ import annotations
 from core.backup_sources import ArchiveSpec, BaseMariaSpec, BaseSpec, SourceSauvegarde
 import shlex
 
-from core.parcours import IDS_COMPTE_SSH, bloc_ouvrir_par_l_appli, BlocAColler, Commande, Etape, Parcours, commande_ecrire_fichier_sudo, stack_en_marche
+from core.parcours import IDS_COMPTE_SSH, bloc_ouvrir_par_l_appli, BlocAColler, Commande, Etape, Logiciel, Parcours, commande_ecrire_fichier_sudo, stack_en_marche
 
 # ── Composes (affichés intégralement à l'utilisateur avant écriture) ────────
 # Homepage reste volontairement non déployée tant que son domaine n'a pas été
@@ -1519,6 +1519,7 @@ def _etape_declarer_backup(
     """
     return Etape(
         etape_id=f"{app_id}_backup",
+        logiciel=app_id,
         titre=f"Déclarer {titre_app} dans les sauvegardes",
         type="speciale",
         optionnelle=True,
@@ -1546,11 +1547,141 @@ def _etape_declarer_backup(
     )
 
 
+# Les fiches du catalogue (une par logiciel) : ce qu'on lit avant d'installer.
+# L'ordre des rayons vit dans `parcours.RAYONS` ; ici, un rayon est un simple nom.
+_DOCKGE = "Dockge en place, avec NPM ou Pangolin pour l'adresse web"
+_ADMIN = "Depuis l'application, sans rien ouvrir sur le réseau"
+_WEB = "Par une adresse à créer dans NPM ou Pangolin"
+_LOGICIELS = (
+    Logiciel(
+        "nextcloud", "Nextcloud", "Fichiers, agenda, contacts et documents synchronisés.",
+        "Fichiers et cloud", remplace="Google Drive, Dropbox, iCloud, Google Agenda",
+        besoins=_DOCKGE, acces=_WEB, mention="3 conteneurs",
+        mots="cloud drive agenda calendrier photos onedrive", foulee="nextcloud_backup",
+    ),
+    Logiciel(
+        "opencloud", "OpenCloud", "Un cloud plus léger, centré sur les fichiers.",
+        "Fichiers et cloud", remplace="Google Drive, Dropbox",
+        besoins="Dockge, un nom de domaine et le HTTPS", acces=_WEB,
+        mention="Nom de domaine obligatoire", mots="cloud drive agenda contacts onedrive radicale",
+        foulee="opencloud_backup",
+    ),
+    Logiciel(
+        "sftp", "Serveur SFTP", "Un dossier de dépôt chiffré, pour vous ou un proche.",
+        "Fichiers et cloud", remplace="Un serveur FTP, WeTransfer entre habitués",
+        besoins="Dockge en place", acces="Page Stockage, onglet FTP / SFTP, ou FileZilla",
+        mots="ftp partage transfert depot", foulee="sftp_backup",
+    ),
+    Logiciel(
+        "paperless", "Paperless-ngx", "Range vos documents scannés et retrouve leur texte.",
+        "Documents et écriture", remplace="Les classeurs de papiers, Evernote pour les scans",
+        besoins="Dockge en place, et un peu d'aisance avec lui", acces=_WEB,
+        mention="À déployer vous-même", mots="scan ocr papier factures archive",
+        etape="paperless_manuel",
+    ),
+    Logiciel(
+        "stirlingpdf", "Stirling PDF", "Fusionner, découper, compresser et signer des PDF.",
+        "Documents et écriture", remplace="iLovePDF, Smallpdf, Adobe Acrobat en ligne",
+        besoins=_DOCKGE, acces=_WEB, mots="pdf ocr convertir signature",
+    ),
+    Logiciel(
+        "trilium", "Trilium Notes", "Des notes reliées entre elles, en arborescence.",
+        "Documents et écriture", remplace="Evernote, OneNote, Notion",
+        besoins=_DOCKGE, acces=_WEB, mots="notes wiki second cerveau",
+    ),
+    Logiciel(
+        "etherpad", "Etherpad", "Écrire à plusieurs, en temps réel.",
+        "Documents et écriture", remplace="Google Docs, Framapad",
+        besoins=_DOCKGE, acces=_WEB, mots="pad collaboratif texte",
+    ),
+    Logiciel(
+        "languagetool", "LanguageTool", "Corrige l'orthographe et la grammaire, chez vous.",
+        "Documents et écriture", remplace="Grammarly, le site LanguageTool, Scribens",
+        besoins=_DOCKGE, acces="Une adresse NPM limitée au réseau local ou au VPN : "
+                               "il n'a pas de mot de passe",
+        mention="Réseau local ou VPN seulement", mots="correcteur faute francais",
+    ),
+    Logiciel(
+        "rallly", "Rallly", "Trouver une date à plusieurs.",
+        "Documents et écriture", remplace="Doodle, Framadate",
+        besoins="Dockge, une adresse web et un serveur d'envoi d'e-mails", acces=_WEB,
+        mention="Demande un envoi d'e-mails", mots="sondage reunion calendrier",
+    ),
+    Logiciel(
+        "jellyfin", "Jellyfin", "Vos films et séries, sur la télé ou le téléphone.",
+        "Films et musique", remplace="Plex, Emby, Netflix pour vos propres films",
+        besoins=_DOCKGE, acces=_WEB, mots="video streaming mediatheque gpu nvidia",
+    ),
+    Logiciel(
+        "navidrome", "Navidrome", "Votre musique en streaming.",
+        "Films et musique", remplace="Spotify, Deezer, pour la musique que vous possédez",
+        besoins=_DOCKGE, acces=_WEB, mots="audio mp3 subsonic apple music",
+    ),
+    Logiciel(
+        "wordpress", "WordPress", "Un blog, une vitrine ou une petite boutique.",
+        "Site web et newsletters", remplace="Wix, Squarespace, Blogger",
+        besoins=_DOCKGE, acces=_WEB, mots="site web blog cms",
+    ),
+    Logiciel(
+        "listmonk", "listmonk", "Listes de diffusion et newsletters.",
+        "Site web et newsletters", remplace="Mailchimp, Brevo",
+        besoins="Dockge, une adresse web et un compte d'envoi d'e-mails", acces=_WEB,
+        mention="2 conteneurs", mots="mail emailing abonnes",
+    ),
+    Logiciel(
+        "vaultwarden", "Vaultwarden", "Vos mots de passe, compatible Bitwarden.",
+        "Outils du serveur", remplace="1Password, LastPass, Dashlane",
+        besoins="Dockge et le HTTPS", acces=_WEB, mention="HTTPS obligatoire",
+        mots="bitwarden mot de passe coffre",
+    ),
+    Logiciel(
+        "adguard", "AdGuard Home", "Bloque pubs et pisteurs pour toute la maison.",
+        "Outils du serveur", remplace="Pi-hole, un bloqueur de pubs sur chaque appareil",
+        besoins="Dockge en place, et le port 53 libre", acces=_ADMIN,
+        mots="dns pub publicite pihole",
+    ),
+    Logiciel(
+        "homepage", "Homepage", "Une page d'accueil avec les liens de vos services.",
+        "Outils du serveur", remplace="Une liste de favoris",
+        besoins=_DOCKGE, acces=_WEB, mots="annuaire portail tableau de bord dashboard",
+    ),
+    Logiciel(
+        "mailpit", "Mailpit", "Reçoit tous les e-mails de vos applications.",
+        "Outils du serveur", remplace="Un compte e-mail par application",
+        besoins="Dockge en place", acces=_ADMIN, mots="mail smtp courriel notifications",
+    ),
+    Logiciel(
+        "omnitools", "OmniTools", "Une quarantaine de petits outils, dans le navigateur.",
+        "Outils du serveur", remplace="Les sites de conversion en ligne",
+        besoins=_DOCKGE, acces=_WEB, mots="conversion image texte date boite a outils",
+    ),
+    Logiciel(
+        "adminer", "Adminer", "Une interface légère, pour plusieurs bases.",
+        "Outils pour les bases", remplace="phpMyAdmin", besoins="Dockge en place",
+        acces=_ADMIN, mots="sql postgres mysql mariadb administration",
+    ),
+    Logiciel(
+        "pgadmin", "pgAdmin 4", "L'interface complète de PostgreSQL.",
+        "Outils pour les bases", besoins="Dockge en place",
+        acces=_ADMIN, mots="sql postgres administration requetes",
+    ),
+    Logiciel(
+        "pgstats", "pg_stat_statements", "Repère les requêtes lentes de PostgreSQL.",
+        "Outils pour les bases", besoins="Un PostgreSQL déjà installé",
+        mention="Demande PostgreSQL", mots="sql performance lenteur pg stat statements",
+    ),
+    # Sans rayon : le catalogue le montre à part, après tous les logiciels.
+    Logiciel("guide_menage", "Retirer un logiciel installé ici", guide=True),
+)
+
+
 def get_parcours() -> Parcours:
     return Parcours(
         parcours_id="catalogue",
         titre="Catalogue de logiciels (pgAdmin, Adminer, Navidrome…)",
         categorie="installation",
+        presentation="catalogue",
+        logiciels=_LOGICIELS,
         description=(
             "### Un menu, pas un chemin\n\n"
             "Les trois parcours principaux montent la base du serveur. Ce "
@@ -1620,6 +1751,7 @@ def get_parcours() -> Parcours:
             # ══ 1. Homepage — annuaire, pas dispositif de sécurité ══════════
             Etape(
                 etape_id="homepage",
+                logiciel="homepage",
                 titre="Installer Homepage (annuaire, optionnel)",
                 optionnelle=True,
                 requiert=("dockge",),
@@ -1705,6 +1837,7 @@ def get_parcours() -> Parcours:
             # ══ 1. pgAdmin 4 ════════════════════════════════════════════════
             Etape(
                 etape_id="pgadmin",
+                logiciel="pgadmin",
                 titre="Installer pgAdmin 4 (optionnel)",
                 optionnelle=True,
                 requiert=("dockge",),
@@ -1731,7 +1864,7 @@ def get_parcours() -> Parcours:
                     "et surtout **une porte directe sur toutes vos bases** : à "
                     "protéger par un mot de passe fort et un accès restreint au "
                     "réseau local. Pour un simple coup d'œil occasionnel, "
-                    "**Adminer** (entrée suivante) fait le travail avec beaucoup "
+                    "**Adminer** fait le travail avec beaucoup "
                     "moins de contrepartie. Si vous préférez un client installé "
                     "sur votre PC plutôt qu'une interface web, "
                     "[**DBeaver**](https://dbeaver.io) (client de bureau, "
@@ -1798,6 +1931,7 @@ def get_parcours() -> Parcours:
             # ══ 2. Adminer ══════════════════════════════════════════════════
             Etape(
                 etape_id="adminer",
+                logiciel="adminer",
                 titre="Installer Adminer (optionnel)",
                 optionnelle=True,
                 requiert=("dockge",),
@@ -1862,6 +1996,7 @@ def get_parcours() -> Parcours:
             # ══ 3. pg_stat_statements (extension, pas un conteneur) ════════
             Etape(
                 etape_id="pgstats",
+                logiciel="pgstats",
                 titre="Activer pg_stat_statements (optionnel)",
                 optionnelle=True,
                 sensible=True,
@@ -1942,6 +2077,7 @@ def get_parcours() -> Parcours:
             # ══ 3bis. AdGuard Home (résolveur DNS local + filtre) ═══════════
             Etape(
                 etape_id="adguard",
+                logiciel="adguard",
                 titre="Installer AdGuard Home (optionnel)",
                 optionnelle=True,
                 requiert=("dockge",),
@@ -2055,6 +2191,7 @@ def get_parcours() -> Parcours:
             # ══ 4. Cloud personnel : Nextcloud ══════════════════════════════
             Etape(
                 etape_id="nextcloud",
+                logiciel="nextcloud",
                 titre="Installer Nextcloud (optionnel)",
                 optionnelle=True,
                 requiert=("dockge",),
@@ -2102,7 +2239,7 @@ def get_parcours() -> Parcours:
                 aller_plus_loin=(
                     "**Sauvegarder Nextcloud, c'est sauvegarder plusieurs choses :** "
                     "les fichiers utilisateurs (dans `__NEXTCLOUD_DATA_DIR__`) et le fichier `.env` sont "
-                    "déclarés automatiquement par l'étape suivante — les données "
+                    "déclarés par le complément « Déclarer Nextcloud dans les sauvegardes » — les données "
                     "vivent dans les [volumes](lexique:volume), sauvegarder le seul "
                     "conteneur ne suffit jamais. La base MariaDB (`./db`) est, elle "
                     "aussi, couverte automatiquement : un dump complet "
@@ -2120,9 +2257,9 @@ def get_parcours() -> Parcours:
                     "Nextcloud est déployé (aucun port publié). Créez son hôte proxy "
                     "dans NPM (conteneur `nextcloud`, port `80`) pour l'atteindre, "
                     "puis suivez la fiche **« Premiers pas "
-                    "dans Nextcloud »** pour la configuration initiale. L'étape "
-                    "suivante déclare ses fichiers ET sa base MariaDB dans vos "
-                    "sauvegardes."
+                    "dans Nextcloud »** pour la configuration initiale. Le "
+                    "complément « Déclarer Nextcloud dans les sauvegardes » couvre ses "
+                    "fichiers ET sa base MariaDB."
                 ),
                 check=stack_en_marche("nextcloud", "nextcloud", "nextcloud-db", "nextcloud-redis"),
                 commandes=(
@@ -2162,6 +2299,7 @@ def get_parcours() -> Parcours:
             # ══ 5. Cloud personnel : OpenCloud ══════════════════════════════
             Etape(
                 etape_id="opencloud",
+                logiciel="opencloud",
                 titre="Installer OpenCloud (optionnel)",
                 optionnelle=True,
                 requiert=("dockge",),
@@ -2233,7 +2371,7 @@ def get_parcours() -> Parcours:
                     "interne d'identifiant 1000 : c'est pourquoi on donne les "
                     "dossiers `./config` et `__OPENCLOUD_DATA_DIR__` à cet identifiant "
                     "avant le "
-                    "démarrage (même raison que pour Trilium plus bas dans ce "
+                    "démarrage (même raison que pour Trilium, dans ce "
                     "catalogue) — sans quoi `opencloud init` ne peut pas écrire son "
                     "fichier de configuration. Le Compose reste sous "
                     "`__STACKS_DIR__/opencloud`, tandis que les fichiers volumineux "
@@ -2342,6 +2480,7 @@ def get_parcours() -> Parcours:
             # ── Calendrier et contacts pour OpenCloud : Radicale ────────────
             Etape(
                 etape_id="opencloud_radicale",
+                logiciel="opencloud",
                 titre="Calendrier et contacts pour OpenCloud (optionnel)",
                 optionnelle=True,
                 requiert=("opencloud",),
@@ -2379,7 +2518,7 @@ def get_parcours() -> Parcours:
                     "contournerait.\n\n"
                     "**Le compose d'OpenCloud n'est volontairement pas touché "
                     "ici.** Vous l'avez déjà personnalisé (votre domaine, à "
-                    "l'étape précédente) — le réécrire depuis l'assistant "
+                    "l'installation) — le réécrire depuis l'assistant "
                     "effacerait cette personnalisation. Cette étape dépose "
                     "seulement un fichier `proxy.yaml` **dans le dossier de "
                     "configuration qu'OpenCloud monte déjà** (`./config`, sur "
@@ -2407,7 +2546,7 @@ def get_parcours() -> Parcours:
                     "**Le redémarrage échoue, ou le conteneur `opencloud` "
                     "n'existe pas ?** Cette étape suppose qu'OpenCloud a déjà "
                     "été **déployé dans Dockge** (compose personnalisé puis "
-                    "lancé, pas seulement écrit par l'étape précédente). "
+                    "lancé, pas seulement écrit par l'application). "
                     "Déployez-le d'abord, puis relancez cette étape.\n\n"
                     "**Aucun calendrier ni contact n'apparaît dans OpenCloud ?** "
                     "Vérifiez dans Dockge que le conteneur `radicale` est bien "
@@ -2482,6 +2621,7 @@ def get_parcours() -> Parcours:
             # ══ 6. Site web : WordPress ═════════════════════════════════════
             Etape(
                 etape_id="wordpress",
+                logiciel="wordpress",
                 titre="Installer WordPress (optionnel)",
                 optionnelle=True,
                 requiert=("dockge",),
@@ -2608,6 +2748,7 @@ def get_parcours() -> Parcours:
             # ══ 7. Vaultwarden ══════════════════════════════════════════════
             Etape(
                 etape_id="vaultwarden",
+                logiciel="vaultwarden",
                 titre="Installer Vaultwarden (optionnel)",
                 sous_titre="Votre coffre fort de mots de passe",
                 optionnelle=True,
@@ -2695,6 +2836,7 @@ def get_parcours() -> Parcours:
             # ══ 7bis. listmonk (déplacé du parcours de base le 11/09/2026) ═══
             Etape(
                 etape_id="listmonk",
+                logiciel="listmonk",
                 titre="Installer listmonk (optionnel)",
                 sous_titre="Listes de diffusion et newsletters auto-hébergées",
                 optionnelle=True,
@@ -2752,8 +2894,8 @@ def get_parcours() -> Parcours:
                 bilan=(
                     "listmonk est en ligne (aucun port publié). Publiez-le via "
                     "un hôte proxy NPM ou une ressource Pangolin, en visant "
-                    "`listmonk:9000`. L'étape suivante déclare son dossier "
-                    "`uploads` **et** sa base dans vos sauvegardes."
+                    "`listmonk:9000`. Ajoutez ensuite son dossier `uploads` "
+                    "**et** sa base à vos sauvegardes (page **Sauvegardes**)."
                 ),
                 check=stack_en_marche("listmonk", "listmonk-db", "listmonk"),
                 commandes=(
@@ -2795,6 +2937,7 @@ def get_parcours() -> Parcours:
             # ══ 8. OmniTools ════════════════════════════════════════════════
             Etape(
                 etape_id="omnitools",
+                logiciel="omnitools",
                 titre="Installer OmniTools (optionnel)",
                 sous_titre="Une boîte à outils web tout-en-un",
                 optionnelle=True,
@@ -2880,6 +3023,7 @@ def get_parcours() -> Parcours:
             # ══ Mailpit ═════════════════════════════════════════════════════
             Etape(
                 etape_id="mailpit",
+                logiciel="mailpit",
                 titre="Installer Mailpit (optionnel)",
                 sous_titre="Une boîte aux lettres pour tous les mails du serveur",
                 optionnelle=True,
@@ -3098,6 +3242,7 @@ def get_parcours() -> Parcours:
             ),
             Etape(
                 etape_id="jellyfin",
+                logiciel="jellyfin",
                 titre="Installer Jellyfin (optionnel)",
                 optionnelle=True,
                 requiert=("dockge",),
@@ -3142,7 +3287,7 @@ def get_parcours() -> Parcours:
                     "Le transcodage consiste à convertir une vidéo dans un format compatible "
                     "avec l'appareil qui la lit. Certains processeurs ou cartes graphiques "
                     "peuvent accélérer cette opération grâce à l'encodage matériel : "
-                    "l'étape suivante, « Accélérer les vidéos de Jellyfin », s'en charge "
+                    "le complément « Accélérer les vidéos de Jellyfin » s'en charge "
                     "si votre serveur a une puce graphique Intel ou AMD."
                 ),
                 aide_echec=(
@@ -3207,6 +3352,7 @@ def get_parcours() -> Parcours:
             # Sans puce Intel/AMD, la condition la rend « non concernée ».
             Etape(
                 etape_id="jellyfin_gpu",
+                logiciel="jellyfin",
                 titre="Accélérer les vidéos de Jellyfin (optionnel)",
                 optionnelle=True,
                 requiert=("jellyfin",),
@@ -3356,6 +3502,7 @@ def get_parcours() -> Parcours:
             # Secure Boot — trop de façons de casser le serveur pour un clic.
             Etape(
                 etape_id="jellyfin_nvidia",
+                logiciel="jellyfin",
                 titre="Accélérer Jellyfin avec une carte NVIDIA (optionnel)",
                 type="manuelle",
                 optionnelle=True,
@@ -3421,6 +3568,7 @@ def get_parcours() -> Parcours:
 
             Etape(
                 etape_id="navidrome",
+                logiciel="navidrome",
                 titre="Installer Navidrome (optionnel)",
                 optionnelle=True,
                 requiert=("dockge",),
@@ -3546,6 +3694,7 @@ def get_parcours() -> Parcours:
 
             Etape(
                 etape_id="stirlingpdf",
+                logiciel="stirlingpdf",
                 titre="Installer Stirling PDF (optionnel)",
                 optionnelle=True,
                 requiert=("dockge",),
@@ -3645,6 +3794,7 @@ def get_parcours() -> Parcours:
             # ══ LanguageTool ════════════════════════════════════════════════
             Etape(
                 etape_id="languagetool",
+                logiciel="languagetool",
                 titre="Installer LanguageTool (optionnel)",
                 sous_titre="Un correcteur orthographique et grammatical privé",
                 optionnelle=True,
@@ -3781,6 +3931,7 @@ def get_parcours() -> Parcours:
             # ══ 9. Trilium Notes ════════════════════════════════════════════
             Etape(
                 etape_id="trilium",
+                logiciel="trilium",
                 titre="Installer Trilium Notes (optionnel)",
                 sous_titre="Votre base de notes personnelle",
                 optionnelle=True,
@@ -3884,6 +4035,7 @@ def get_parcours() -> Parcours:
             # ══ Etherpad ════════════════════════════════════════════════════
             Etape(
                 etape_id="etherpad",
+                logiciel="etherpad",
                 titre="Installer Etherpad (optionnel)",
                 sous_titre="Des pads publics pour écrire à plusieurs",
                 optionnelle=True,
@@ -4039,6 +4191,7 @@ def get_parcours() -> Parcours:
             # ══ Rallly ══════════════════════════════════════════════════════
             Etape(
                 etape_id="rallly",
+                logiciel="rallly",
                 titre="Installer Rallly (optionnel)",
                 sous_titre="Des sondages de dates, façon Doodle",
                 optionnelle=True,
@@ -4166,6 +4319,7 @@ def get_parcours() -> Parcours:
             ),
             Etape(
                 etape_id="paperless_manuel",
+                logiciel="paperless",
                 titre="Installer Paperless-ngx manuellement (avancé)",
                 type="manuelle",
                 optionnelle=True,
@@ -4182,7 +4336,7 @@ def get_parcours() -> Parcours:
                 explication=(
                     "### Dans Dockge\n\n"
                     "Ouvrez l'interface, créez une nouvelle stack "
-                    "nommée `paperless`, puis collez les deux blocs fournis plus bas.\n\n"
+                    "nommée `paperless`, puis collez les deux blocs de l'onglet « À coller ».\n\n"
                     "> Le nom de la stack doit rester `paperless` si vous voulez que "
                     "la vérification automatique retrouve le fichier au bon endroit.\n\n"
                     "### Le fichier compose\n\n"
@@ -4290,6 +4444,7 @@ def get_parcours() -> Parcours:
             # ══ Serveur SFTP (atmoz/sftp) ═══════════════════════════════════
             Etape(
                 etape_id="sftp",
+                logiciel="sftp",
                 titre="Installer un serveur SFTP (optionnel)",
                 sous_titre="Déposer et récupérer des fichiers par SSH, avec la page « Stockage », onglet FTP / SFTP",
                 optionnelle=True,
@@ -4395,8 +4550,8 @@ def get_parcours() -> Parcours:
                     "**Stockage**, onglet FTP / SFTP : protocole SFTP, serveur `__HOST_LAN__`, port "
                     "2222, identifiant `fichiers`, dossier de départ `/upload`. "
                     "Mot de passe : `sudo cat __STACKS_DIR__/sftp/users.conf`. "
-                    "Les fichiers sont dans `__SFTP_DATA_DIR__` ; l'étape suivante "
-                    "les déclare dans vos sauvegardes."
+                    "Les fichiers sont dans `__SFTP_DATA_DIR__` ; le complément "
+                    "« Déclarer le serveur SFTP dans les sauvegardes » les couvre."
                 ),
                 check=stack_en_marche("sftp", "sftp"),
                 commandes=(
@@ -4457,6 +4612,7 @@ def get_parcours() -> Parcours:
             # Elle ferme le catalogue par ce qu'il ne sait pas faire.
             Etape(
                 etape_id="menage",
+                logiciel="guide_menage",
                 titre="Retirer un logiciel installé ici",
                 type="manuelle",
                 optionnelle=True,

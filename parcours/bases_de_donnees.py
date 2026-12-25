@@ -20,7 +20,7 @@ le but n'est pas de transformer le serveur en zoo de bases de données.
 from __future__ import annotations
 
 from core.backup_sources import BaseMariaSpec, SourceSauvegarde
-from core.parcours import BlocAColler, Commande, Etape, Parcours, commande_ecrire_fichier_sudo, stack_en_marche
+from core.parcours import BlocAColler, Commande, Etape, Logiciel, Parcours, commande_ecrire_fichier_sudo, stack_en_marche
 
 
 # Les stacks sont volontairement simples : une base, un volume, le réseau
@@ -206,6 +206,7 @@ def _deploiement(
 
     return Etape(
         etape_id=etape_id,
+        logiciel=nom,
         titre=titre,
         section=section,
         requiert=("reseau_bdd",),
@@ -239,9 +240,54 @@ def _deploiement(
     )
 
 
+# Les fiches du catalogue : une par base, plus le guide qui aide à choisir.
+_BASE = "Docker en place"
+_ACCES_BASE = "Par son nom, depuis vos applications ; jamais depuis Internet"
+_LOGICIELS = (
+    Logiciel(
+        "guide_bases", "Comprendre et choisir sa base", rayon="Bases de données", guide=True,
+        accroche="C'est l'application qui décide : regardez d'abord la base qu'elle demande.",
+    ),
+    Logiciel(
+        "postgresql", "PostgreSQL", "La base relationnelle de référence.",
+        "Bases de données", remplace="Oracle, SQL Server", acces=_ACCES_BASE,
+        mention="A son propre parcours", mots="sql postgres", a_installer=False,
+        parcours="postgresql", temoin="postgresql/deployer_postgres",
+    ),
+    Logiciel(
+        "mariadb", "MariaDB", "L'autre grande base relationnelle.",
+        "Bases de données", remplace="MySQL", besoins=_BASE, acces=_ACCES_BASE,
+        mots="sql mysql", etape="mariadb_deploiement", presentation="mariadb",
+    ),
+    Logiciel(
+        "sqlite", "SQLite", "Une base dans un simple fichier.",
+        "Bases de données", besoins="Rien : l'application apporte son fichier",
+        mention="Rien à installer", mots="sql fichier", a_installer=False,
+    ),
+    Logiciel(
+        "redis", "Redis", "Une base en mémoire, très rapide.",
+        "Bases de données", remplace="Memcached", besoins=_BASE, acces=_ACCES_BASE,
+        mots="cache cle valeur nosql", etape="redis_deploiement", presentation="redis",
+    ),
+    Logiciel(
+        "mongodb", "MongoDB", "Range des documents plutôt que des tables.",
+        "Bases de données", besoins=_BASE, acces=_ACCES_BASE,
+        mots="nosql json documents", etape="mongodb_deploiement", presentation="mongodb",
+    ),
+    Logiciel(
+        "influxdb", "InfluxDB", "Faite pour les mesures datées.",
+        "Bases de données", besoins=_BASE, acces=_ACCES_BASE,
+        mots="mesures capteurs series temporelles domotique", etape="influxdb_deploiement",
+        presentation="influxdb",
+    ),
+)
+
+
 def get_parcours() -> Parcours:
     return Parcours(
         parcours_id="bases_de_donnees",
+        presentation="catalogue",
+        logiciels=_LOGICIELS,
         titre="Bases de données : 3 SQL + 3 non relationnelles",
         description=(
             "### Six façons de stocker des données\n\n"
@@ -271,6 +317,7 @@ def get_parcours() -> Parcours:
             # ══════════════════════════════════════════════════════════════
             Etape(
                 etape_id="comprendre_familles",
+                logiciel="guide_bases",
                 titre="Comprendre les grandes familles",
                 section="Comprendre avant d'installer",
                 essentiel=(
@@ -298,7 +345,7 @@ def get_parcours() -> Parcours:
                     "Redis, MongoDB et InfluxDB ne sont donc pas trois variantes "
                     "interchangeables d'une même technologie."
                 ),
-                bilan="Vous avez maintenant les six modèles de ce parcours en tête.",
+                bilan="Vous avez maintenant les six modèles en tête.",
                 type="manuelle",
             ),
 
@@ -307,6 +354,7 @@ def get_parcours() -> Parcours:
             # ══════════════════════════════════════════════════════════════
             Etape(
                 etape_id="patrons_connexion",
+                logiciel="guide_bases",
                 titre="Deux façons de brancher une application sur sa base",
                 section="Connecter une application à sa base",
                 essentiel=(
@@ -332,7 +380,7 @@ def get_parcours() -> Parcours:
                     "fois que vous écrivez ou adaptez vous-même le compose "
                     "d'une application.\n\n"
                     "### 2. Un serveur de base autonome, partagé\n\n"
-                    "C'est le scénario de ce parcours. Vous voulez un serveur "
+                    "C'est ce que propose ce catalogue. Vous voulez un serveur "
                     "de base qui existe **indépendamment** d'une application "
                     "précise — parce que plusieurs applications doivent s'y "
                     "connecter, parce que vous développez votre propre "
@@ -344,8 +392,8 @@ def get_parcours() -> Parcours:
                     "réseau Docker** qu'elle — sans quoi les deux stacks "
                     "s'ignorent complètement, chacune isolée dans son réseau "
                     "par défaut.\n\n"
-                    "L'étape suivante crée ce réseau partagé, nommé `bdd`. "
-                    "Chaque base déployée par ce parcours le rejoint "
+                    "Un réseau partagé, nommé `bdd`, sert à cela : il se crée en un clic. "
+                    "Chaque base installée d'ici le rejoint "
                     "automatiquement ; pour qu'une de vos applications "
                     "l'atteigne, il suffit d'ajouter les mêmes lignes à son "
                     "compose :\n\n"
@@ -373,7 +421,7 @@ def get_parcours() -> Parcours:
                     "port sur le réseau local. Pour PostgreSQL, le parcours "
                     "dédié construit exactement ce tunnel, avec un compte "
                     "restreint et un rôle en lecture seule ; pour les autres "
-                    "moteurs de ce parcours, le même principe s'applique à "
+                    "bases, le même principe s'applique à "
                     "la main : `ssh -L <port_local>:localhost:<port> "
                     "__USER__@__HOST__`, avant de connecter votre "
                     "application à "
@@ -404,7 +452,7 @@ def get_parcours() -> Parcours:
                 requiert=("patrons_connexion",),
                 essentiel=(
                     "On crée le [réseau Docker](lexique:reseau-docker) `bdd`, une fois pour "
-                    "toutes. Chaque base de ce parcours le rejoint, et vos applications le "
+                    "toutes. Chaque base du catalogue le rejoint, et vos applications le "
                     "rejoignent à leur tour pour atteindre une base par son nom."
                 ),
                 explication=(
@@ -427,10 +475,10 @@ def get_parcours() -> Parcours:
                     "avec Docker »)."
                 ),
                 bilan=(
-                    "Le réseau `bdd` existe. Les étapes suivantes de ce "
-                    "parcours le rejoignent automatiquement ; pour qu'une de "
+                    "Le réseau `bdd` existe. Les bases installées "
+                    "d'ici le rejoignent automatiquement ; pour qu'une de "
                     "vos applications l'atteigne, ajoutez-le à ses "
-                    "`networks:` (étape précédente)."
+                    "`networks:` (guide « Comprendre et choisir sa base »)."
                 ),
                 check="sudo docker network ls --format '{{.Name}}' | grep -qx bdd",
                 commandes=(
@@ -439,7 +487,7 @@ def get_parcours() -> Parcours:
                         "|| docker network create bdd'",
                         legende=(
                             "Crée le réseau partagé « bdd » (idempotent) : les "
-                            "bases suivantes le rejoignent dès leur déploiement."
+                            "bases installées d'ici le rejoignent dès leur déploiement."
                         ),
                     ),
                 ),
@@ -450,6 +498,7 @@ def get_parcours() -> Parcours:
             # ══════════════════════════════════════════════════════════════
             Etape(
                 etape_id="postgresql",
+                logiciel="postgresql",
                 titre="PostgreSQL",
                 section="Bases relationnelles",
                 essentiel=(
@@ -466,13 +515,12 @@ def get_parcours() -> Parcours:
                     "dédié** : installation, utilisateurs, persistance, "
                     "sauvegardes et, lorsque nécessaire, réplication et accès "
                     "distant par tunnel [SSH](lexique:ssh).\n\n"
-                    "**Ce parcours-ci ne redéploie pas PostgreSQL** — "
+                    "**Rien n'est redéployé d'ici** — "
                     "installer un second cluster, séparé du premier, ne "
                     "ferait que poser la question « lequel mes applications "
-                    "doivent-elles viser ? ». L'étape suivante se contente de "
+                    "doivent-elles viser ? ». Le complément « Faire rejoindre votre PostgreSQL » se contente de "
                     "raccorder un PostgreSQL déjà installé au réseau partagé "
-                    "`bdd`, exactement comme les bases déployées plus bas "
-                    "dans ce parcours."
+                    "`bdd`, exactement comme les autres bases du catalogue."
                 ),
                 aller_plus_loin=(
                     "Une application Docker ne doit pas nécessairement "
@@ -486,6 +534,7 @@ def get_parcours() -> Parcours:
 
             Etape(
                 etape_id="postgresql_rejoindre_bdd",
+                logiciel="postgresql",
                 titre="Faire rejoindre votre PostgreSQL existant au réseau partagé",
                 section="Bases relationnelles",
                 requiert=("reseau_bdd",),
@@ -517,7 +566,7 @@ def get_parcours() -> Parcours:
                     "**PostgreSQL** s'il n'existe pas encore. Si le "
                     "conteneur existe mais que la commande échoue, vérifiez "
                     "`sudo docker network ls` (le réseau `bdd` doit exister "
-                    "— étape précédente)."
+                    "— voir « Créer le réseau partagé des bases de données »)."
                 ),
                 bilan=(
                     "`postgres-metier` est désormais joignable par son nom "
@@ -550,6 +599,7 @@ def get_parcours() -> Parcours:
 
             Etape(
                 etape_id="mariadb",
+                logiciel="mariadb",
                 titre="MariaDB",
                 section="Bases relationnelles",
                 essentiel=(
@@ -605,7 +655,7 @@ def get_parcours() -> Parcours:
                     "votre application doit utiliser.\n\n"
                     "**Pour qu'une application Docker l'utilise**, ajoutez "
                     "`bdd` aux `networks:` de son compose (même bloc "
-                    "`external: true` que plus haut) et pointez-la vers "
+                    "`external: true` que dans le guide « Comprendre et choisir sa base ») et pointez-la vers "
                     "l'hôte `mariadb-bdd`, port `3306`, jamais "
                     "`127.0.0.1`, qui ne désigne que le serveur lui-même vu "
                     "depuis l'intérieur d'un autre conteneur."
@@ -630,6 +680,7 @@ def get_parcours() -> Parcours:
 
             Etape(
                 etape_id="sqlite",
+                logiciel="sqlite",
                 titre="SQLite",
                 section="Bases relationnelles",
                 essentiel=(
@@ -674,6 +725,7 @@ def get_parcours() -> Parcours:
             # ══════════════════════════════════════════════════════════════
             Etape(
                 etape_id="redis",
+                logiciel="redis",
                 titre="Redis",
                 section="Bases non relationnelles et spécialisées",
                 essentiel=(
@@ -730,7 +782,7 @@ def get_parcours() -> Parcours:
                 ),
                 aller_plus_loin=(
                     "Le port n'est publié que sur `127.0.0.1`, comme les "
-                    "autres bases de ce parcours — voir l'étape MariaDB "
+                    "autres bases du catalogue — voir la fiche MariaDB "
                     "pour le détail sur [ufw](lexique:ufw). Le mot de passe "
                     "(`--requirepass`) protège toute connexion, y compris "
                     "depuis le réseau `bdd` : une stack qui le rejoint ne "
@@ -746,6 +798,7 @@ def get_parcours() -> Parcours:
 
             Etape(
                 etape_id="mongodb",
+                logiciel="mongodb",
                 titre="MongoDB",
                 section="Bases non relationnelles et spécialisées",
                 essentiel=(
@@ -816,6 +869,7 @@ def get_parcours() -> Parcours:
 
             Etape(
                 etape_id="influxdb",
+                logiciel="influxdb",
                 titre="InfluxDB",
                 section="Bases non relationnelles et spécialisées",
                 essentiel=(
@@ -888,6 +942,7 @@ def get_parcours() -> Parcours:
             # ══════════════════════════════════════════════════════════════
             Etape(
                 etape_id="choisir",
+                logiciel="guide_bases",
                 titre="Choisir la bonne base pour une application",
                 section="Faire le bon choix",
                 essentiel=(
@@ -904,7 +959,7 @@ def get_parcours() -> Parcours:
                     "- les exigences de persistance et de sauvegarde ;\n"
                     "- **comment l'atteindre** : intégrée à son compose (le "
                     "plus simple), ou via le réseau `bdd` si vous préférez "
-                    "une base partagée — voir la section 2.\n\n"
+                    "une base partagée (deuxième page de ce guide).\n\n"
                     "Dans la bibliothèque, PostgreSQL est utilisé lorsque "
                     "l'application le demande ou lorsque c'est le choix "
                     "retenu pour la stack. Les autres bases sont "

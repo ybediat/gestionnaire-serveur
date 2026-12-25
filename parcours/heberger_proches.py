@@ -54,7 +54,7 @@ la seule étape de ce parcours qui exécute quelque chose — d'où un fake à �
 from __future__ import annotations
 
 from core.backup_sources import ArchiveSpec, SourceSauvegarde
-from core.parcours import BlocAColler, Commande, Etape, Parcours
+from core.parcours import BlocAColler, Commande, Etape, Logiciel, Parcours
 
 # ── Composes (affichés intégralement à l'utilisateur avant écriture) ──────────
 _COMPOSE_MUMBLE = """\
@@ -144,11 +144,44 @@ SPEC_BACKUP_MINECRAFT = SourceSauvegarde(
 )
 
 
+# Les fiches du catalogue : trois services, et le guide à lire avant de s'y mettre.
+_LOGICIELS = (
+    Logiciel(
+        "guide_proches", "Ce dont vous devenez responsable", rayon="Entre proches", guide=True,
+        accroche="À lire avant d'héberger les données de quelqu'un d'autre.",
+    ),
+    Logiciel(
+        "mumble", "Mumble", "Un salon vocal pour le groupe.",
+        "Entre proches", remplace="Le vocal de Discord, TeamSpeak",
+        besoins="Dockge en place, et le port 64738 ouvert sur la box",
+        acces="L'application Mumble, avec le mot de passe du salon",
+        mention="À déployer vous-même", mots="vocal voix audio jeu", avec=("sauvegardes",),
+    ),
+    Logiciel(
+        "gotosocial", "GoToSocial", "Une petite instance du fédiverse, compatible Mastodon.",
+        "Entre proches", remplace="Twitter, Facebook entre proches",
+        besoins="Dockge, un nom de domaine, et NPM ou Pangolin",
+        acces="Une application Mastodon, à votre adresse",
+        mention="Nom de domaine obligatoire", mots="mastodon reseau social fediverse",
+        avec=("sauvegardes",),
+    ),
+    Logiciel(
+        "minecraft", "Minecraft", "Un monde persistant, sur liste blanche.",
+        "Entre proches", remplace="Un Realm ou un serveur loué",
+        besoins="Dockge en place, et le port 25565 ouvert sur la box",
+        acces="Le jeu Minecraft, à l'adresse du serveur",
+        mention="À déployer vous-même", mots="jeu jouer realms", avec=("sauvegardes",),
+    ),
+)
+
+
 def get_parcours() -> Parcours:
     return Parcours(
         parcours_id="heberger_proches",
         titre="Héberger pour ses proches (discussion, fédiverse, jeu)",
         categorie="installation",
+        presentation="catalogue",
+        logiciels=_LOGICIELS,
         description=(
             "### Mettre son serveur au service de quelques proches\n\n"
             "Un serveur allumé en permanence peut faire bien plus que sauvegarder "
@@ -172,6 +205,7 @@ def get_parcours() -> Parcours:
             # ══ 1. Comprendre (manuelle) ═══════════════════════════════════════
             Etape(
                 etape_id="comprendre",
+                logiciel="guide_proches",
                 titre="Héberger pour dix, ce n'est pas ouvrir au public",
                 sous_titre="Trois familles de services",
                 section="Comprendre avant d'installer",
@@ -179,14 +213,14 @@ def get_parcours() -> Parcours:
                 optionnelle=True,
                 essentiel=(
                     "On distingue avant tout deux choses : héberger un service pour quelques "
-                    "proches qu'on connaît, et l'ouvrir à des inconnus. Ce parcours reste "
+                    "proches qu'on connaît, et l'ouvrir à des inconnus. On reste ici "
                     "dans le premier cas."
                 ),
                 explication=(
                     "**Pourquoi cette étape ?**\n\n"
                     "Partons d'un besoin concret : **discuter**, **jouer**, ou "
                     "**partager un espace commun** avec des proches. Trois familles "
-                    "de services y répondent, et ce parcours en prend un exemple de "
+                    "de services y répondent, et le catalogue en propose un exemple de "
                     "chaque :\n\n"
                     "1. **Communication** — un salon vocal (Mumble) ;\n"
                     "2. **[Fédiverse](lexique:fediverse)** — un petit réseau social "
@@ -194,12 +228,12 @@ def get_parcours() -> Parcours:
                     "3. **Jeu** — un serveur de jeu persistant (Minecraft).\n\n"
                     "**Trois niveaux d'ouverture à distinguer :**\n\n"
                     "- un service **fermé** : seuls les gens que vous invitez y "
-                    "entrent (c'est là que reste ce parcours) ;\n"
+                    "entrent (c'est là que s'arrête ce catalogue) ;\n"
                     "- un service **[fédéré](lexique:federation)** : fermé aux "
                     "inscriptions, mais qui **échange** avec d'autres serveurs "
                     "indépendants (le fédiverse) ;\n"
                     "- un service **public** : n'importe qui peut créer un compte. "
-                    "C'est un autre métier, volontairement hors de ce parcours.\n\n"
+                    "C'est un autre métier, volontairement hors de ce catalogue.\n\n"
                     "**Et Discord, Skype, WhatsApp ?** Ces services **ne "
                     "s'auto-hébergent pas** : ils appartiennent à une entreprise et "
                     "tournent sur ses serveurs. L'intérêt d'héberger soi-même, c'est "
@@ -207,13 +241,14 @@ def get_parcours() -> Parcours:
                     "c'est désormais **vous** qui tenez le service."
                 ),
                 bilan=(
-                    "Vous savez ce que ce parcours couvre — et ce qu'il laisse "
+                    "Vous savez ce que ces services couvrent — et ce qu'ils laissent "
                     "volontairement de côté. Voyons d'abord les prérequis."
                 ),
             ),
             # ══ 2. Prérequis (commandes) ═══════════════════════════════════════
             Etape(
                 etape_id="prerequis",
+                logiciel="guide_proches",
                 titre="Prérequis : domaine, NPM, ports",
                 optionnelle=True,
                 essentiel=(
@@ -223,7 +258,7 @@ def get_parcours() -> Parcours:
                 ),
                 explication=(
                     "**Pourquoi ?**\n\n"
-                    "Deux types de services cohabitent dans ce parcours, et ils "
+                    "Deux types de services cohabitent ici, et ils "
                     "n'ont pas les mêmes prérequis :\n\n"
                     "- **GoToSocial** est un service **web** : il lui faut un "
                     "[nom de domaine](lexique:nom-de-domaine) qui pointe vers votre "
@@ -278,6 +313,7 @@ def get_parcours() -> Parcours:
             # partir tant que celle-ci n'est pas cochée (mécanisme de la brique 12).
             Etape(
                 etape_id="responsabilites",
+                logiciel="guide_proches",
                 titre="Ce dont vous devenez responsable",
                 sous_titre="À lire et cocher avant d'installer",
                 type="manuelle",
@@ -309,8 +345,8 @@ def get_parcours() -> Parcours:
                     "service que vous ne comptez pas tenir au moins un an.\n"
                     "- **La modération.** En cercle fermé, elle se règle entre amis. "
                     "**Ouvert au public**, c'est un métier : signalements, spam, "
-                    "contenus illicites à traiter. C'est précisément pourquoi ce "
-                    "parcours reste fermé.\n"
+                    "contenus illicites à traiter. C'est précisément pourquoi ces "
+                    "services restent fermés.\n"
                     "- **Le cadre légal.** Héberger un service accessible à d'autres "
                     "fait de vous un hébergeur. En cercle privé le sujet reste "
                     "léger ; en public il devient réel. *Cette application informe, "
@@ -336,6 +372,7 @@ def get_parcours() -> Parcours:
             # l'utilisateur ne colle et déploie le compose dans Dockge.
             Etape(
                 etape_id="mumble_prep",
+                logiciel="mumble",
                 titre="Préparer le dossier de données de Mumble",
                 section="Installer les services",
                 optionnelle=True,
@@ -377,6 +414,7 @@ def get_parcours() -> Parcours:
             # ══ 4. Mumble (commandes, optionnelle) ═════════════════════════════
             Etape(
                 etape_id="mumble",
+                logiciel="mumble",
                 titre="Mumble : un salon vocal pour le groupe",
                 type="manuelle",
                 optionnelle=True,
@@ -384,7 +422,7 @@ def get_parcours() -> Parcours:
                 essentiel=(
                     "On installe Mumble, un salon vocal pour le groupe : un seul conteneur, "
                     "très peu de ressources, protégé par un mot de passe. Votre premier "
-                    "déploiement à la main dans Dockge (faites d'abord l'étape précédente)."
+                    "déploiement à la main dans Dockge (préparez d'abord son dossier)."
                 ),
                 explication=(
                     "**À quoi ça sert ?** Un **serveur vocal** pour parler à "
@@ -399,7 +437,7 @@ def get_parcours() -> Parcours:
                     "voix — pas de texte persistant, pas de partage d'écran. Pour un "
                     "groupe qui veut tout ça, il faudra un autre outil, plus lourd.\n\n"
                     "**L'accès est protégé par un mot de passe** (`serverpassword` "
-                    "dans le compose ci-dessous, généré pour vous) : c'est lui qui "
+                    "dans le compose de l'onglet « À coller », généré pour vous) : c'est lui qui "
                     "garde le salon fermé. Communiquez-le à vos proches par un canal "
                     "sûr — il est lisible dans le compose que vous allez coller.\n\n"
                     "Le conteneur **publie directement le port 64738** (TCP **et** "
@@ -445,6 +483,7 @@ def get_parcours() -> Parcours:
             # ══ 5. GoToSocial (commandes, optionnelle) ═════════════════════════
             Etape(
                 etape_id="gotosocial",
+                logiciel="gotosocial",
                 titre="GoToSocial : une petite instance du fédiverse",
                 type="manuelle",
                 optionnelle=True,
@@ -540,6 +579,7 @@ def get_parcours() -> Parcours:
             # ══ 6. Minecraft (commandes, optionnelle) ══════════════════════════
             Etape(
                 etape_id="minecraft",
+                logiciel="minecraft",
                 titre="Minecraft : un autre univers",
                 type="manuelle",
                 optionnelle=True,
@@ -552,11 +592,11 @@ def get_parcours() -> Parcours:
                 explication=(
                     "**À quoi ça sert ?** Héberger un **monde Minecraft persistant** "
                     "auquel vos proches se connectent directement. C'est "
-                    "volontairement la dernière étape : on passe des services de "
+                    "volontairement à part : on passe des services de "
                     "discussion à un tout autre usage du serveur.\n\n"
                     "**Ce que ça remplace :** un serveur Minecraft loué chez un "
                     "hébergeur de jeu.\n\n"
-                    "**Ce que ça coûte :** le plus gourmand du parcours — la "
+                    "**Ce que ça coûte :** le plus gourmand des trois — la "
                     "consommation CPU/RAM grimpe avec le nombre de joueurs et la "
                     "taille du monde (d'où `MEMORY=2G` par défaut, à ajuster). Le "
                     "serveur doit rester allumé pour que le jeu soit jouable.\n\n"
@@ -571,7 +611,7 @@ def get_parcours() -> Parcours:
                     "garde le serveur fermé — remplacez par les pseudos de vos "
                     "proches.\n\n"
                     "Le **monde** vit dans le [volume](lexique:volume) `./data` : "
-                    "c'est une donnée à sauvegarder (étape suivante). Le conteneur "
+                    "c'est une donnée à sauvegarder. Le conteneur "
                     "**publie directement le port 25565** — pas de réglage de "
                     "pare-feu ici, seule la redirection box reste à poser.\n\n"
                     "**Dans Dockge :** créez une stack `minecraft`, collez le bloc "
@@ -620,6 +660,7 @@ def get_parcours() -> Parcours:
             # ══ 7. Sauvegardes (manuelle) ══════════════════════════════════════
             Etape(
                 etape_id="sauvegardes",
+                logiciel="guide_proches",
                 titre="Sauvegarder les données de vos proches",
                 section="Tenir le service dans la durée",
                 type="manuelle",
@@ -658,12 +699,13 @@ def get_parcours() -> Parcours:
             # ══ 8. Bilan (manuelle) ════════════════════════════════════════════
             Etape(
                 etape_id="bilan",
+                logiciel="guide_proches",
                 titre="Bilan : inviter, et la question du public",
                 type="manuelle",
                 optionnelle=True,
                 essentiel=(
                     "On fait le point : ce qui tourne, comment inviter un proche, et pourquoi"
-                    " ouvrir au public reste hors de ce parcours."
+                    " ouvrir au public reste hors de ce catalogue."
                 ),
                 explication=(
                     "**Ce que vous avez mis en place :** un salon vocal (Mumble), "
@@ -683,7 +725,7 @@ def get_parcours() -> Parcours:
                     "passe par 80/443 via NPM). La fiche [Rendre son serveur "
                     "accessible depuis Internet](fiche:usage_box) détaille tout ça.\n\n"
                     "**Et si je voulais ouvrir au public ?** C'est une autre étape, "
-                    "**volontairement hors de ce parcours**. Passer de « quelques "
+                    "**volontairement hors de ce catalogue**. Passer de « quelques "
                     "proches » à « tout le monde » implique la modération de "
                     "signalements, un cadre légal réel, une disponibilité attendue et "
                     "une montée en charge — l'affaire d'un hébergeur, plus d'un "

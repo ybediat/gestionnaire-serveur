@@ -39,3 +39,13 @@ FAMILLES_PARCOURS = {
     ),
     "proteger": ("sauvegarde_distante", "coffre_hors_site"),
 }
+
+# Rayons du catalogue de logiciels, dans l'ordre d'affichage. Un logiciel dit
+# lui-même son rayon (`Logiciel.rayon`) : un nom absent d'ici crée quand même son
+# rayon, placé à la fin, juste avant « Autres ». Il n'y a donc rien à écrire ici
+# pour ajouter un rayon, seulement pour choisir sa place.
+RAYONS = (
+    "Fichiers et cloud", "Documents et écriture", "Films et musique", "Entre proches",
+    "Site web et newsletters", "Outils du serveur", "Bases de données",
+    "Outils pour les bases",
+)

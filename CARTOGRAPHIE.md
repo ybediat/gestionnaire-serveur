@@ -199,6 +199,7 @@ donnée**. Lire [`parcours/GUIDE.md`](parcours/GUIDE.md) avant d'y écrire quoi 
 |---|---|
 | Moteur : étapes idempotentes, `verifier()`, jetons, sudo, enchaînement | `core/parcours.py` |
 | Page qui déroule un parcours (connexion SSH dédiée, actions spéciales) | `modules/installation.py` |
+| Catalogue de logiciels : rayons, recherche, fiches (parcours en présentation « catalogue ») | `core/catalogue_logiciels.py`, `ui/catalogue_logiciels.py`, `modules/catalogue_parcours.py` |
 | Simulation à état des parcours | `core/parcours_fake.py` (+ `FAKE_ETAT` / `FAKE_CHECKS` dans chaque parcours) |
 | Registre des parcours | `parcours/__init__.py` (`PARCOURS_IDS`) |
 | Modèle commenté à copier | `parcours/demo.py` |
@@ -266,7 +267,7 @@ le coffre.
 |---|---|
 | **une page** | `modules/<nom>.py` exposant `get_page() -> PageDef` + son id dans `MODULE_IDS` (`ui/main_window.py`) |
 | **un parcours ou une fiche** | `parcours/<id>.py` + son id dans `PARCOURS_IDS` — lire `parcours/GUIDE.md`, copier `demo.py` |
-| **un logiciel au catalogue** | `parcours/catalogue.py` (une étape) |
+| **un logiciel au catalogue** | `parcours/catalogue.py` (son étape + sa fiche `Logiciel`, cf. `parcours/GUIDE.md`) |
 | **une règle d'audit** | `regles_audit.py` (donnée) ; un parseur nouveau va dans `core/diagnostic.py` |
 | **un symptôme de dépannage** | `diagnostics.py` (donnée) |
 | **une requête SQL expliquée** | `postgres_fiches.py` |

@@ -95,6 +95,7 @@ from common_styles import (
 from core import authelia, chemins_serveur, pangolin, reseaux
 from core import choix_voie as cv
 from core import bibliotheque_parcours as bp
+from core import catalogue_logiciels as cl
 from core import etat_parcours as ep
 from core.bibliotheque_parcours import hote_normalise
 from ui.etat_parcours_magasin import MagasinEtatParcours
@@ -181,6 +182,7 @@ from core.docker_api import parse_docker_ps
 from core.parcours_fake import FakeParcoursSsh
 from core.presentation_etape import (
     PASTILLE_CONFIRMATION,
+    PASTILLE_FACULTATIVE,
     Enchainement,
     agencement,
     barre_action,
@@ -194,8 +196,10 @@ from core.presentation_etape import (
     titre_sans_numero,
 )
 from core.ssh import FakeSshService, _Runnable, make_ssh_service
+from modules.catalogue_parcours import CatalogueParcours
 from modules.coffre_parcours import ActionsCoffre
 from custom_widgets import SegmentedSwitch
+from ui.cartes import CarteCliquable, GrilleCartes
 from ui.champ_emplacement import ChampEmplacement, demander_emplacement
 
 # Dossier de réception choisi avant la règle unique des emplacements (22/12/2026),
@@ -253,6 +257,7 @@ _ONGLET_POURQUOI, _ONGLET_COMMANDES, _ONGLET_BLOCS, _ONGLET_PLUS_LOIN, _ONGLET_E
 _ROLES_BARRE = (
     "arreter_enchainement", "arreter", "decocher", "passer", "echec_manuelle", "copier_bilan",
     "lire_aide", "verifier", "executer", "reessayer", "cocher", "suivant",
+    "voir_app", "ouvrir_parcours", "retour_fiche",      # fiches du catalogue
 )
 # Style Qt de chaque style de bouton de la barre : un seul bouton plein.
 _STYLE_BOUTON_BARRE = {
@@ -1107,16 +1112,6 @@ class _LabelCliquable(_LabelElide):
         super().mousePressEvent(event)
 
 
-def _style_carte_biblio(nom: str, mise_en_avant: bool) -> str:
-    """Carte de la bibliothèque : liseré d'accent au survol et au focus clavier."""
-    bordure = COLORS["primary"] if mise_en_avant else COLORS["border"]
-    return (
-        f"#{nom} {{ background:{COLORS['card_bg']}; border:1px solid {bordure}; "
-        f"border-radius:{RADIUS}px; }}"
-        f"#{nom} QLabel {{ border:none; background:transparent; }}"
-    )
-
-
 def _style_pastille_avancement(avancement: str) -> str:
     """« En cours » / « Fait » / « Pas commencé » : fond doux, texte franc."""
     fond, texte = {
@@ -1138,7 +1133,7 @@ def _style_mention_discrete() -> str:
     )
 
 
-class _CarteParcours(QFrame):
+class _CarteParcours(CarteCliquable):
     """Une carte de la bibliothèque des parcours (24/12/2026) : titre sans
     numéro, accroche, avancement, barre par chapitre, nombre d'étapes.
 
@@ -1146,26 +1141,15 @@ class _CarteParcours(QFrame):
     Espace) : elle émet `ouvrir(parcours_id)`, la page ouvre l'écran d'étape.
     """
 
-    ouvrir = Signal(str)
     # « Vérifier » (cartes de « Monter son serveur ») : la page vérifie tout le parcours.
     verifier = Signal(str)
-    _NOM = "carteBiblio"
 
     def __init__(self, parcours, *, numero: int = 0, deux_serveurs: bool = False,
                  avec_verifier: bool = False, parent=None):
-        super().__init__(parent)
+        titre = bp.titre_carte(parcours)
+        super().__init__(parcours.parcours_id, titre, parent)
         self.parcours = parcours
         self.parcours_id = parcours.parcours_id
-        self.filtree = False            # masquée par la recherche
-        self._mise_en_avant = False
-        titre = bp.titre_carte(parcours)
-        self.setObjectName(self._NOM)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setAccessibleName(titre)
-        self.setToolTip(f"Ouvrir « {titre} »")
-        # Hauteur libre : les cartes d'une même rangée prennent la même hauteur.
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
         v = QVBoxLayout(self)
         v.setContentsMargins(PAD_H, GAP, PAD_H, GAP)
@@ -1259,40 +1243,6 @@ class _CarteParcours(QFrame):
         """Page étroite : l'accroche se retire, la carte garde l'essentiel."""
         self._lbl_accroche.setVisible(not compacte)
 
-    def _poser_style(self) -> None:
-        self.setStyleSheet(_style_carte_biblio(self._NOM, self._mise_en_avant or self.hasFocus()))
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
-        if event.button() == Qt.LeftButton:
-            event.accept()
-            self.ouvrir.emit(self.parcours_id)
-            return
-        super().mousePressEvent(event)
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
-            self.ouvrir.emit(self.parcours_id)
-            return
-        super().keyPressEvent(event)
-
-    def enterEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
-        self._mise_en_avant = True
-        self._poser_style()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
-        self._mise_en_avant = False
-        self._poser_style()
-        super().leaveEvent(event)
-
-    def focusInEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
-        super().focusInEvent(event)
-        self._poser_style()
-
-    def focusOutEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
-        super().focusOutEvent(event)
-        self._poser_style()
-
 
 class _PastilleFiche(QPushButton):
     """Une fiche d'usage, en pastille légère : son titre, l'accroche en bulle.
@@ -1312,49 +1262,6 @@ class _PastilleFiche(QPushButton):
             f"QPushButton:hover {{ border-color:{COLORS['primary']}; color:{COLORS['primary']}; }}"
             f"QPushButton:focus {{ border-color:{COLORS['border_focus']}; }}"
         )
-
-
-class _GrilleCartes(QWidget):
-    """Grille de cartes dont le nombre de colonnes suit la largeur disponible
-    (`core.bibliotheque_parcours.colonnes_grille`) ; les cartes filtrées par la
-    recherche sortent de la grille sans laisser de trou."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._grille = QGridLayout(self)
-        self._grille.setContentsMargins(0, 0, 0, 0)
-        self._grille.setSpacing(GAP)
-        self._cartes: list = []
-        self._cle = None
-
-    def ajouter(self, carte) -> None:
-        self._cartes.append(carte)
-        self._grille.addWidget(carte, 0, len(self._cartes) - 1)
-
-    def elements(self) -> list:
-        return list(self._cartes)
-
-    def poser(self, force: bool = False) -> None:
-        visibles = [c for c in self._cartes if not c.filtree]
-        colonnes = bp.colonnes_grille(self.width(), len(visibles))
-        cle = (colonnes, tuple(c.parcours_id for c in visibles))
-        if cle == self._cle and not force:
-            return
-        self._cle = cle
-        for carte in self._cartes:
-            self._grille.removeWidget(carte)
-        for i in range(self._grille.columnCount()):
-            self._grille.setColumnStretch(i, 0)
-        for rang, carte in enumerate(visibles):
-            self._grille.addWidget(carte, rang // colonnes, rang % colonnes)
-        for i in range(colonnes):
-            self._grille.setColumnStretch(i, 1)
-        for carte in self._cartes:
-            carte.setVisible(not carte.filtree)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 — nom imposé par Qt
-        super().resizeEvent(event)
-        self.poser()
 
 
 # Étapes qui coupent la connexion SSH par mot de passe (parcours Base saine).
@@ -1428,6 +1335,8 @@ class InstallationPage(QWidget):
         # courant est celui qu'on a ouvert depuis une carte ("" : aucun encore).
         self._catalogue = {charge[0].parcours_id: charge[0] for charge in self._parcours_charges}
         self._parcours_id_courant = ""
+        # Les parcours présentés en catalogue : une vitrine, une fiche par logiciel.
+        self._cat = CatalogueParcours(self)
         # Ce que la page a appris pendant la session, par parcours (moteurs
         # successifs) : la progression des cartes (`resume_parcours`).
         self._etats_memoire: dict[str, dict] = {}
@@ -1474,6 +1383,12 @@ class InstallationPage(QWidget):
         tete = QHBoxLayout(self._tete_page)
         tete.setContentsMargins(0, 0, 0, 0)
         tete.setSpacing(GAP)
+        self._btn_bibliotheque = QPushButton("‹ Parcours")
+        apply_button_style_to_widget(self._btn_bibliotheque, "secondary")
+        self._btn_bibliotheque.setToolTip("Revenir à la bibliothèque des parcours")
+        self._btn_bibliotheque.clicked.connect(self._fermer_catalogue)
+        tete.addWidget(self._btn_bibliotheque)
+        self._btn_bibliotheque.setVisible(False)
         titre = QLabel("Installation & guides")
         apply_title_style_to_label(titre, "main")
         tete.addWidget(titre)
@@ -1483,10 +1398,6 @@ class InstallationPage(QWidget):
         self._recherche.setClearButtonEnabled(True)
         self._recherche.setMinimumWidth(180)
         self._recherche.setMaximumWidth(360)
-        self._recherche.setToolTip(
-            "Cherche dans le titre et la présentation de chaque parcours, sans tenir "
-            "compte des accents ni des majuscules."
-        )
         self._recherche.textChanged.connect(self._filtrer_bibliotheque)
         tete.addWidget(self._recherche, 1)
         layout.addWidget(self._tete_page)
@@ -1507,11 +1418,26 @@ class InstallationPage(QWidget):
         # Sur « Dérouler », le titre de la page s'efface : la barre du parcours
         # porte déjà le titre du parcours, et la lecture gagne une ligne.
         self._stack_principal.currentChanged.connect(self._placer_titre_page)
+        self._placer_titre_page()
 
         self._maj_disponibilite()
 
     def _placer_titre_page(self, _index: int = 0) -> None:
-        """Titre et recherche : sur la bibliothèque, masqués sur « Dérouler »."""
+        """Titre et recherche : sur la bibliothèque et le catalogue, masqués sur
+        « Dérouler ». Le même champ cherche dans l'une ou dans l'autre."""
+        catalogue = self._cat.ouverte
+        self._btn_bibliotheque.setVisible(catalogue)
+        self._titre_page.setText("Catalogue" if catalogue else "Installation & guides")
+        self._recherche.setPlaceholderText(
+            "Un logiciel, un besoin, ou ce qu'il remplace : Spotify, Doodle…" if catalogue
+            else "Chercher un parcours, un logiciel ou une fiche…"
+        )
+        self._recherche.setToolTip(
+            "Cherche dans tout le catalogue : nom, usage, et ce que le logiciel remplace."
+            if catalogue else
+            "Cherche dans le titre et la présentation de chaque parcours, sans tenir "
+            "compte des accents ni des majuscules."
+        )
         self._tete_page.setVisible(
             self._stack_principal.currentWidget() is not self._page_derouler
         )
@@ -1538,12 +1464,18 @@ class InstallationPage(QWidget):
         v.addWidget(self._bandeau)
 
         self._zone_biblio = ZoneDefilante()
-        v.addWidget(self._zone_biblio, 1)
+        # Sous le même bandeau de connexion : la bibliothèque, ou le catalogue.
+        self._pile_biblio = DynamicStackedWidget()
+        self._pile_biblio.addWidget(self._zone_biblio)
+        self._pile_biblio.addWidget(self._cat.construire_vitrine())
+        v.addWidget(self._pile_biblio, 1)
         contenu = self._zone_biblio.nouveau_contenu(marges=(0, 0, 0, GAP), espacement=GAP_LG)
 
         rangees = bp.ranger_parcours(
             [charge[0] for charge in self._parcours_charges], fake=self._fake
         )
+        # Une seule carte pour tous les parcours présentés en catalogue.
+        rangees = cl.regrouper_familles(rangees, self._cat.vitrine_parcours)
         self._cartes_biblio: list = []      # toutes les cartes (avancement à jour)
         self._carte_reprendre = self._build_carte_reprendre()
         contenu.addWidget(self._carte_reprendre)
@@ -1663,7 +1595,7 @@ class InstallationPage(QWidget):
             section.grille = None
             section.elements = elements
         else:
-            grille = _GrilleCartes(section)
+            grille = GrilleCartes(section)
             for parcours in parcours_liste:
                 carte = _CarteParcours(
                     parcours, deux_serveurs=bp.est_multicible(parcours), parent=grille
@@ -2017,6 +1949,8 @@ class InstallationPage(QWidget):
         """Où en est un parcours : l'état rangé sur le serveur, remplacé par ce
         que la page a constaté pendant la session."""
         pid = parcours.parcours_id
+        if pid == cl.ID_VITRINE:
+            return self._cat.resume()
         return bp.resume_parcours(
             parcours, self._etats_affiches_parcours(pid),
             voie_memorisee(self._config, parcours),
@@ -2043,7 +1977,12 @@ class InstallationPage(QWidget):
         if etat is not None and etat != Etat.NON_VERIFIEE:
             return etat
         valeur = ep.valeurs_rangees(self._magasin.etat(), self._parcours_id_courant).get(etape_id)
-        return ep.etat_depuis_valeur(valeur) or etat or Etat.NON_VERIFIEE
+        rappel = ep.etat_depuis_valeur(valeur)
+        if rappel is None and self._cat.mode_fiche():
+            # « Pas installé » ne se range pas : le constat de la session le dit,
+            # même si le moteur a changé depuis « Vérifier ce qui est installé ».
+            rappel = self._etats_memoire.get(self._parcours_id_courant, {}).get(etape_id)
+        return rappel or etat or Etat.NON_VERIFIEE
 
     def _vient_du_souvenir(self, etape_id: str) -> bool:
         etat = self._engine.etat(etape_id) if self._engine is not None else Etat.NON_VERIFIEE
@@ -2078,6 +2017,7 @@ class InstallationPage(QWidget):
         if cible_changee:
             # Ce que la session a constaté valait pour l'ANCIEN serveur.
             self._etats_memoire.clear()
+            self._cat.oublier_verification()
 
     def recharger_donnees_locales(self) -> None:
         """Le profil a été relu sur le serveur (autre PC) : état réaffiché."""
@@ -2105,6 +2045,7 @@ class InstallationPage(QWidget):
             _style_pastille_liste(pastille, self._etat_affiche(eid))
         self._maj_progression_affichee()
         if self._etape_courante:
+            self._cat.maj_fiche()
             self._maj_detail_boutons()
 
     def _maj_progression_affichee(self) -> None:
@@ -2112,7 +2053,7 @@ class InstallationPage(QWidget):
         parcours = self._parcours_courant()
         if parcours is None:
             return
-        if self._engine is not None:
+        if self._engine is not None and self._cat.fiche is None:
             visibles = self._engine.etapes_visibles()
         else:
             visibles = self._etapes_affichees(parcours[0])
@@ -2140,6 +2081,7 @@ class InstallationPage(QWidget):
             return
         for carte in self._cartes_biblio:
             carte.maj(self._resume(carte.parcours))
+        self._cat.maj_vitrine()
         self._maj_carte_reprendre()
         self._maj_bandeau()
 
@@ -2175,6 +2117,9 @@ class InstallationPage(QWidget):
         « Reprendre ») — seulement quand une connexion vise un serveur."""
         if not self._parcours_id_courant or not self.is_connected():
             return
+        if self._cat.fiche is None and cl.est_catalogue(
+                self._catalogue.get(self._parcours_id_courant)):
+            return      # vérification du catalogue : aucune fiche n'est lue
         repere = bp.repere_reprise(
             self._in_host.text().strip(), self._parcours_id_courant, self._etape_courante or ""
         )
@@ -2205,6 +2150,11 @@ class InstallationPage(QWidget):
     # ------------------------------------------------- recherche, agencement
     def _filtrer_bibliotheque(self, *_args) -> None:
         requete = self._recherche.text()
+        # Tenue à jour même cachée : « Spotify » tapé dans la bibliothèque, puis
+        # un clic sur la carte du catalogue, y montre déjà Navidrome.
+        self._cat.vitrine.chercher(requete)
+        if self._cat.ouverte:
+            return
         trouves = 0
         for section in [*self._sections.values()]:
             for element in section.elements:
@@ -2227,6 +2177,7 @@ class InstallationPage(QWidget):
         une recherche, toutes les familles qui ont un résultat restent visibles."""
         if not hasattr(self, "_rangee_sections"):
             return
+        self._cat.agencer_vitrine(self.width())
         ag = bp.agencement_bibliotheque(self.width())
         recherche = bool(self._recherche.text().strip())
         self._maj_bandeau()
@@ -2509,7 +2460,16 @@ class InstallationPage(QWidget):
         self._slot_rail = QVBoxLayout(self._colonne_rail)
         self._slot_rail.setContentsMargins(0, 0, 0, 0)
         corps.addWidget(self._colonne_rail)
+        # « En bref » d'une fiche du catalogue : à droite sur une page large,
+        # sous le texte d'introduction sinon (un seul panneau, déplacé).
+        self._faits, self._bloc_avant, self._bloc_apres = self._cat.construire_fiche()
         corps.addWidget(self._build_colonne_centre(), 1)
+        self._colonne_faits = _ColonneLaterale(_LARGEUR_LEXIQUE)
+        self._slot_faits_droite = QVBoxLayout(self._colonne_faits)
+        self._slot_faits_droite.setContentsMargins(0, 0, 0, 0)
+        self._slot_faits_droite.addStretch(1)
+        corps.addWidget(self._colonne_faits)
+        self._colonne_faits.setVisible(False)
         # Colonne du lexique (page très large) : montrée seulement quand une
         # définition est ouverte, pour ne pas voler de largeur à la lecture.
         self._colonne_lexique = _ColonneLaterale(_LARGEUR_LEXIQUE)
@@ -2584,7 +2544,7 @@ class InstallationPage(QWidget):
         self._btn_preparer = QPushButton("‹ Parcours")
         apply_button_style_to_widget(self._btn_preparer, "secondary")
         self._btn_preparer.setToolTip("Revenir à la bibliothèque des parcours")
-        self._btn_preparer.clicked.connect(self._aller_bibliotheque)
+        self._btn_preparer.clicked.connect(self._retour_ecran_etape)
         h.addWidget(self._btn_preparer)
 
         self._lbl_titre_parcours = _LabelElide()
@@ -2940,6 +2900,7 @@ class InstallationPage(QWidget):
             etiquette.setMinimumHeight(22)
             etiquette.setAlignment(Qt.AlignVCenter)
         lv.addWidget(rangee)
+        self._rangee_pastilles = rangee
 
         # ── Bilan (réussie / déjà en place) : la phrase complète, en encadré de
         # réussite, en tête de lecture. Remplace la fenêtre surgissante d'avant :
@@ -2972,6 +2933,15 @@ class InstallationPage(QWidget):
             _STYLE_ZONE_MARKDOWN.replace("font-size:14px", f"font-size:{FONT_PT_MOYEN}px")
         )
         lv.addWidget(self._essentiel_expl)
+
+        # ── Fiche du catalogue : « en bref », puis ce qu'il faut faire avant.
+        self._slot_faits_texte = QVBoxLayout()
+        self._slot_faits_texte.setContentsMargins(0, 0, 0, 0)
+        self._slot_faits_texte.addWidget(self._faits)
+        lv.addLayout(self._slot_faits_texte)
+        self._faits.setVisible(False)
+        lv.addWidget(self._bloc_avant)
+        self._bloc_avant.setVisible(False)
 
         # ── Onglets à la place des cartes repliables empilées. Barre d'onglets +
         # pile dont la hauteur suit l'onglet affiché : pas de défilement dans le
@@ -3017,6 +2987,9 @@ class InstallationPage(QWidget):
         self._onglets_contenu: dict[int, str] = {}        # rempli par `_maj_detail`
         lv.addWidget(self._onglets)
         lv.addWidget(self._pile_onglets)
+        # ── Fiche du catalogue : les compléments du logiciel.
+        lv.addWidget(self._bloc_apres)
+        self._bloc_apres.setVisible(False)
         lv.addStretch(1)
 
         # Tous les textes pédagogiques passent leurs liens par la page : les
@@ -3038,6 +3011,12 @@ class InstallationPage(QWidget):
         h_enveloppe = QHBoxLayout(enveloppe)
         h_enveloppe.setContentsMargins(0, 0, 0, 0)
         h_enveloppe.addWidget(contenu, 1)
+        # Fiche du catalogue, sans rail : la lecture se cale à gauche, sinon elle
+        # sauterait d'un bord à l'autre entre une fiche et ses compléments.
+        self._cale_lecture = QWidget()
+        self._cale_lecture.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        h_enveloppe.addWidget(self._cale_lecture)
+        self._cale_lecture.setVisible(False)
         return enveloppe
 
     def _poser_onglets(self, onglets: list[tuple[int, str]]) -> None:
@@ -3159,6 +3138,8 @@ class InstallationPage(QWidget):
         )
 
     def _sur_bouton_barre(self, role: str) -> None:
+        if self._cat.sur_bouton(role):
+            return
         if role == "passer":
             self._passer_courante()
         elif role == "echec_manuelle":
@@ -3264,6 +3245,10 @@ class InstallationPage(QWidget):
         if not hasattr(self, "_rail"):
             return
         ag = agencement(self.width())
+        # Fiche d'un logiciel : ni rail ni progression, ses étapes sont listées
+        # dans la page. Guide du catalogue : le déroulé, sans gestes groupés.
+        catalogue = self._cat.fiche is not None
+        fiche = self._cat.mode_fiche()
 
         # Rail : colonne de gauche, ou tiroir.
         if ag.rail and self._rail.parent() is not self._colonne_rail:
@@ -3273,13 +3258,29 @@ class InstallationPage(QWidget):
         elif not ag.rail and self._rail.parent() is self._colonne_rail:
             self._slot_rail.removeWidget(self._rail)
             self._slot_tiroir.addWidget(self._rail)
-        self._colonne_rail.setVisible(ag.rail)
-        self._btn_etapes.setVisible(not ag.rail)
-        self._lbl_prog.setVisible(ag.rail)
+        self._colonne_rail.setVisible(ag.rail and not fiche)
+        self._btn_etapes.setVisible(not ag.rail and not fiche)
+        self._lbl_prog.setVisible(ag.rail and not fiche)
+        self._barre_progression.setVisible(not fiche)
+        self._cale_lecture.setVisible(fiche)
+        self._btn_precedent.setVisible(not fiche)
+        self._btn_suivant.setVisible(not fiche)
 
         # Barre du haut : sur une page étroite, deux actions passent dans « ⋯ ».
-        self._btn_tout.setVisible(ag.barre_complete)
-        self._btn_enchainer.setVisible(ag.barre_complete)
+        # Jamais « Enchaîner » dans un catalogue : il installerait tout le menu.
+        self._btn_tout.setVisible(ag.barre_complete and not catalogue)
+        self._btn_enchainer.setVisible(ag.barre_complete and not catalogue)
+        self._btn_menu.setVisible(not catalogue)
+
+        # « En bref » d'une fiche : à droite dès que la page a sa largeur de rail.
+        if ag.rail and self._faits.parent() is not self._colonne_faits:
+            self._slot_faits_texte.removeWidget(self._faits)
+            self._slot_faits_droite.insertWidget(0, self._faits)
+        elif not ag.rail and self._faits.parent() is self._colonne_faits:
+            self._slot_faits_droite.removeWidget(self._faits)
+            self._slot_faits_texte.addWidget(self._faits)
+        self._faits.set_compact(not ag.rail)
+        self._colonne_faits.setVisible(ag.rail and self._cat.sur_principale())
 
         # Lexique : à droite (page très large) ou au-dessus de la barre d'action.
         panneau = self._panneau_lexique
@@ -3383,7 +3384,7 @@ class InstallationPage(QWidget):
         return None
 
     # ------------------------------------------------- contrat set_params
-    def set_params(self, parcours_id: str = "", **_ignore):
+    def set_params(self, parcours_id: str = "", logiciel: str = "", **_ignore):
         """Ouvre un parcours donné (lien « Guide » d'une autre page, brique 25).
 
         `main_window._open_page` appelle cette méthode quand une page ouvre
@@ -3391,15 +3392,28 @@ class InstallationPage(QWidget):
         (`open_page("installation", parcours_id="usage_npm")`). Id inconnu →
         aucun changement, jamais d'erreur. Le parcours s'ouvre sur l'écran
         d'étape — en lecture tant que la connexion n'est pas prête.
+
+        `logiciel` : pour un parcours présenté en catalogue, la fiche à ouvrir
+        (« paperless » depuis la page Services) ; inconnu → le catalogue.
         """
-        if not parcours_id or parcours_id not in self._catalogue:
-            return
-        self._ouvrir_parcours(parcours_id)
+        cle = f"{parcours_id}/{logiciel}"
+        if logiciel and any(f.cle == cle for f in self._cat.fiches):
+            self._cat.ouvrir_fiche(cle)
+        elif parcours_id in self._catalogue or parcours_id == cl.ID_VITRINE:
+            self._ouvrir_parcours(parcours_id)
 
     def _ouvrir_parcours(self, parcours_id: str, etape_id: str = "") -> None:
         """Clic sur une carte (ou « Reprendre ») : l'écran d'étape du parcours,
-        à `etape_id` si donnée, sinon là où on en était."""
+        à `etape_id` si donnée, sinon là où on en était. Un parcours présenté en
+        catalogue ouvre le catalogue, ou la fiche de cette étape."""
+        if self._cat.ouvrir_lien(parcours_id, etape_id):
+            return
+        # Quitter le catalogue AVANT : la liste des étapes se construit selon la
+        # fiche ouverte. Refusé (une commande tourne) : on y reste.
+        fiche, ouverte = self._cat.fiche, self._cat.ouverte
+        self._cat.quitter()
         if not self._choisir_parcours(parcours_id):
+            self._cat.fiche, self._cat.ouverte = fiche, ouverte
             return
         parcours = self._catalogue[parcours_id]
         if etape_id and any(e.etape_id == etape_id for e in parcours.etapes):
@@ -3775,6 +3789,7 @@ class InstallationPage(QWidget):
             self._lbl_conn.setText(etat)
             self._lbl_conn.setStyleSheet(f"color:{COLORS['danger']};")
             self._sudo_pw_par_cible.pop("primaire", None)
+            self._cat.verification_finie(self._parcours_id_courant, "connexion au serveur perdue")
         elif etat == "déconnecté":
             self._lbl_conn.setText("Déconnecté")
             self._lbl_conn.setStyleSheet(f"color:{COLORS['text_secondary']};")
@@ -4048,7 +4063,9 @@ class InstallationPage(QWidget):
         if self._verifier_apres_moteur == parcours.parcours_id:
             # « Vérifier » demandé depuis une carte avant que le moteur existe.
             self._verifier_apres_moteur = ""
-            QTimer.singleShot(0, self._tout_verifier)
+            # Le catalogue enchaîne les siens sans rien demander entre deux.
+            QTimer.singleShot(0, self._cat.relancer_verification if self._cat.en_verification
+                              else self._tout_verifier)
         # Regarder (sans sudo, lecture seule) si une voie est déjà installée sur
         # ce serveur : mise en avant dans le carrefour, ou alerte si ce n'est pas
         # la voie retenue (choix d'un essai précédent, par exemple).
@@ -4071,6 +4088,9 @@ class InstallationPage(QWidget):
         """Tronc commun + étapes de la voie choisie (toutes, sans embranchement).
         Même règle que le moteur (`core.parcours.etapes_de_la_voie`), utilisable
         avant la connexion, quand le moteur n'existe pas encore."""
+        fiche = self._cat.etapes(parcours)
+        if fiche is not None:
+            return fiche
         return etapes_de_la_voie(parcours, self._voie_affichee(parcours))
 
     def _maj_carte_voie(self, parcours) -> None:
@@ -4281,7 +4301,7 @@ class InstallationPage(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(1)
 
-        titre = QLabel(etape.titre)
+        titre = QLabel(self._cat.presentee(etape).titre)
         titre.setWordWrap(True)
         titre.setStyleSheet(f"color:{COLORS['text_primary']}; font-weight:500;")
         v.addWidget(titre)
@@ -4389,8 +4409,8 @@ class InstallationPage(QWidget):
         charge = next(
             (c for c in self._parcours_charges if c[0].parcours_id == parcours_id), None
         )
-        if charge is None:
-            return
+        if charge is None or self._cat.ouvrir_lien(parcours_id):
+            return      # lien vers le catalogue : il s'ouvre lui-même
         if self._fenetre_fiche is None:
             self._fenetre_fiche = FenetreFiche(self)
         self._fenetre_fiche.afficher(charge[0], self._jetons_lecture())
@@ -4775,6 +4795,16 @@ class InstallationPage(QWidget):
 
     def _maj_detail(self, etape):
         """Remplit la page de lecture pour l'étape sélectionnée."""
+        if self._cat.fiche is not None:
+            # Fiche du catalogue : le nom du logiciel en titre, le retour adapté.
+            etape = self._cat.presentee(etape)
+            self._lbl_titre_parcours.setText(self._cat.titre_barre())
+        self._btn_preparer.setText(self._cat.libelle_retour())
+        self._btn_preparer.setToolTip(
+            "Revenir à la bibliothèque des parcours" if self._cat.fiche is None
+            else "Revenir à la page précédente")
+        self._cat.maj_fiche()
+        self._appliquer_agencement()
         self._detail_titre.setText(etape.titre)
 
         expl = self._substituer(etape, etape.explication)
@@ -4820,9 +4850,14 @@ class InstallationPage(QWidget):
         texte = situation.texte() if situation else ""
         if texte and self._est_multicible():
             texte += " · " + _LIBELLE_CIBLE.get(getattr(etape, "cible", "primaire"), "Second serveur")
+        if self._cat.mode_fiche():
+            texte = ""      # « étape 2 sur 3 » n'a pas de sens sur une fiche
         self._lbl_situation.setText(texte)
         self._lbl_situation.setVisible(bool(texte))
         libelles = pastilles_etape(etape)
+        if self._cat.fiche is not None:
+            # Tout est au choix dans un catalogue : inutile de le redire.
+            libelles = tuple(x for x in libelles if x != PASTILLE_FACULTATIVE)
         for rang, chip in enumerate(self._pastilles_etape):
             if rang >= len(libelles):
                 chip.setVisible(False)
@@ -4836,6 +4871,11 @@ class InstallationPage(QWidget):
             )
             chip.setVisible(True)
 
+    def _signe_etat(self, etat) -> tuple[str, str, str]:
+        """(icône, couleur, mot) d'un état, pour les lignes d'une fiche."""
+        return (_ICONE_ETAT.get(etat, "○"), _COULEUR_ETAT[etat],
+                _LIBELLE_ETAT.get(etat, "").capitalize())
+
     def _maj_detail_boutons(self):
         """Tout ce qui suit l'état de l'étape affichée : pastille d'état, encadré
         du bilan, onglet « Si ça échoue », barre d'action."""
@@ -4846,12 +4886,26 @@ class InstallationPage(QWidget):
         # Badge et bilan : l'état affiché (souvenir de la dernière vérification
         # compris, et dit comme tel) ; la barre d'action, elle, suit le moteur.
         affiche = self._etat_affiche(etape.etape_id)
-        libelle = f"{_ICONE_ETAT.get(affiche, '')} {_LIBELLE_ETAT.get(affiche, '—').capitalize()}"
+        mot = _LIBELLE_ETAT.get(affiche, "—").capitalize()
+        if self._cat.sur_principale():
+            # Sur la fiche d'un logiciel, on parle du logiciel, pas d'une étape.
+            # Un logiciel à déployer soi-même (étape manuelle sans contrôle) ne
+            # se « vérifie » pas : on le coche une fois installé.
+            a_cocher = etape.type == "manuelle" and not (etape.check or etape.condition)
+            mot = ("Installé" if est_en_place(affiche)
+                   else "Pas installé" if affiche == Etat.A_FAIRE
+                   else "À cocher une fois installé" if a_cocher and affiche == Etat.NON_VERIFIEE
+                   else "Pas encore vérifié" if affiche == Etat.NON_VERIFIEE else mot)
+        libelle = f"{_ICONE_ETAT.get(affiche, '')} {mot}"
         if self._vient_du_souvenir(etape.etape_id):
             date = ep.date_verification(self._magasin.etat(), self._parcours_id_courant)
             libelle += f" · d'après la vérification du {date}" if date else " · d'après la dernière vérification"
         self._detail_etat.setText(libelle.strip())
         self._detail_etat.setStyleSheet(_style_badge_etat(affiche))
+        # SQLite ou PostgreSQL dans le catalogue : rien à installer d'ici, donc
+        # ni « à faire » ni pastille « à faire vous-même ».
+        lecture = self._cat.sur_principale() and not self._cat.fiche.logiciel.a_installer
+        self._rangee_pastilles.setVisible(not lecture)
 
         # L'aide existe dès que l'étape en a une (pas seulement une fois échouée) :
         # on préfère savoir que ce recours existe avant d'en avoir besoin.
@@ -4892,7 +4946,7 @@ class InstallationPage(QWidget):
         connecte = self._pret() and self._engine is not None
         # Étape qui s'exécute (peut-être pas celle affichée) : « Arrêter » la vise.
         en_execution = self._engine.etape_en_execution() if self._engine is not None else None
-        ligne_suivante = self._ligne_relative(1)
+        ligne_suivante = -1 if self._cat.mode_fiche() else self._ligne_relative(1)
         suivante = self._etape_par_ligne(ligne_suivante) if ligne_suivante >= 0 else None
         enchainement = None
         if self._enchainer_actif and self._engine is not None:
@@ -4908,7 +4962,7 @@ class InstallationPage(QWidget):
             etape,
             etat,
             legendes=[self._substituer(etape, c.legende) for c in etape.commandes],
-            titre_suivante=suivante.titre if suivante is not None else None,
+            titre_suivante=self._cat.presentee(suivante).titre if suivante is not None else None,
             connecte=connecte,
             suivante_lisible=not self._bloque_sans_connexion(),
             enchainement=enchainement,
@@ -4920,6 +4974,7 @@ class InstallationPage(QWidget):
             en_cours_ailleurs=(self._engine.parcours_etape_titre(en_execution)
                                if en_execution and en_execution != etape.etape_id else ""),
         )
+        barre = self._cat.barre(barre)
 
         couleur = {
             "en_place": COLORS["success"],
@@ -5010,6 +5065,7 @@ class InstallationPage(QWidget):
             return
         if etape.sensible and not self._confirmer_sensible(etape):
             return
+        self._cat.avant_execution()
         self._lancer_execution(etape)
 
     def _lancer_execution(self, etape) -> None:
@@ -5085,6 +5141,8 @@ class InstallationPage(QWidget):
         """
         if self._pret() and self._engine is not None:
             return False
+        if self._cat.fiche is not None:
+            return False        # un catalogue se feuillette sans serveur
         ligne = self._ligne_relative(1)
         suivante = self._etape_par_ligne(ligne) if ligne >= 0 else None
         return suivante is not None and suivante.type != "manuelle"
@@ -5151,13 +5209,24 @@ class InstallationPage(QWidget):
                     "Connectez le second serveur avant de vérifier toutes les étapes."
                 ))
                 return
-            self._console.append_line("— Vérification de toutes les étapes…")
-            self._masquer_info()
-            pid = self._parcours_id_courant
-            self._verification_globale = (
-                pid, ep.valeurs_rangees(self._magasin.etat(), pid), {}
-            )
+            self._lancer_verification()
+
+    def _lancer_verification(self, etape_ids=None) -> None:
+        """Vérifie toutes les étapes du parcours courant, sans rien demander
+        (aussi utilisé par « Vérifier ce qui est installé » du catalogue, qui
+        peut n'en demander que quelques-unes : `etape_ids`)."""
+        if self._engine is None:
+            return
+        self._console.append_line("— Vérification de toutes les étapes…")
+        self._masquer_info()
+        pid = self._parcours_id_courant
+        self._verification_globale = (
+            pid, ep.valeurs_rangees(self._magasin.etat(), pid), {}
+        )
+        if etape_ids is None:
             self._engine.verifier_tout()
+        else:
+            self._engine.verifier_tout(etape_ids)
 
     def _sur_verification_terminee(self, moteur) -> None:
         """Fin de « Tout vérifier » : ce qui a bougé, dans la page (pas de popup)."""
@@ -5165,7 +5234,7 @@ class InstallationPage(QWidget):
         if moteur is not self._engine or verification is None:
             return
         pid, avant, changements = verification
-        if pid != self._parcours_id_courant:
+        if pid != self._parcours_id_courant or self._cat.verification_finie(pid):
             return
         apres = ep.valeurs_rangees(ep.appliquer({pid: {"etapes": avant}}, pid, changements), pid)
         titres = {e.etape_id: e.titre for e in moteur.parcours.etapes}
@@ -5180,7 +5249,8 @@ class InstallationPage(QWidget):
         verification, self._verification_globale = self._verification_globale, None
         if moteur is not self._engine or verification is None:
             return
-        if verification[0] != self._parcours_id_courant:
+        if (verification[0] != self._parcours_id_courant
+                or self._cat.verification_finie(verification[0], motif)):
             return
         self._montrer_info(ep.bilan_interruption(motif))
 
@@ -5258,6 +5328,7 @@ class InstallationPage(QWidget):
             self._montrer_console_auto(epingler=True)
         elif etat in (Etat.REUSSIE, Etat.NON_CONCERNEE, Etat.PASSEE):
             self._planifier_repli()
+        self._cat.sur_etat(etape_id, etat)
         if etape_id == self._etape_courante:
             self._maj_detail_boutons()
             # Réussite ou échec qu'on vient de provoquer : le bilan est en tête de
@@ -7339,9 +7410,23 @@ class InstallationPage(QWidget):
         restent ouvertes, rail et lecture restent construits tels quels,
         cachés dans `_stack_principal`."""
         self._fermer_tiroir()
+        self._pile_biblio.setCurrentIndex(1 if self._cat.ouverte else 0)
         self._stack_principal.setCurrentWidget(self._page_bibliotheque)
+        self._placer_titre_page()
         self._rafraichir_bibliotheque()
         self._appliquer_agencement_bibliotheque()
+
+    def _retour_ecran_etape(self) -> None:
+        """« ‹ » de l'écran d'étape : la fiche dont on lit un complément, le
+        catalogue, ou la bibliothèque."""
+        if not self._cat.retour():
+            self._aller_bibliotheque()
+
+    def _fermer_catalogue(self) -> None:
+        self._cat.quitter()
+        self._recherche.clear()
+        self._aller_bibliotheque()
+        self._filtrer_bibliotheque()
 
     def _aller_derouler(self) -> None:
         self._stack_principal.setCurrentWidget(self._page_derouler)

@@ -17,7 +17,7 @@ Fonctions pures : testées directement par pytest, la page ne fait que les affic
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Mapping, Sequence
 
 from core.parcours import Etape, Etat, est_en_place
@@ -81,6 +81,7 @@ def chapitres(visibles: Sequence[Etape]) -> list[Chapitre]:
 # ============================================================================
 # Libellé de la pastille « sensible » : la page la colore en mise en garde.
 PASTILLE_CONFIRMATION = "Vous confirmerez avant"
+PASTILLE_FACULTATIVE = "Facultative"
 
 
 def pastilles_etape(etape: Etape) -> tuple[str, ...]:
@@ -92,7 +93,7 @@ def pastilles_etape(etape: Etape) -> tuple[str, ...]:
     else:
         pastilles = ["L'appli le fait"]
     if etape.optionnelle:
-        pastilles.append("Facultative")
+        pastilles.append(PASTILLE_FACULTATIVE)
     if etape.sensible:
         pastilles.append(PASTILLE_CONFIRMATION)
     return tuple(pastilles)
@@ -522,6 +523,52 @@ def _barre_action(
     boutons.append(Bouton("executer", "Exécuter…" if etape.sensible else "Exécuter", "principal"))
     return BarreAction("a_faire", "", f"{ruban.titre} {_jointure(ruban.lignes)}", detail,
                        tuple(boutons))
+
+
+# ============================================================================
+#                BARRE D'ACTION D'UNE FICHE DU CATALOGUE
+# ============================================================================
+# Rôles en plus de ceux du déroulé :
+#   voir_app · ouvrir_parcours · retour_fiche
+_DERNIERE = " C'était la dernière étape."
+
+
+def barre_fiche(
+    barre: BarreAction,
+    nom: str,
+    *,
+    principale: bool,
+    lecture: bool = False,
+    parcours_dedie: bool = False,
+) -> BarreAction:
+    """La barre d'action, dite avec les mots d'un catalogue (« Installer »).
+
+    Une fiche n'a ni étape suivante, ni « Passer » : on installe, ou on s'en va.
+    `principale` : l'installation du logiciel ; sinon, un préalable ou un
+    complément, d'où l'on revient à la fiche une fois fait. `lecture` : rien à
+    installer ici (SQLite, PostgreSQL qui a son propre parcours)."""
+    if lecture and principale:
+        if parcours_dedie:
+            resume = f"{nom} s'installe avec son propre parcours."
+            boutons = (Bouton("ouvrir_parcours", "Ouvrir son parcours", "principal"),)
+        else:
+            resume, boutons = f"{nom} : rien à installer sur le serveur.", ()
+        return BarreAction("fiche", "", resume, resume, boutons)
+
+    resume = barre.resume.replace(_DERNIERE, "")
+    detail = barre.detail.replace(_DERNIERE, "")
+    boutons = [b for b in barre.boutons if b.role != "passer"]
+    if principale:
+        resume = resume.replace("Exécuter va :", "Installer va :")
+        boutons = [replace(b, libelle=b.libelle.replace("Exécuter", "Installer"))
+                   if b.role == "executer" else b for b in boutons]
+        if barre.mode == "en_place":
+            boutons.append(Bouton("voir_app", "Voir dans App'", "succes",
+                                  info="Démarrer, arrêter, lire les logs : page App'."))
+    elif barre.mode in ("en_place", "terminee"):
+        boutons.append(Bouton("retour_fiche", f"Revenir à {nom}",
+                              "succes" if barre.mode == "en_place" else "principal"))
+    return replace(barre, resume=resume, detail=detail, boutons=tuple(boutons))
 
 
 # ============================================================================

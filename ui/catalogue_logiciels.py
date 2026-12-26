@@ -110,7 +110,12 @@ class _SectionRayon(QWidget):
         self._titre = QLabel(rayon.nom)
         apply_title_style_to_label(self._titre, "section")
         tete.addWidget(self._titre)
-        self._titre.setVisible(bool(rayon.nom))
+        # `tete` n'est pas encore posée dans ce widget : le titre n'a pas de
+        # parent ici, et le MONTRER (setVisible(True)) en ferait une fenêtre
+        # indépendante qui clignote à l'ouverture de la page. On ne fait que
+        # le cacher s'il est vide ; il devient visible avec le rayon.
+        if not rayon.nom:
+            self._titre.setVisible(False)
         self.guides = []
         for guide in rayon.guides:
             lien = QPushButton(guide.logiciel.nom)

@@ -142,10 +142,8 @@ from core.parcours import (
     choisir_service_tunnel,
     est_en_place,
     etapes_de_la_voie,
-    memoriser_voie,
     pages_fiche,
     reecrire_sudo,
-    voie_memorisee,
 )
 # Le compte de tunnel et ses options de restriction sont définis par le parcours
 # qui les installe : la page ne fait que les appliquer (une seule vérité).
@@ -1562,7 +1560,11 @@ class InstallationPage(QWidget):
             self._cartes_biblio.append(carte)
         v.addLayout(rangee)
         self._section_monter = section
-        section.setVisible(bool(parcours_liste))
+        # La section n'a pas encore de parent : la montrer ici (setVisible(True))
+        # en ferait une fenêtre indépendante qui clignote. On ne fait que la
+        # cacher si elle est vide ; l'appelant l'ajoute ensuite à la page.
+        if not parcours_liste:
+            section.setVisible(False)
         return section
 
     def _build_section(self, famille: str, parcours_liste) -> QWidget:
@@ -1606,7 +1608,9 @@ class InstallationPage(QWidget):
             v.addWidget(grille)
             section.grille = grille
             section.elements = grille.elements()
-        section.setVisible(bool(parcours_liste))
+        # Pas encore de parent : cacher seulement (voir _build_section_monter).
+        if not parcours_liste:
+            section.setVisible(False)
         self._sections[famille] = section
         return section
 
@@ -1953,7 +1957,7 @@ class InstallationPage(QWidget):
             return self._cat.resume()
         return bp.resume_parcours(
             parcours, self._etats_affiches_parcours(pid),
-            voie_memorisee(self._config, parcours),
+            self._magasin.voie(parcours),
             verifie_le=ep.date_verification(self._magasin.etat(), pid),
         )
 
@@ -2041,12 +2045,29 @@ class InstallationPage(QWidget):
         self._rafraichir_bibliotheque()
         if not self._parcours_id_courant:
             return
+        self._suivre_voie_rangee()
         for eid, pastille in self._pastilles.items():
             _style_pastille_liste(pastille, self._etat_affiche(eid))
         self._maj_progression_affichee()
         if self._etape_courante:
             self._cat.maj_fiche()
             self._maj_detail_boutons()
+
+    def _suivre_voie_rangee(self) -> None:
+        """La voie rangée sur le serveur visé arrive (lecture terminée après la
+        construction du moteur, ou autre PC) : le moteur et la liste la suivent.
+        Jamais pendant une commande ou un enchaînement."""
+        courant = self._parcours_courant()
+        if courant is None or self._engine is None or self._engine.parcours is not courant[0]:
+            return
+        parcours = courant[0]
+        voie = self._magasin.voie(parcours)
+        if (parcours.embranchement is None or voie == self._engine.voie
+                or self._operation_en_cours() or self._enchainer_actif):
+            return
+        self._engine.choisir_voie(voie)
+        self._maj_carte_voie(parcours)
+        self._rendre_etapes(parcours)
 
     def _maj_progression_affichee(self) -> None:
         """« X/N en place » d'après l'état affiché (souvenir compris)."""
@@ -2090,7 +2111,7 @@ class InstallationPage(QWidget):
             repere = self._config.get("parcours_reprise")
         except KeyError:
             repere = None
-        voies = {pid: voie_memorisee(self._config, p) for pid, p in self._catalogue.items()}
+        voies = {pid: self._magasin.voie(p) for pid, p in self._catalogue.items()}
         etats = {pid: self._etats_affiches_parcours(pid) for pid in self._catalogue}
         self._reprise = bp.carte_reprendre(
             repere, self._in_host.text().strip(), self._catalogue, etats, voies
@@ -4026,7 +4047,8 @@ class InstallationPage(QWidget):
                 **self._actions_coffre.actions(),
             },
             demander_sudo=self._demander_sudo,
-            voie=voie_memorisee(self._config, parcours),
+            # Voie du serveur VISÉ par les parcours (pas forcément celui de l'appli).
+            voie=self._magasin.voie(parcours),
         )
         # Clé publique de CE PC, cherchée par le check « clé SSH » de Base saine
         # (jeton `__CLE_PC__`). Sans clé sur ce PC, le défaut du moteur ne
@@ -4079,10 +4101,10 @@ class InstallationPage(QWidget):
     # ------------------------------------------------------------ voies
     def _voie_affichee(self, parcours) -> str:
         """Voie du parcours affiché : celle du moteur s'il existe, sinon celle
-        mémorisée dans le profil (liste montrée avant connexion)."""
+        retenue sur le serveur visé (liste montrée avant connexion)."""
         if self._engine is not None and self._engine.parcours is parcours:
             return self._engine.voie
-        return voie_memorisee(self._config, parcours)
+        return self._magasin.voie(parcours)
 
     def _etapes_affichees(self, parcours) -> list:
         """Tronc commun + étapes de la voie choisie (toutes, sans embranchement).
@@ -4194,7 +4216,8 @@ class InstallationPage(QWidget):
         # cet arrêt, l'enchaînement continuerait sur la NOUVELLE voie.
         if self._enchainer_actif:
             self._stop_enchainement("Enchaînement arrêté : la voie a changé.")
-        memoriser_voie(self._config, parcours, voie_id)
+        # Rangée pour le serveur VISÉ par les parcours (`MagasinEtatParcours`).
+        self._magasin.choisir_voie(parcours, voie_id)
         if self._engine is not None and self._engine.parcours is parcours:
             self._engine.choisir_voie(voie_id)
         self._maj_carte_voie(parcours)

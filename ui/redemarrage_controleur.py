@@ -56,6 +56,12 @@ _INTERVALLE_SONDE = 2.0
 _TIMEOUT_SONDE = 4.0
 # Sans réponse au bout de ce temps, le Journal dit ce que donne chaque adresse.
 _DELAI_BILAN = 20.0
+# Dropbear répond encore un moment après l'ouverture du disque : l'initramfs ne
+# l'arrête qu'en passant la main au vrai système. Pendant ce délai, sa présence
+# ne veut PAS dire qu'une passphrase est attendue (constaté le 26/12/2026 :
+# l'appli la redemandait 2 s après un déverrouillage réussi). Passé ce délai,
+# elle est redemandée : un second disque chiffré peut attendre la sienne.
+_DELAI_APRES_DEVERROUILLAGE = 60.0
 
 # Port posé par le parcours « Base saine » (`parcours.base_saine.PORT_DROPBEAR`),
 # essayé quand le profil de CE PC n'a pas encore appris celui du serveur.
@@ -181,6 +187,9 @@ class RedemarrageControleur(QObject):
         # Adresses où répond une AUTRE machine que ce serveur (clé différente).
         self._adresses_etrangeres: set[tuple[str, int]] = set()
         self._bilan_donne = False
+        # Heure (monotonic) du dernier déverrouillage réussi, None sinon.
+        self._deverrouille_a: float | None = None
+        self._refus_deverrouillage = ""     # REFUS_* du dernier envoi raté
 
         self._acces_verifie.connect(self._on_acces_verifie)
         self._sonde_faite.connect(self._on_sonde_faite)
@@ -426,7 +435,7 @@ class RedemarrageControleur(QObject):
         if ssh_ok:
             self._sur_retour_ssh()
             return
-        if dropbear_ok:
+        if dropbear_ok and not self._vient_d_etre_deverrouille():
             self._verifier_acces()
             return
         if ecoule > _MAX_ATTENTE_RETOUR:
@@ -441,6 +450,11 @@ class RedemarrageControleur(QObject):
             )
             return
         self._planifier_sonde(int(_INTERVALLE_SONDE * 1000))
+
+    def _vient_d_etre_deverrouille(self) -> bool:
+        """Dropbear est-il seulement en train de s'arrêter ?"""
+        return (self._deverrouille_a is not None
+                and time.monotonic() - self._deverrouille_a < _DELAI_APRES_DEVERROUILLAGE)
 
     def _demarrer_phase_retour(self) -> None:
         self._phase = "retour"
@@ -561,6 +575,7 @@ class RedemarrageControleur(QObject):
                 self._cle_inconnue_vue.emit(inconnue.empreinte, inconnue.type_cle,
                                             inconnue.blob, bool(inconnue.perdu))
                 return
+            self._refus_deverrouillage = service.refus
             self._unlock_faite.emit(ok, message, connexion_etablie)
 
         threading.Thread(target=travail, daemon=True).start()
@@ -617,7 +632,15 @@ class RedemarrageControleur(QObject):
         if not self._en_cours:
             return
         if ok:
+            self._deverrouille_a = time.monotonic()
             self._emettre("reussite", message)
+            self._demarrer_phase_retour()
+            return
+        if not connexion_etablie and self._refus_deverrouillage == REFUS_RESEAU:
+            # Dropbear a disparu pendant la saisie : rien n'est parti, et le
+            # serveur a pu démarrer autrement (autre PC, clavier). On continue
+            # de surveiller, dans le budget habituel, au lieu d'abandonner.
+            self._emettre("info", message + " La passphrase n'a pas été envoyée.")
             self._demarrer_phase_retour()
             return
         if not connexion_etablie:
@@ -627,9 +650,7 @@ class RedemarrageControleur(QObject):
             # échec qu'aucune saisie ne peut résoudre (constaté 19/08/2026).
             self._echouer(
                 "Échec du déverrouillage à distance",
-                message + " La clé de ce PC avait pourtant été acceptée juste avant : "
-                "la connexion a sans doute été coupée. Relancez « Surveiller le "
-                "retour » (menu Fichier).",
+                message + _CONSEILS_REFUS.get(self._refus_deverrouillage, ""),
             )
             return
         self._emettre("probleme", message)
@@ -720,6 +741,7 @@ class RedemarrageControleur(QObject):
         self._reprise = False
         self._cibles_sequence = None
         self._hote_dropbear_vu = ""
+        self._deverrouille_a = None
         self._echecs_reconnexion = 0
         self.termine.emit()
 

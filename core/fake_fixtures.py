@@ -629,6 +629,10 @@ FIXTURES: list[tuple[str, object, int]] = [
     # étapes « Quitter l'ancienne voie » sont non concernées (exit 1) ; leur
     # boucle d'arrêt réussit si on la lance quand même.
     (r"^docker ps --format '\{\{\.Names\}\}' \| grep -qx (pangolin|nginx-proxy-manager|wg-easy)$", "", 1),
+    # Même serveur simulé, repérage par nom ou image (CMD_CONTENEURS_IMAGES) :
+    # aucun conteneur des trois voies, le carrefour ne met rien en avant.
+    (r"^docker ps --format '\{\{\.Names\}\} \{\{\.Image\}\}'$",
+     "fichier:docker_ps_noms_images.txt", 0),
     (r"^! noms=\$\(docker ps -a --format '\{\{\.Names\}\}'\) \|\| ", "", 1),
     (r'docker compose -f "\$f" stop', "", 0),
     # Gestes de réparation (31) : succès silencieux, aucun effet simulé.

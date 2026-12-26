@@ -416,8 +416,60 @@ class Voie:
     titre: str
     resume: str = ""                  # texte court affiché sous le bouton : pour qui, ce que ça demande
     # Commande SANS sudo (lecture automatique, rien n'est demandé) ; exit 0 →
-    # cette voie est déjà en place sur le serveur : la page la propose d'office.
+    # cette voie est déjà en place sur le serveur : la page la met en avant.
     detection: str | None = None
+    # Repérage par les conteneurs EN MARCHE (26/12/2026) : un nom exact, ou une
+    # image (`nom_image` : sans registre, ni tag, ni casse). Plus sûr que le nom
+    # seul : un NPM installé à la main s'appelle souvent `npm-app-1`. Lu en une
+    # seule commande (`CMD_CONTENEURS_IMAGES`) ; `detection` reste le repli.
+    conteneurs: tuple[str, ...] = ()
+    images: tuple[str, ...] = ()
+
+
+# Une ligne par conteneur en marche : « nom image ». Lecture seule, sans sudo.
+CMD_CONTENEURS_IMAGES = "docker ps --format '{{.Names}} {{.Image}}'"
+
+
+def nom_image(image: str) -> str:
+    """Image comparable : sans registre, tag, empreinte ni « library/ », en
+    minuscules. « GHCR.io/wg-easy/wg-easy:15 » → « wg-easy/wg-easy » ;
+    « docker.io/jc21/nginx-proxy-manager:latest » → « jc21/nginx-proxy-manager »."""
+    texte = str(image or "").strip().casefold().split("@", 1)[0]
+    parties = texte.split("/")
+    if len(parties) > 1 and ("." in parties[0] or ":" in parties[0] or parties[0] == "localhost"):
+        parties = parties[1:]
+    if parties and ":" in parties[-1]:
+        parties[-1] = parties[-1].split(":", 1)[0]
+    if len(parties) > 1 and parties[0] == "library":
+        parties = parties[1:]
+    return "/".join(p for p in parties if p)
+
+
+def _image_correspond(image: str, attendue: str) -> bool:
+    """`attendue` avec « / » : le dépôt complet ; sans : son dernier élément."""
+    nom, attendu = nom_image(image), nom_image(attendue)
+    if not nom or not attendu:
+        return False
+    if "/" in attendu:
+        return nom == attendu
+    return nom.rsplit("/", 1)[-1] == attendu
+
+
+def voie_installee(sortie: str, voies) -> str:
+    """Première voie (dans l'ordre) dont un conteneur en marche porte un des
+    noms ou une des images attendus ; "" si aucune. `sortie` : celle de
+    `CMD_CONTENEURS_IMAGES`."""
+    lignes = []
+    for ligne in str(sortie or "").splitlines():
+        champs = ligne.split()
+        if champs:
+            lignes.append((champs[0].casefold(), champs[1] if len(champs) > 1 else ""))
+    for voie in voies:
+        noms = {n.casefold() for n in voie.conteneurs}
+        for nom, image in lignes:
+            if nom in noms or any(_image_correspond(image, i) for i in voie.images):
+                return voie.voie_id
+    return ""
 
 
 @dataclass(frozen=True)
@@ -995,9 +1047,21 @@ class DeroulementParcours(QObject):
         `detection` répond 0) et appelle `rappel(voie_id)` — ou `rappel("")`.
         Lecture seule et sans sudo : rien n'est demandé à l'utilisateur."""
         emb = self._parcours.embranchement
-        voies = [v for v in (emb.voies if emb else ()) if v.detection]
-        if not voies or self._ssh is None:
+        toutes = list(emb.voies if emb else ())
+        par_liste = [v for v in toutes if v.conteneurs or v.images]
+        voies = [v for v in toutes if v.detection]
+        if not (voies or par_liste) or self._ssh is None:
             return rappel("")
+
+        def apres_liste(res) -> None:
+            nonlocal voies
+            if res.exit_code == 0:
+                trouvee = voie_installee(res.stdout, par_liste)
+                if trouvee:
+                    return rappel(trouvee)
+                # Liste lue : ces voies-là sont tranchées, pas besoin de leur repli.
+                voies = [v for v in voies if v not in par_liste]
+            essayer(0)
 
         def essayer(i: int) -> None:
             if i >= len(voies):
@@ -1008,6 +1072,8 @@ class DeroulementParcours(QObject):
                 lambda res: rappel(voies[i].voie_id) if res.exit_code == 0 else essayer(i + 1),
             )
 
+        if par_liste:
+            return self._ssh.run_async(CMD_CONTENEURS_IMAGES, apres_liste)
         essayer(0)
 
     def _set(self, etape_id: str, etat: Etat, constate: bool = True) -> None:

@@ -298,3 +298,42 @@ def test_reconnexion_insiste_si_injoignable_mais_pas_sur_un_refus():
     f = _Fenetre()
     suivre(f, "déconnecté")                  # déconnexion demandée à la main
     assert f.prevus == [] and f._essai_reconnexion_auto is None
+
+
+# ------------------------------------- juste après le déverrouillage (26/12/2026)
+def _apres_deverrouillage():
+    controleur = _controleur()
+    controleur.sondes, controleur.verifs = [], []
+    controleur._planifier_sonde = controleur.sondes.append
+    controleur._emettre = lambda *_a: None
+    controleur._verifier_acces = lambda *_a: controleur.verifs.append(1)
+    controleur.reprendre_attente()
+    controleur._on_unlock_faite(True, "Disque déverrouillé.", True)
+    return controleur
+
+
+def test_dropbear_qui_s_arrete_ne_redemande_pas_la_passphrase():
+    controleur = _apres_deverrouillage()
+    avant = len(controleur.sondes)
+    controleur._on_sonde_faite("retour", False, True, LOCALE)
+    assert controleur.verifs == [] and controleur.en_cours()
+    assert len(controleur.sondes) == avant + 1      # la surveillance continue
+
+
+def test_dropbear_toujours_la_longtemps_apres_redemande():
+    """Second disque chiffré : sa passphrase reste à donner."""
+    controleur = _apres_deverrouillage()
+    controleur._deverrouille_a -= rc._DELAI_APRES_DEVERROUILLAGE + 1
+    controleur._on_sonde_faite("retour", False, True, LOCALE)
+    assert controleur.verifs == [1]
+
+
+def test_dropbear_disparu_pendant_la_saisie_n_abandonne_pas():
+    controleur = _apres_deverrouillage()
+    controleur._refus_deverrouillage = dv.REFUS_RESEAU
+    controleur._on_unlock_faite(False, "Injoignable.", False)
+    assert controleur.en_cours()
+    controleur._refus_deverrouillage = dv.REFUS_CLE_PC
+    controleur._on_unlock_faite(False, "Clé refusée.", False)
+    assert not controleur.en_cours()
+    assert controleur._deverrouille_a is None

@@ -18,6 +18,12 @@ Deux cas, selon le serveur visé par la connexion DÉDIÉE des parcours :
   change QUE la clé `etat_parcours` : tout le reste du fichier est réécrit tel
   qu'il a été lu. Un fichier illisible n'est jamais écrasé.
 
+La VOIE choisie d'un parcours à embranchement (clé `voies_parcours`, la même
+que celle du profil) suit la même règle (26/12/2026) : celle du serveur visé.
+Avant, la page reprenait toujours celle du profil de l'appli, même quand les
+parcours visaient une autre machine : la voie d'un serveur s'imposait à un
+autre (« Pangolin » proposé d'office sur un serveur où NPM est installé).
+
 Les changements sont regroupés (`DELAI_ENVOI_MS`) : « Tout vérifier » ne fait
 qu'une écriture, pas une par étape. Ceux qui n'ont pas pu partir sont gardés
 PAR SERVEUR (hôte, compte, port) et renvoyés dès qu'on s'y reconnecte : la
@@ -35,6 +41,7 @@ from core import etat_parcours as ep
 from core import etat_serveur as es
 from core.bibliotheque_parcours import _port, hote_normalise, meme_serveur
 from core.journal import journal
+from core.parcours import memoriser_voie, voie_memorisee
 
 try:
     from zoneinfo import ZoneInfo
@@ -68,6 +75,9 @@ class MagasinEtatParcours(QObject):
         # Changements pas encore écrits, PAR SERVEUR (mode, clé) :
         # [(parcours_id, {etape: valeur}, date)].
         self._attente: dict[tuple, list[tuple[str, dict, str]]] = {}
+        # Voies choisies pas encore écrites, par serveur : {parcours_id: voie}
+        # ("" = choix effacé, « Changer de voie »).
+        self._attente_voies: dict[tuple, dict[str, str]] = {}
         # Autre serveur : ce qui a été lu (fichier complet, tel quel).
         self._distant: dict[tuple[str, str], dict] = {}
         self._minuterie = QTimer(self)
@@ -120,7 +130,7 @@ class MagasinEtatParcours(QObject):
         self._connecte = bool(connecte)
         if mode == MODE_DISTANT and connecte and service is not None:
             entree = self._distant.get(cle)
-            a_renvoyer = (reconnexion and bool(self._en_attente)
+            a_renvoyer = (reconnexion and self._a_envoyer()
                           and (entree or {}).get("statut") != "lecture"
                           and not (entree or {}).get("ecriture"))
             if (entree is None or a_renvoyer
@@ -133,6 +143,50 @@ class MagasinEtatParcours(QObject):
         if change:
             self.change.emit()
         return cible_changee
+
+    @property
+    def _voies_en_attente(self) -> dict[str, str]:
+        return self._attente_voies.setdefault((self._mode, self._cle), {})
+
+    def _a_envoyer(self) -> bool:
+        return bool(self._en_attente or self._voies_en_attente)
+
+    # ------------------------------------------------------------ voies
+    def voies(self) -> dict[str, str]:
+        """Voies choisies sur le serveur visé (clé `voies_parcours`)."""
+        if self._mode == MODE_DISTANT:
+            voies = dict((self._distant.get(self._cle) or {}).get("voies") or {})
+            for parcours_id, voie in self._voies_en_attente.items():
+                if voie:
+                    voies[parcours_id] = voie
+                else:
+                    voies.pop(parcours_id, None)
+            return voies
+        # Serveur de l'appli (ou aucun visé, liste lue avant connexion) : la
+        # clé du profil, que le contrôleur de l'appli relit sur le serveur.
+        try:
+            voies = self._config.get("voies_parcours")
+        except KeyError:
+            voies = {}
+        return dict(voies) if isinstance(voies, dict) else {}
+
+    def voie(self, parcours) -> str:
+        """Voie retenue pour `parcours` sur le serveur visé ("" : pas de choix).
+        Une voie qui n'existe plus dans le parcours vaut « pas de choix »."""
+        if self._mode != MODE_DISTANT:
+            return voie_memorisee(self._config, parcours)
+        emb = getattr(parcours, "embranchement", None)
+        voie = str(self.voies().get(parcours.parcours_id) or "").strip()
+        return voie if emb is not None and emb.voie(voie) else ""
+
+    def choisir_voie(self, parcours, voie_id: str) -> None:
+        """Retient (ou efface, avec "") la voie de `parcours` sur le serveur visé."""
+        if self._mode != MODE_DISTANT:
+            memoriser_voie(self._config, parcours, voie_id)
+        else:
+            self._voies_en_attente[parcours.parcours_id] = voie_id or ""
+            self._minuterie.start()
+        self.change.emit()
 
     # ------------------------------------------------------------ lecture
     def etat(self) -> dict:
@@ -215,7 +269,12 @@ class MagasinEtatParcours(QObject):
             if valeur is not None and not ep.valide(valeur):
                 journal.err("État des parcours de ce serveur ignoré (contrôle refusé).")
                 valeur = None
+            voies = reglages.get("voies_parcours") if isinstance(reglages, dict) else None
+            if voies is not None and not es.valeur_acceptable("voies_parcours", voies):
+                journal.err("Voies des parcours de ce serveur ignorées (contrôle refusé).")
+                voies = None
             entree.update(statut="lu", contenu=contenu, etat=valeur or {},
+                          voies=dict(voies or {}),
                           revision=es.revision(contenu),
                           # Jamais tiré au sort ici : seul le contrôleur de
                           # l'appli crée l'identifiant (sinon une machine neuve
@@ -225,7 +284,7 @@ class MagasinEtatParcours(QObject):
                           id=es.identifiant(contenu),
                           lu_le=datetime.now(timezone.utc))
         self.change.emit()
-        if self._en_attente and entree.get("statut") == "lu":
+        if self._a_envoyer() and entree.get("statut") == "lu":
             self.envoyer()
 
     # ------------------------------------------------------------ écriture
@@ -240,9 +299,11 @@ class MagasinEtatParcours(QObject):
     def envoyer(self) -> None:
         """Écrit ce qui attend (appelé par la minuterie, ou avant de changer de cible)."""
         self._minuterie.stop()
-        if not self._en_attente:
+        if not self._a_envoyer():
             return
         if self._mode == MODE_PROFIL:
+            if not self._en_attente:
+                return
             etat = self.etat()
             self._en_attente = []
             try:
@@ -263,13 +324,22 @@ class MagasinEtatParcours(QObject):
             entree["a_refaire"] = True
             return
         envoyes = list(self._en_attente)
+        voies_envoyees = dict(self._voies_en_attente)
         etat = entree.get("etat") or {}
         for parcours_id, changements, date in envoyes:
             etat = ep.appliquer(etat, parcours_id, changements, date)
+        voies = dict(entree.get("voies") or {})
+        for parcours_id, voie in voies_envoyees.items():
+            if voie:
+                voies[parcours_id] = voie
+            else:
+                voies.pop(parcours_id, None)
         contenu = entree.get("contenu") or {}
         reglages = dict(contenu.get("reglages") or {}) if isinstance(contenu.get("reglages"), dict) else {}
         fichiers = dict(contenu.get("fichiers") or {}) if isinstance(contenu.get("fichiers"), dict) else {}
         reglages[ep.CLE] = etat
+        if voies or "voies_parcours" in reglages:
+            reglages["voies_parcours"] = voies
         revision = int(entree.get("revision") or 0)
         horloge = datetime.now(_FUSEAU) if _FUSEAU is not None else datetime.now()
         texte = es.contenu_a_ecrire(es.Instantane(reglages, fichiers), entree["id"],
@@ -278,25 +348,32 @@ class MagasinEtatParcours(QObject):
         cle, generation = self._cle, self._generation
         service.run_async(
             es.build_ecrire_cmd(revision),
-            lambda res, c=cle, g=generation, e=envoyes, t=texte, et=etat:
-                self._apres_ecriture(res, c, g, e, t, et),
+            lambda res, c=cle, g=generation, e=envoyes, t=texte, et=etat, v=voies,
+                   ve=voies_envoyees:
+                self._apres_ecriture(res, c, g, e, t, et, v, ve),
             timeout=30,
             input_data=texte,
             resume="Enregistrer l'état des parcours (~/.config/gestionnaire-serveur/etat.json)",
         )
 
-    def _apres_ecriture(self, res, cle, generation, envoyes, texte, etat) -> None:
+    def _apres_ecriture(self, res, cle, generation, envoyes, texte, etat,
+                        voies=None, voies_envoyees=None) -> None:
         entree = self._distant.setdefault(cle, {})
         entree["ecriture"] = False
         meme_cible = generation == self._generation
         if res.exit_code == 0:
-            entree.update(contenu=json.loads(texte), etat=etat,
+            entree.update(contenu=json.loads(texte), etat=etat, voies=dict(voies or {}),
                           revision=int(entree.get("revision") or 0) + 1, conflit=False)
+            # Voies parties : retirées de l'attente, sauf si rechoisies depuis.
+            attente_voies = self._attente_voies.get((MODE_DISTANT, cle), {})
+            for parcours_id, voie in (voies_envoyees or {}).items():
+                if attente_voies.get(parcours_id) == voie:
+                    attente_voies.pop(parcours_id, None)
             # Retirés de l'attente de CE serveur : seulement ceux qui viennent
             # de partir (même si la page en vise déjà un autre).
             attente = self._attente.get((MODE_DISTANT, cle), [])
             self._attente[(MODE_DISTANT, cle)] = attente[len(envoyes):]
-            if meme_cible and (entree.pop("a_refaire", False) or self._en_attente):
+            if meme_cible and (entree.pop("a_refaire", False) or self._a_envoyer()):
                 self._minuterie.start()
             self.change.emit()
             return
@@ -312,4 +389,4 @@ class MagasinEtatParcours(QObject):
 
     def attendre(self) -> bool:
         """Des changements attendent-ils encore d'être écrits ?"""
-        return bool(self._en_attente)
+        return self._a_envoyer()

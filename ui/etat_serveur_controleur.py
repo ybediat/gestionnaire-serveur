@@ -312,15 +312,27 @@ class EtatServeurControleur(QObject):
     def _reprendre_etat_parcours(self, contenu: dict) -> bool:
         """État des parcours d'un fichier « parcours seul » : fusionné dans le
         profil (il décrit CETTE machine, quelle que soit la réponse à la
-        question). Vrai si le profil a changé."""
-        valeur = (contenu.get("reglages") or {}).get(ep.CLE)
-        if not valeur or not ep.valide(valeur):
+        question). Ses voies choisies aussi : elles l'emportent sur celles du
+        profil, qui décrivaient peut-être une autre machine. Vrai si le profil
+        a changé."""
+        reglages = contenu.get("reglages") or {}
+        changes = {}
+        valeur = reglages.get(ep.CLE)
+        if valeur and ep.valide(valeur):
+            local = self._config.get(ep.CLE) or {}
+            fusion, _garde = ep.fusionner(local if ep.valide(local) else {}, None, valeur)
+            if fusion != local:
+                changes[ep.CLE] = fusion
+        voies = reglages.get("voies_parcours")
+        if voies and es.valeur_acceptable("voies_parcours", voies):
+            locales = self._config.get("voies_parcours") or {}
+            locales = dict(locales) if isinstance(locales, dict) else {}
+            reunies = {**locales, **voies}
+            if reunies != locales:
+                changes["voies_parcours"] = reunies
+        if not changes:
             return False
-        local = self._config.get(ep.CLE) or {}
-        fusion, _garde = ep.fusionner(local if ep.valide(local) else {}, None, valeur)
-        if fusion == local:
-            return False
-        self._config.regler_profil(self._profil_id, {ep.CLE: fusion})
+        self._config.regler_profil(self._profil_id, changes)
         return True
 
     def _reponse_pour_ce_profil(self) -> bool | None:

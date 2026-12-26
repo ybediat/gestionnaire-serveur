@@ -199,6 +199,9 @@ _ANNOTATIONS_BLUEPRINT = (
 
 
 # ── Les trois voies (détection : lecture seule, SANS sudo — compte du groupe docker) ──
+# Repérées par le nom exact OU l'image des conteneurs en marche (26/12/2026) :
+# `core.parcours.voie_installee`. Les commandes `detection` ne servent plus que
+# de repli si cette liste ne peut pas être lue.
 # Ordre de détection = ordre des voies : Pangolin et la voie modulaire (NPM) d'abord,
 # le VPN seul en dernier, puisque la voie modulaire contient aussi wg-easy.
 _NOMS_CONTENEURS = "docker ps --format '{{.Names}}'"
@@ -226,18 +229,21 @@ EMBRANCHEMENT = Embranchement(
             "Publier vos services en HTTPS derrière une connexion, et y accéder à "
             "distance, depuis un seul tableau de bord. Nom de domaine requis.",
             detection=f"{_NOMS_CONTENEURS} | grep -qx pangolin",
+            conteneurs=("pangolin",), images=("fosrl/pangolin",),
         ),
         Voie(
             "modulaire", "NPM + VPN + Authelia",
             "Les mêmes fonctions, outil par outil : NPM publie, WireGuard ouvre "
             "l'accès privé, Authelia protège. Plus de pièces, chacune remplaçable.",
             detection=f"{_NOMS_CONTENEURS} | grep -qx nginx-proxy-manager",
+            conteneurs=("nginx-proxy-manager",), images=("jc21/nginx-proxy-manager",),
         ),
         Voie(
             "vpn", "VPN seul",
             "Piloter le serveur et joindre votre réseau depuis n'importe où, sans "
             "rien publier. Pas de nom de domaine.",
             detection=f"{_NOMS_CONTENEURS} | grep -qx wg-easy",
+            conteneurs=("wg-easy",), images=("wg-easy",),
         ),
     ),
     recommandee="vpn",

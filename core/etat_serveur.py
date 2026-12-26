@@ -655,13 +655,14 @@ ACTION_ILLISIBLE = "illisible"        # fichier présent mais cassé : on n'écr
 def parcours_seul(contenu: dict | None) -> bool:
     """Fichier posé par la page des parcours seule, sur une machine que l'appli
     n'avait pas encore enregistrée : sans identifiant, il ne porte que l'état
-    des parcours. Pour l'appli, c'est encore « pas de fichier » (première
+    des parcours et leurs voies choisies. Pour l'appli, c'est encore « pas de fichier » (première
     connexion ou serveur recréé), mais avec un état des parcours à reprendre."""
     if not isinstance(contenu, dict) or identifiant(contenu):
         return False
     reglages = contenu.get("reglages")
     fichiers = contenu.get("fichiers")
-    return (isinstance(reglages, dict) and set(reglages) <= {"etat_parcours"}
+    return (isinstance(reglages, dict)
+            and set(reglages) <= {"etat_parcours", "voies_parcours"}
             and not fichiers)
 
 

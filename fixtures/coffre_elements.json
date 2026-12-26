@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "elements": [
+    {
+      "id": "opencloud",
+      "libelle": "OpenCloud",
+      "conteneur": "opencloud",
+      "chemins": [
+        "/var/lib/opencloud"
+      ],
+      "mode": "arret",
+      "bases": [],
+      "actif": true
+    },
+    {
+      "id": "nextcloud",
+      "libelle": "Nextcloud",
+      "conteneur": "nextcloud",
+      "chemins": [
+        "/var/www/html/data"
+      ],
+      "mode": "maintenance_nextcloud",
+      "bases": [
+        {
+          "type": "postgres",
+          "conteneur": "postgres-nextcloud",
+          "utilisateur": "nextcloud",
+          "mdp_env": "POSTGRES_PASSWORD",
+          "base_connexion": "postgres"
+        }
+      ],
+      "actif": true
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{"BlockIO":"12.3MB / 4.56MB","CPUPerc":"0.15%","Container":"a1b2c3d4e5f6","ID":"a1b2c3d4e5f6","MemPerc":"1.20%","MemUsage":"48.2MiB / 3.84GiB","Name":"dockge","NetIO":"1.02MB / 880kB","PIDs":"11"}
+{"BlockIO":"88.1MB / 21.4MB","CPUPerc":"0.42%","Container":"b2c3d4e5f6a1","ID":"b2c3d4e5f6a1","MemPerc":"3.85%","MemUsage":"151.6MiB / 3.84GiB","Name":"npm-app-1","NetIO":"320MB / 410MB","PIDs":"34"}
+{"BlockIO":"512MB / 128MB","CPUPerc":"2.73%","Container":"c3d4e5f6a1b2","ID":"c3d4e5f6a1b2","MemPerc":"9.10%","MemUsage":"358.4MiB / 3.84GiB","Name":"nextcloud-app-1","NetIO":"1.2GB / 2.1GB","PIDs":"52"}
+{"BlockIO":"1.1GB / 640MB","CPUPerc":"1.08%","Container":"e5f6a1b2c3d4","ID":"e5f6a1b2c3d4","MemPerc":"6.44%","MemUsage":"253.7MiB / 3.84GiB","Name":"postgres-db-1","NetIO":"640MB / 720MB","PIDs":"27"}
+{"BlockIO":"5.4MB / 1.2MB","CPUPerc":"0.09%","Container":"f6a1b2c3d4e5","ID":"f6a1b2c3d4e5","MemPerc":"0.62%","MemUsage":"24.5MiB / 3.84GiB","Name":"glance","NetIO":"18MB / 15MB","PIDs":"9"}
+{"BlockIO":"33.2MB / 9.7MB","CPUPerc":"0.55%","Container":"a7b8c9d0e1f2","ID":"a7b8c9d0e1f2","MemPerc":"2.98%","MemUsage":"117.3MiB / 3.84GiB","Name":"listmonk-app-1","NetIO":"210MB / 190MB","PIDs":"18"}
+{"BlockIO":"2.1MB / 512kB","CPUPerc":"0.01%","Container":"b8c9d0e1f2a7","ID":"b8c9d0e1f2a7","MemPerc":"0.34%","MemUsage":"13.4MiB / 3.84GiB","Name":"watchtower","NetIO":"4.2MB / 3.1MB","PIDs":"7"}

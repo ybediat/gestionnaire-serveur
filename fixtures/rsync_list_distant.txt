@@ -1,0 +1,9 @@
+receiving incremental file list
+drwxr-xr-x          4,096 2026/08/27 04:00:01 .
+drwxr-xr-x          4,096 2026/08/26 03:11:04 configuration
+-rw-r--r--      3,145,728 2026/08/26 03:11:22 configuration/configuration_20260826-031100.tar.gz
+drwxr-xr-x          4,096 2026/08/27 03:12:40 metier
+-rw-r--r--  2,147,483,648 2026/08/27 03:13:05 metier/all_20260827-031200.sql.gz
+-rw-r--r--  2,100,000,000 2026/08/26 03:13:05 metier/all_20260826-031200.sql.gz
+drwxr-xr-x          4,096 2026/08/27 03:16:33 nextcloud
+-rw-r--r-- 53,687,091,200 2026/08/27 03:18:41 nextcloud/nextcloud_20260827-031600.tar.gz

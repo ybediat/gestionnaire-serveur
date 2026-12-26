@@ -1,0 +1,9 @@
+[20/12/2026 11:30:01] Rapatriement de la version du 20/12/2026 à 04:30 (OpenCloud)
+[20/12/2026 11:30:03] Lecture : dossiers
+@@@AVANCE 1 3 1258291200 4294967296 30 lecture des fichiers
+@@@AVANCE 1 3 3221225472 4294967296 66 lecture des fichiers
+@@@AVANCE 2 3 524288000 2147483648 6 contrôle des fichiers
+@@@AVANCE 3 3 1048576000 2147483648 6 empreinte des fichiers
+[20/12/2026 11:31:12] dossiers : lu
+[20/12/2026 11:31:12] Sauvegarde prête : elle est dans la liste de la page Restauration
+[20/12/2026 11:31:12] Fin du rapatriement, code 0

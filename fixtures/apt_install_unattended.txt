@@ -1,0 +1,5 @@
+Reading package lists... Done
+Building dependency tree... Done
+Reading state information... Done
+unattended-upgrades is already the newest version (2.9.1+nmu4ubuntu1).
+0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.

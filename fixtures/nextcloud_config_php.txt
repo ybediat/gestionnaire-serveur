@@ -1,0 +1,11 @@
+<?php
+$CONFIG = array (
+  'instanceid' => 'oc1234abcd',
+  'datadirectory' => '/var/www/html/data',
+  'dbtype' => 'pgsql',
+  'dbname' => 'nextcloud',
+  'dbhost' => 'postgres_nextcloud',
+  'version' => '29.0.4.1',
+  'overwrite.cli.url' => 'https://cloud.example.org',
+  'maintenance' => false,
+);

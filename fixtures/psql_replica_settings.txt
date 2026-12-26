@@ -1,0 +1,5 @@
+listen_addresses=localhost
+max_replication_slots=10
+max_wal_senders=10
+wal_keep_size=512MB
+wal_level=replica

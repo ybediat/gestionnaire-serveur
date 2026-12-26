@@ -1,0 +1,6 @@
+Configuring Redis as session handler
+[cont-init.d] executing container initialization scripts...
+PHP Warning:  file_put_contents(/var/www/html/data/nextcloud.log): Failed to open stream: No space left on device in /var/www/html/lib/private/Log/File.php on line 91
+An unhandled exception has been thrown:
+Exception: Environment not properly prepared. in /var/www/html/lib/private/Console/Application.php:169
+Killed

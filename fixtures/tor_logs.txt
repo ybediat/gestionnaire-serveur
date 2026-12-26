@@ -1,0 +1,9 @@
+[notice] Tor 0.4.8.12 running on Linux with Libevent 2.1.12-stable, OpenSSL 3.0.13.
+[notice] Read configuration file "/etc/tor/torrc".
+[notice] Opening OR listener on 0.0.0.0:9001
+[notice] Opening Extended OR listener on 127.0.0.1:0
+[notice] Registered server transport 'obfs4' at '[::]:9002'
+[notice] Bootstrapped 0% (starting): Starting
+[notice] Bootstrapped 100% (done): Done
+[notice] Now checking whether ORPort <adresse>:9001 is reachable... (this may take up to 20 minutes -- look for log messages indicating success)
+[notice] Self-testing indicates your ORPort is reachable from the outside. Excellent. Publishing server descriptor.

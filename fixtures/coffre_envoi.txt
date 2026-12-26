@@ -1,0 +1,13 @@
+[19/12/2026 04:30:01] Début de l'envoi
+[19/12/2026 04:30:02] Liste des applications : envoi terminé, code 0
+[19/12/2026 04:30:02] OpenCloud : arrêté pour l'envoi
+[19/12/2026 04:30:02] OpenCloud : envoi (dossiers)
+[19/12/2026 04:36:55] OpenCloud : dossiers terminé, code 0
+[19/12/2026 04:37:01] OpenCloud : redémarré
+[19/12/2026 04:37:02] Nextcloud : maintenance activée
+[19/12/2026 04:37:02] Nextcloud : envoi (dossiers)
+[19/12/2026 04:38:10] Nextcloud : dossiers terminé, code 0
+[19/12/2026 04:38:10] Nextcloud : envoi (base-postgres-postgres-nextcloud)
+[19/12/2026 04:39:20] Nextcloud : base-postgres-postgres-nextcloud terminé, code 0
+[19/12/2026 04:39:21] Nextcloud : maintenance terminée
+[19/12/2026 04:39:21] Fin de l'envoi, code 0

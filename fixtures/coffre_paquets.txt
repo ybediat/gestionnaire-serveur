@@ -1,0 +1,2 @@
+102400	coffre-opencloud_20261219-043105.gsbackup	coffre-opencloud_20261219-043105.gsbackup
+52428	coffre-nextcloud_20261219-043811	coffre-nextcloud_20261219-043811.manifest.json

@@ -1,0 +1,12 @@
+# authorized_keys du serveur simulé (mode --fake, brique 33).
+#
+# La ligne « # gestionnaire-serveur:session » marque la clé qui sert à la
+# connexion en cours. Sans vraie clé locale, c'est ainsi que le mode
+# simulation sait afficher le chip « cette session ».
+
+# gestionnaire-serveur:session
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMT7HIi+TP64fgBg/nQKWhZ3KNJ4Wq6QHJYvjSEuM+96 yannis@pc-bureau
+
+ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCmk4wPdAQPodYDlo1gfx7jGjkmazUbbp1Oy1MGzMRm9DSkTC0Uk4ONDd1WvTgHnA1kMsU5uqkas5TSCcUjniLu3euzoU55ALCuRnSTYIzD86ZJ2JjEteMi1Fn2Hlc4rD8v3qNLcOkWVHzSDDsq4FcBLuLaSfQ7ECB1dKi14/GQaAY11eJf1twvoB1zp5AQkr6Jm5elWJMkaOB7n96Fc0FwD37gKVnZoNe/sF94qGSQuiRe2XbHu5H1w7V2c5hT4cHQrHZVU3sh5qbAmcR2ueVPLx1pFweZQm/S9SwVZckMtGzPGvrZMMLYL+HZl15n50Md8mP+EDCGFFPt1oFFi2Owz0rNGowWdCqcOf/YLblA0XiKZbuNjDpHHSgZNjqdrVFw1mWo+ym0f3Mevn+PuaG2VoUJ+k15/cG0NrovI3e5Zv1hglDhlSK2vhlNFpbV6YMqDHoZuYJ4KyGwhNLxtRd+m2zBHQvfSaHiGDYGO6+wONgeMbdCgzmfwXJzmSrctQSh1HX7RVa9FMDma9btSi/PSOiHQNP0XKDI9nHU8Yk1MolzjjRl/0kaDu8CeZ8XEPQU/cvw9ly4wLr8mnfoy7WkXnaO4N5dwB1WrTna4jAg7jepyrT8LBWiBU2+bFhhcnZIUIpKLPj1Clpd5c0xDKte2jAZnZjoSHfN9w6UoWNrEw== yannis@portable
+
+from="192.168.1.0/24,10.0.0.5",no-agent-forwarding,no-port-forwarding ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDQ4+7fuHTjYwFwzhmVYMGgAGhcKSaPwh/uFcdUhT9F7ojv1nqtaxBT/oCZK/u0K+tGH2nb9Y5769iDztI4le4OAY6tJMhEnV7enHnGkAKQCvqfbvL0DhnDd5QsNKccHeRP9o30wHaAusLlKf57o8tTfuEpV4dm8U/hYr9SZNz2Nyh/Gi9nbSPvpRtRoxXCgBQKGDjTXXaLyen3/paYSujIIfQyZTOyWiLEC6MWNOGVGqcYT1C2O3aeoMKekwvfN0e7+64ZScpOe91GO9Q1nfwP+mb0Kie8GRZxR8BAnM6yX/Gj3Jzt9afHDzanXFjCFRdRLpUtzEWDhuY+wJwya4LH sauvegarde@nas

@@ -1,0 +1,13 @@
+/usr/sbin/smartctl
+@@VIRT
+kvm
+@@DISQUE sda 
+{
+  "smartctl": {
+    "version": [7, 5],
+    "messages": [
+      {"string": "/dev/sda: Unable to detect device type", "severity": "error"}
+    ],
+    "exit_status": 1
+  }
+}

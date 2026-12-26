@@ -1,0 +1,14 @@
+[19/07/2026 03:00:01] == Démarrage de la sauvegarde automatique ==
+[19/07/2026 03:00:01] Nextcloud : maintenance ON
+[19/07/2026 03:00:02] Archive Nextcloud → /mnt/backup/nextcloud/nextcloud_20260719-030001.tar.gz
+[19/07/2026 03:02:14] Archive Nextcloud : OK
+[19/07/2026 03:02:14] Dump Postgres Nextcloud → /mnt/backup/nextcloud/all_20260719-030001.sql.gz
+[19/07/2026 03:02:31] Dump Postgres Nextcloud : OK
+[19/07/2026 03:02:31] Nextcloud : maintenance OFF
+[19/07/2026 03:02:31] Rétention : suppression nextcloud_20260712-030002.tar.gz
+[19/07/2026 03:02:32] Dump Postgres Logiciel métier → /mnt/backup/metier/all_20260719-030001.sql.gz
+[19/07/2026 03:02:44] Dump Postgres Logiciel métier : OK
+[19/07/2026 03:02:44] Rétention : suppression all_20260605-030001.sql.gz
+[19/07/2026 03:02:45] Archive Configuration du serveur → /mnt/backup/configuration/configuration_20260719-030001.tar.gz
+[19/07/2026 03:02:52] Archive Configuration du serveur : OK
+[19/07/2026 03:02:52] == Fin (code 0) ==

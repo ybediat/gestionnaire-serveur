@@ -1,0 +1,9 @@
+@@UPGRADES
+{
+  "Devices" : [
+  ]
+}
+@@RESULTAT
+2
+@@META
+1785448841

@@ -1,0 +1,3 @@
+2026-09-12T09:41:12+0200 serveur sshd[1842]: Accepted publickey for admin from 192.168.1.25 port 53144 ssh2
+2026-09-12T09:41:12+0200 serveur sshd[1842]: pam_unix(sshd:session): session opened for user admin(uid=1000)
+2026-09-12T10:03:47+0200 serveur sshd[2011]: Failed password for invalid user test from 203.0.113.42 port 41820 ssh2

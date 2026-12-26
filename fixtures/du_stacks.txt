@@ -1,0 +1,8 @@
+24696061952	/opt/stacks/wordpress
+18253611008	/opt/stacks/nextcloud
+3221225472	/opt/stacks/sftpgo
+524288000	/opt/stacks/jellyfin
+52428800	/opt/stacks/npm
+20971520	/opt/stacks/uptime-kuma
+1048576	/opt/stacks/dockge
+46769639424	/opt/stacks

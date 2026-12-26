@@ -1,0 +1,17 @@
+# /home/pgtunnel/.ssh/authorized_keys du serveur simulé (brique 63).
+#
+# DEUX clés, pour que la révocation de l'une soit démontrable en --fake — et
+# pour que le cas « il n'en reste qu'une » soit atteignable : sur cette cible
+# la garde « dernière clé » est levée, vider le fichier est un geste légitime.
+#
+# Les deux portent leurs restrictions, comme les dépose le parcours
+# « postgresql » : c'est ce préfixe qui limite la clé à un tunnel vers 5432.
+#
+# Blobs ed25519 réellement bien formés (voir fixtures/ssh_keygen_lf_tunnel.txt,
+# dont les empreintes sont celles de CES lignes) : une fixture qui dérive de la
+# réalité ferait passer au vert un contrôle croisé qui échouerait sur le vrai
+# serveur.
+
+restrict,port-forwarding,permitopen="127.0.0.1:5432" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGt6TPwSxYMUZVrAN9Fzk6EQY7uhfXuV0hbW7kUHEVqq metier@poste-compta
+
+restrict,port-forwarding,permitopen="127.0.0.1:5432" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMSqOqM6BdrjKzQfWth7xr41ioMwUo4ypllJf/q6brue metier@poste-atelier

@@ -1,0 +1,11 @@
+TAILLE|266
+SHA|4eb44f9198e6a5219aabb508dd2127536bf47f4c5b03f7d2edfaad7b438a9108
+INSCRIPTIBLE|non
+DOSSIER_INSCRIPTIBLE|non
+VALIDATEUR|fstab|oui
+DEBUT
+LABEL=cloudimg-rootfs	/	 ext4	discard,commit=30,errors=remount-ro	0 1
+LABEL=UEFI	/boot/efi	vfat	umask=0077	0 1
+# Disque de données, ajouté à la main
+/dev/sdc /mnt/donnees ext4 defaults 0 2
+UUID=0d6e5f4a-3b2c-4d1e-8f90-a1b2c3d4e5f6 /mnt/archives ext4 defaults 0 2

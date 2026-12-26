@@ -1,0 +1,9 @@
+# Versions minimales (relecture securite du 21/12/2026) : celles essayees sur
+# le PC de developpement. cryptography >= 44 apporte Argon2id (hash Authelia
+# calcule sur le PC). Plafond au prochain numero majeur de PySide6 et paramiko.
+PySide6>=6.11,<7
+paramiko>=5.0,<6
+cryptography>=44
+keyring>=25
+pytest
+markdown>=3.6

@@ -1,0 +1,10 @@
+[+] Pulling 6/6
+ ⠿ dockge Pulling
+ ⠿ 3f4e05b8b3d1 Already exists
+ ⠿ 9a2c1f8e7b6d Downloading  12.3MB/45.7MB
+ ⠿ 9a2c1f8e7b6d Extracting   45.7MB/45.7MB
+ ⠿ 1c7e2b9f0a4d Pull complete
+ ⠿ 5d8a3c2e1f0b Pull complete
+ ✔ dockge Pulled
+[+] Running 1/1
+ ✔ Container dockge  Started

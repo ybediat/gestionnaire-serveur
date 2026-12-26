@@ -1,0 +1,36 @@
+{
+  "artefacts": [
+    {
+      "fichier": "coffre-opencloud_20261219-043105.tar.gz",
+      "format": "tar.gz",
+      "role": "fichiers"
+    },
+    {
+      "fichier": "coffre-opencloud_20261219-043105.stack.tar.gz",
+      "format": "tar.gz",
+      "role": "stack"
+    }
+  ],
+  "backup_id": "coffre-opencloud-20261219-043105",
+  "dossier_stack": "/opt/stacks/opencloud",
+  "empreintes": "coffre-opencloud_20261219-043105.sha256",
+  "format": "gestionnaire-backup",
+  "horodatage": "20261219-043105",
+  "serveur_origine": "Coffre hors-site",
+  "source": {
+    "archive": {
+      "base": "/",
+      "chemins": "var/lib/opencloud",
+      "conteneur": "opencloud",
+      "mode": "arret"
+    },
+    "auto": false,
+    "copie_distante": false,
+    "id": "coffre-opencloud",
+    "libelle": "OpenCloud (coffre)",
+    "maintenance": "",
+    "retention_archive": 2,
+    "retention_base": 6
+  },
+  "version": 1
+}

@@ -1,0 +1,9 @@
+@@CHECK
+12 packages can be updated.
+4 updates are security updates.
+@@STAMP
+1784867520
+@@REBOOT
+OUI
+linux-image-generic
+linux-base

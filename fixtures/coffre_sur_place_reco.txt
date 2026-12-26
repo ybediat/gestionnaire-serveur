@@ -1,0 +1,18 @@
+@@@SUR-PLACE conteneurs
+opencloud|running|opencloud
+nextcloud|running|nextcloud
+nextcloud-cron|running|nextcloud
+postgres-nextcloud|running|nextcloud
+@@@SUR-PLACE demarrages
+/opencloud|2026-12-20T08:12:03.418226Z
+/nextcloud|2026-12-20T08:12:05.1Z
+/nextcloud-cron|2026-12-20T08:12:05.2Z
+/postgres-nextcloud|2026-12-20T08:12:01Z
+@@@SUR-PLACE montages opencloud
+/etc/opencloud|true|/srv/opencloud/config
+/var/lib/opencloud|true|/srv/opencloud/data
+@@@SUR-PLACE montages nextcloud
+/var/www/html|true|/srv/nextcloud/html
+@@@SUR-PLACE montages postgres-nextcloud
+/var/lib/postgresql/data|true|/var/lib/docker/volumes/nextcloud_db/_data
+@@@SUR-PLACE inacheve

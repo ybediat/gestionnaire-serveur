@@ -1,0 +1,1 @@
+{"name":"vaultwarden","services":{"vaultwarden":{"image":"vaultwarden/server:1.37.1"}}}

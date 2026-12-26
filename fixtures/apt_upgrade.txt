@@ -1,0 +1,16 @@
+Reading package lists... Done
+Building dependency tree... Done
+Reading state information... Done
+Calculating upgrade... Done
+The following packages will be upgraded:
+  libssl3t64 openssl tzdata
+3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
+Need to get 2 890 kB of archives.
+After this operation, 12,3 kB of additional disk space will be used.
+Get:1 http://security.ubuntu.com/ubuntu noble-security/main amd64 openssl amd64 3.0.13-0ubuntu3.4 [1 130 kB]
+Fetched 2 890 kB in 0s (7 421 kB/s)
+Setting up tzdata (2024b-0ubuntu0.24.04) ...
+Setting up libssl3t64:amd64 (3.0.13-0ubuntu3.4) ...
+Setting up openssl (3.0.13-0ubuntu3.4) ...
+Processing triggers for man-db (2.12.0-4build2) ...
+Processing triggers for libc-bin (2.39-0ubuntu8.3) ...

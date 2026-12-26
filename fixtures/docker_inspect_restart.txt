@@ -1,0 +1,6 @@
+/dockge unless-stopped
+/npm-app-1 always
+/nextcloud-app-1 unless-stopped
+/nextcloud-cron-1 no
+/postgres-db-1 unless-stopped
+/uptime-kuma no

@@ -1,0 +1,75 @@
+@@@COFFRE-HORS-SITE reglages.json
+{
+  "format": 1,
+  "host": "192.168.1.20",
+  "port": 22,
+  "dossier_second": "/srv/coffre-hors-site",
+  "horaire_envoi": [
+    4,
+    30
+  ],
+  "horaire_nettoyage": [
+    11,
+    0
+  ],
+  "retention": {
+    "quotidiennes": 7,
+    "hebdomadaires": 4,
+    "mensuelles": 6
+  },
+  "limite_envoi_kio": 0,
+  "url_kuma": ""
+}
+
+@@@COFFRE-HORS-SITE elements.json
+{
+  "format": 1,
+  "elements": [
+    {
+      "id": "opencloud",
+      "libelle": "OpenCloud",
+      "conteneur": "opencloud",
+      "chemins": [
+        "/var/lib/opencloud"
+      ],
+      "mode": "arret",
+      "bases": [],
+      "actif": true
+    },
+    {
+      "id": "nextcloud",
+      "libelle": "Nextcloud",
+      "conteneur": "nextcloud",
+      "chemins": [
+        "/var/www/html/data"
+      ],
+      "mode": "maintenance_nextcloud",
+      "bases": [
+        {
+          "type": "postgres",
+          "conteneur": "postgres-nextcloud",
+          "utilisateur": "nextcloud",
+          "mdp_env": "POSTGRES_PASSWORD",
+          "base_connexion": "postgres"
+        }
+      ],
+      "actif": true
+    }
+  ]
+}
+
+@@@COFFRE-HORS-SITE dernier-envoi
+0 1797650760
+@@@COFFRE-HORS-SITE dernier-envoi.jsonl
+{"element":"opencloud","partie":"dossiers","code":0,"fin":1797650400,"resume":{"message_type":"summary","files_new":4957,"files_changed":0,"files_unmodified":0,"dirs_new":3183,"dirs_changed":0,"dirs_unmodified":0,"data_blobs":866,"tree_blobs":3115,"data_added":102449859,"data_added_packed":61360454,"total_files_processed":4957,"total_bytes_processed":101311047,"total_duration":11.775363638,"backup_start":"2026-12-20T00:03:30.70137336Z","backup_end":"2026-12-20T00:03:42.476737038Z","snapshot_id":"b3641da2f300e0db96dbf2a15f98c577232a8fa6bfd021cc79f84cecac6da8a4"}}
+{"element":"nextcloud","partie":"dossiers","code":0,"fin":1797650700,"resume":{"message_type":"summary","files_new":4,"files_changed":1,"files_unmodified":48210,"dirs_new":0,"dirs_changed":1,"dirs_unmodified":3183,"data_blobs":2,"tree_blobs":3,"data_added":5242880,"data_added_packed":4194304,"total_files_processed":48215,"total_bytes_processed":20971520,"total_duration":68.0,"snapshot_id":"5e4d3c2b1a0988775e4d3c2b1a0988775e4d3c2b1a0988775e4d3c2b1a098877"}}
+{"element":"nextcloud","partie":"base-postgres-postgres-nextcloud","code":0,"fin":1797650760,"resume":{"message_type":"summary","files_new":0,"files_changed":1,"files_unmodified":0,"dirs_new":0,"dirs_changed":1,"dirs_unmodified":3183,"data_blobs":2,"tree_blobs":3,"data_added":8388608,"data_added_packed":1572864,"total_files_processed":1,"total_bytes_processed":33554432,"total_duration":70.2,"snapshot_id":"9f8e7d6c5b4a39219f8e7d6c5b4a39219f8e7d6c5b4a39219f8e7d6c5b4a3921"}}
+@@@COFFRE-HORS-SITE dernier-rapatriement
+0 1797762672 coffre-opencloud
+@@@COFFRE-HORS-SITE absents
+@@@COFFRE-HORS-SITE mdp-recopie
+oui
+@@@COFFRE-HORS-SITE envoi
+oui
+@@@COFFRE-HORS-SITE en-cours
+non

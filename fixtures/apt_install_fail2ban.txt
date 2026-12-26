@@ -1,0 +1,18 @@
+Reading package lists... Done
+Building dependency tree... Done
+Reading state information... Done
+The following additional packages will be installed:
+  python3-pyinotify whois
+Suggested packages:
+  mailx system-log-daemon monit sqlite3
+The following NEW packages will be installed:
+  fail2ban python3-pyinotify whois
+0 upgraded, 3 newly installed, 0 to remove and 0 not upgraded.
+Need to get 512 kB of archives.
+After this operation, 2 466 kB of additional disk space will be used.
+Fetched 512 kB in 0s (3 012 kB/s)
+Selecting previously unselected package fail2ban.
+Unpacking fail2ban (1.0.2-3ubuntu0.1) ...
+Setting up fail2ban (1.0.2-3ubuntu0.1) ...
+Created symlink /etc/systemd/system/multi-user.target.wants/fail2ban.service → /usr/lib/systemd/system/fail2ban.service.
+Processing triggers for man-db (2.12.0-4build2) ...

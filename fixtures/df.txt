@@ -1,0 +1,4 @@
+Mounted on    Size  Used Avail Use%
+/              45G   22G   21G  50%
+/boot         511M   62M  449M  13%
+/srv          916G  798G  118G  88%

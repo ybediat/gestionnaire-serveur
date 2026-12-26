@@ -1,0 +1,4 @@
+coffre-opencloud_20261219-043105.tar.gz
+coffre-opencloud_20261219-043105.stack.tar.gz
+coffre-opencloud_20261219-043105.sha256
+coffre-opencloud_20261219-043105.backup.json

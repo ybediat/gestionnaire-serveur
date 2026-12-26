@@ -1,0 +1,17 @@
+Check indices of the share table.
+Check indices of the filecache table.
+Adding additional index to the oc_filecache table, this can take some time...
+Filecache table updated successfully.
+Check indices of the twofactor_providers table.
+Adding additional twofactor_providers index to the oc_twofactor_providers table, this can take some time...
+Twofactor_providers table updated successfully.
+Check indices of the login_flow_v2 table.
+Check indices of the whats_new table.
+Check indices of the cards table.
+Adding additional cards index to the oc_cards table, this can take some time...
+Cards table updated successfully.
+Check indices of the cards_properties table.
+Check indices of the calendarobjects_props table.
+Check indices of the schedulingobjects table.
+Check indices of the oc_properties table.
+Done.

@@ -3,8 +3,9 @@
 Visible quand l'appli est connectée au serveur qui REÇOIT le coffre hors-site
 (fichier `/etc/cron.d/gestionnaire-serveur-coffre`). Regard et contrôle de
 celui qui héberge les versions chiffrées : réception, place, nettoyage,
-versions suspectes, clé du serveur principal. Rien n'y est lisible en clair et
-rien ne s'y restaure : la récupération reste à la page Restauration du
+versions suspectes, clé du serveur principal, versions du récepteur et du
+restic du nettoyage (`modules/coffre_versions_ui.py`). Rien n'y est lisible en
+clair et rien ne s'y restaure : la récupération reste à la page Restauration du
 serveur principal.
 
 Commandes et lectures : `core/coffre_recu.py`. Conventions : jamais bloquant,
@@ -34,6 +35,7 @@ from core import coffre_cle as cc
 from core import coffre_recu as rc
 from core import coffre_restic as cr
 from core import coffre_scripts as cs
+from modules.coffre_versions_ui import CarteVersionsRecu
 from ui.helpers import (
     BandeauVerdict,
     FlowLayout,
@@ -208,6 +210,10 @@ class CoffreRecuPage(QWidget):
         actions_cle.addWidget(self._b_retablir)
         carte_cle.layout().addLayout(actions_cle)
         layout.addWidget(carte_cle)
+
+        # ── Versions du récepteur et du restic du nettoyage ──
+        self._carte_versions = CarteVersionsRecu(self)
+        layout.addWidget(self._carte_versions.widget)
         layout.addStretch(1)
 
         conteneur, self._voile = poser_voile(zone)
@@ -228,6 +234,7 @@ class CoffreRecuPage(QWidget):
             self._note_geste = ""
             self._arbre.clear()
             self._arbre.setVisible(False)
+            self._carte_versions.vider()
         elif self.isVisible():
             self.refresh()
         self._maj_boutons()
@@ -251,6 +258,7 @@ class CoffreRecuPage(QWidget):
         self._b_ecarter.setEnabled(lu and bool(self._futures))
         self._b_couper.setEnabled(lu and bool(self._etat.cles))
         self._b_retablir.setEnabled(lu and not self._etat.cles and bool(self._etat.cle_coupee))
+        self._carte_versions.maj_boutons(pret and self._lu)
 
     def geste_en_cours(self) -> str:
         """Libellé du geste qu'une fermeture couperait (contre-relecture du lot 4,
@@ -339,6 +347,7 @@ class CoffreRecuPage(QWidget):
         self._t_cle.setText(f"{pastille(niveau_c)} {texte_c}")
         if niveau_c == "probleme":
             alertes.append(texte_c)
+        alertes += self._carte_versions.rendre()
         if alertes:
             self._bandeau.afficher("probleme", alertes)
         elif self._note_geste:

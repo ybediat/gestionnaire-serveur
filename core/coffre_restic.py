@@ -55,7 +55,7 @@ from core.postgres_admin import ENV_NAME_RE, pg_exec, pg_user_flag
 # Versions ÉPINGLÉES partout (principal, second serveur) : un dépôt écrit par
 # une version récente peut refuser une version plus ancienne. Mise à jour sur
 # décision seulement, jamais `latest`.
-VERSION_RESTIC = "0.20.0"
+VERSION_RESTIC = "0.19.1"
 IMAGE_RESTIC = f"restic/restic:{VERSION_RESTIC}"
 IMAGE_REST_SERVER = "restic/rest-server:0.14.0"
 
@@ -1308,6 +1308,15 @@ class Version:
     # la liste par le second serveur (`coffre_scripts.commande_versions_datees`) ;
     # None quand elle n'est pas connue.
     arrivee: int | None = None
+    # Version de restic qui a fait l'envoi (`program_version` de restic
+    # 0.17 et suivants, « restic 0.20.0 ») ; "" si absente.
+    programme: str = ""
+
+
+def _programme(valeur) -> str:
+    """« restic 0.20.0 » (ou « restic 0.18.1-dev (…) ») → « 0.20.0 »."""
+    m = re.match(r"^restic ([0-9][0-9.]*)", str(valeur or "").strip())
+    return m.group(1).rstrip(".") if m else ""
 
 
 def _arrivee(valeur) -> int | None:
@@ -1425,6 +1434,7 @@ def lire_versions(sortie) -> list[Version]:
             filet=_filet_des_tags(item.get("tags")),
             base=_base_des_tags(item.get("tags")),
             arrivee=_arrivee(item.get("arrivee")),
+            programme=_programme(item.get("program_version")),
         ))
     plancher = datetime.min.replace(tzinfo=None)
 

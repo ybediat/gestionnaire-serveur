@@ -130,6 +130,19 @@ FIXTURES: list[tuple[str, object, int]] = [
     # EN TÊTE : ces commandes contiennent `umask 077`, `mkdir -p` et `sh -c`,
     # que des motifs génériques plus bas captent. Les étapes `speciale` du
     # parcours ne lancent rien en simulation (marqueurs posés par l'action).
+    # Mise à jour des programmes du coffre (27/12/2026) : chaque script porte
+    # son repère en première ligne (`core/coffre_mise_a_jour.py`).
+    (SUDO + r"sh -c '# gs-coffre-maj (recepteur|retour-recepteur|nettoyage|retour-nettoyage)\n",
+     "COFFRE_MAJ_OK\n", 0),
+    (r"^sh -c '# gs-coffre-maj (principal|retour-principal)\n", "COFFRE_MAJ_OK\n", 0),
+    # « Vérifier la liaison » (page Coffre hors-site) : version d'essai reçue,
+    # effacement refusé par le second serveur.
+    (r"^sh -c 'exec 9>[^\n]*envoi\.lock[\s\S]*source:essai-liaison",
+     "COFFRE_VERSION 5e1f0a2b\nCOFFRE_SUPPRESSION_REFUSEE\nCOFFRE_VERSION_PRESENTE\n", 0),
+    # Dernière version publiée (même script que la page Mises à jour) : les
+    # versions retenues par l'appli, pour que la simulation dise « à jour ».
+    (r"gs-latest-version[\s\S]* restic/rest-server:latest ", "0.15.0\n", 0),
+    (r"gs-latest-version[\s\S]* restic/restic:latest ", "0.20.0\n", 0),
     (SUDO + r"apt-get install -y curl bzip2 util-linux openssh-client$", "", 0),
     (SUDO + r"apt-get install -y jq$", "", 0),
     (r"^umask 077 && mkdir -p ~/\.coffre-hors-site && chmod 700", "", 0),

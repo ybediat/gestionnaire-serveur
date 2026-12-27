@@ -96,8 +96,16 @@ def script_lire() -> str:
         'echo "libre $(df -B1 --output=avail "$D" 2>/dev/null | tail -n 1)"',
         # Versions au dernier nettoyage (écrites par lui) : pas de restic à lancer.
         f'echo {s} versions; cat "$D/versions.json" 2>/dev/null',
+        # Versions des programmes du coffre (carte « Versions du coffre »).
+        *_mj().lignes_lecture_second(s),
         "true",
     ))
+
+
+def _mj():
+    """`core.coffre_mise_a_jour` importe ce module : import différé."""
+    from core import coffre_mise_a_jour
+    return coffre_mise_a_jour
 
 
 def build_lire_cmd() -> str:
@@ -117,6 +125,8 @@ class EtatRecu:
     octets_occupes: int | None = None
     octets_libres: int | None = None
     versions: list[cr.Version] = field(default_factory=list)
+    # Versions de rest-server et du restic du nettoyage (`coffre_mise_a_jour`).
+    programmes: object = None
 
 
 def _sections(sortie) -> dict[str, str]:
@@ -165,6 +175,7 @@ def lire(sortie) -> EtatRecu:
         elif morceaux[0] == "libre":
             etat.octets_libres = _entier(morceaux[1])
     etat.versions = cr.lire_versions(sec.get("versions", ""))
+    etat.programmes = _mj().lire_versions_second(sec)
     return etat
 
 

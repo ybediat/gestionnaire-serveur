@@ -309,6 +309,36 @@ la seule autre exception est décrite plus bas (« Écarter », sans `--prune`).
   d'aucune source). « Importer une ancienne version rapatriée… » ne sert plus qu'aux dossiers
   d'avant le 21/12/2026.
 
+- **Versions de rest-server et de restic** (`core/coffre_mise_a_jour.py`, cartes de
+  `modules/coffre_versions_ui.py`, 27/12/2026). Elles sont fixées dans `core/coffre_restic.py` ;
+  leur compose et leurs scripts vivent dans le dossier du coffre, ni Dockge ni la page Mises à
+  jour ne les voient. Changer la constante ne met rien à jour : la carte « Versions du coffre »
+  (page « Coffre reçu ») et la carte « Version de restic » (page « Coffre hors-site ») le font.
+  Règles : on n'avance que vers la version validée, jamais en arrière (une appli en retard ne
+  propose rien) ; « Chercher une version plus récente » informe seulement, avec le lien des notes
+  de version. Chaque nouvelle `IMAGE_REST_SERVER` a sa phrase dans `NOTES_VALIDEES` (test). Copie
+  `*.precedent` avant toute réécriture ; jamais `.htpasswd`, mot de passe, dépôt ni `down`. Côté
+  second serveur : verrou du nettoyage (75) et aucun processus du compte du tunnel (76, accès du
+  principal en cours) ; l'image est téléchargée AVANT tout changement (80 = rien n'a changé) ; le
+  compose est réécrit par `ci.compose_rest_server`, puis vérifié (en marche, bonne image,
+  `--append-only` ET `--private-repos` dans `OPTIONS` ET sur la ligne de commande du programme
+  qui tourne, `docker top -o pid,args`, sortie lue entière, sans filtre ; sans réponse de `docker top`, la réussite dit que seule
+  « Vérifier la liaison » le prouve), sinon l'ancien est remis tout seul (81). Le script de
+  nettoyage ne change que d'étiquette de restic (`sed`). Côté principal : verrou du coffre (75),
+  image d'abord (80 = rien n'a changé), binaire seulement s'il n'est pas déjà à la version
+  validée (sinon une mise à jour relancée écraserait `restic.precedent`), par
+  `ci.script_installer_binaire` (empreinte), script de nuit régénéré (`ci.installer_envoi`),
+  puis l'essai de liaison ; la page annonce ce geste à la fermeture et au changement de serveur
+  (`geste_en_cours`). Retour en arrière : la copie gardée, revérifiée (protections présentes
+  pour le récepteur) ; pour le récepteur, le compose d'avant le retour est gardé
+  (`compose.yaml.apres`) et remis si la copie ne repart pas (87), 85 seulement si aucun ne
+  repart. Autres gardes (relecture des points faibles) : `pgrep` absent = refus (89) ; le
+  compose n'est réécrit que s'il monte `$D/donnees` et que le conteneur en marche aussi (90 :
+  le réécrire ferait repartir le récepteur sur un dossier vide) ; l'ancien compose remis après
+  un échec est revérifié (88 si lui non plus ne passe pas) ; « Revenir » n'est proposé que vers
+  une version plus ANCIENNE. Écart entre les deux serveurs : la page « Coffre reçu » compare le
+  restic du nettoyage à celui du dernier envoi (`program_version` de la liste des versions).
+
 - **Restaurer directement depuis le coffre** (page Restauration seulement,
   `core/coffre_sur_place.py`) : une application à la fois, sans copie intermédiaire. Quatre règles
   du projet y sont ADAPTÉES, et nulle part ailleurs :

@@ -202,7 +202,9 @@ def get_parcours() -> Parcours:
                     "4. range ce même mot de passe sur le serveur principal, dans le "
                     "dossier du coffre (lisible par votre seul compte).\n\n"
                     "Rejouer l'étape tire un nouveau mot de passe et met les deux "
-                    "serveurs à jour : sans risque pour les versions déjà reçues."
+                    "serveurs à jour : sans risque pour les versions déjà reçues. Pour "
+                    "seulement changer de version, sans toucher au mot de passe, passez "
+                    "plutôt par la carte « Versions du coffre » de la page « Coffre reçu »."
                 ),
                 aller_plus_loin=(
                     "Si le dossier du coffre est sur un disque qui n'est pas monté au "
@@ -275,7 +277,8 @@ def get_parcours() -> Parcours:
                     "Le programme est téléchargé depuis la page officielle de restic, puis "
                     "comparé à l'empreinte SHA-256 publiée avec la version : un fichier "
                     "abîmé ou remplacé est refusé. La version est fixée : une mise à jour "
-                    "se fera volontairement, jamais toute seule."
+                    "se fera volontairement, jamais toute seule, depuis la carte « Version "
+                    "de restic » de la page « Coffre hors-site »."
                 ),
                 aide_echec=(
                     "Le serveur principal doit pouvoir joindre github.com. Un message "

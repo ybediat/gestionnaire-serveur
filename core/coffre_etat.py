@@ -18,6 +18,7 @@ from datetime import datetime
 
 from core import coffre_bases as cb
 from core import coffre_installation as ci
+from core import coffre_mise_a_jour as mj
 from core import avancement as av
 from core import coffre_rapatriement as rap
 from core import coffre_restic as cr
@@ -73,6 +74,8 @@ def build_lire_etat_cmd() -> str:
         f'[ ! -e "$f" ] || echo "${{f##*/{cs.PREFIXE_INACHEVE}}}"; done'
     )
     lignes.append(f"echo {_SECTION} avance; {rap.build_lire_avance_cmd()}")
+    # Version de restic en place (carte « Version de restic »).
+    lignes += mj.lignes_lecture_principal(_SECTION)
     return "; ".join(lignes)
 
 
@@ -98,6 +101,7 @@ class EtatCoffre:
     sur_place: rap.EtatRapatriement | None = None
     sur_place_en_cours: bool = False
     inacheves: tuple[str, ...] = ()
+    restic: mj.VersionsPrincipal = field(default_factory=mj.VersionsPrincipal)
 
     @property
     def occupe(self) -> bool:
@@ -148,6 +152,7 @@ def lire_etat(sortie) -> EtatCoffre:
     etat.envoi_en_cours = verrou_pris and not (etat.rapatriement_en_cours or etat.sur_place_en_cours)
     etat.inacheves = tuple(i for i in sections.get("inacheves", "").split()
                            if cr._RE_IDENTIFIANT.fullmatch(i))
+    etat.restic = mj.lire_versions_principal(sections)
     return etat
 
 

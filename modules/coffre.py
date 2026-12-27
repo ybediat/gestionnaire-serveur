@@ -14,6 +14,8 @@ Contenu, de haut en bas :
   * réglages : horaire, limite de débit, rétention ;
   * « Envoyer maintenant » (le script de nuit lui-même, en flux) ;
   * versions rapatriées sur le disque de sauvegarde (taille, suppression) ;
+  * version de restic : mise à jour vers la version retenue par l'appli,
+    retour à la précédente, essai de liaison (`modules/coffre_versions_ui.py`) ;
   * versions au coffre et place occupée, en lecture seule (tunnel ouvert le
     temps de la lecture).
 
@@ -68,6 +70,7 @@ from ui.champ_emplacement import ChampEmplacement
 from modules.coffre_cle_ui import CarteCleTunnel
 from modules.coffre_paquets_ui import CartePaquetsRapatries
 from modules.coffre_rapatriement_ui import ActionRapatriement
+from modules.coffre_versions_ui import CarteVersionRestic
 from ui.avancement import BarreAvancement
 from ui.helpers import (
     BandeauVerdict,
@@ -565,6 +568,10 @@ class CoffrePage(QWidget):
         self._carte_cle = CarteCleTunnel(self)
         layout.addWidget(self._carte_cle.widget)
 
+        # ── Version de restic (mise à jour, retour, essai de liaison) ──
+        self._carte_restic = CarteVersionRestic(self)
+        layout.addWidget(self._carte_restic.widget)
+
         # ── Versions ──
         carte_versions = carte("Versions au coffre")
         carte_versions.layout().addWidget(texte_carte(
@@ -649,6 +656,7 @@ class CoffrePage(QWidget):
         self._arbre_versions.clear()
         self._arbre_versions.setVisible(False)
         self._carte_paquets.vider()
+        self._carte_restic.vider()
         # Lecture seulement si la page est à l'écran : sur un serveur sans
         # coffre, elle est cachée et n'a rien à lire (`showEvent` relit en
         # arrivant sur la page).
@@ -680,6 +688,14 @@ class CoffrePage(QWidget):
             pret and not self._etat.occupe and self._version_selectionnee() is not None)
         self._carte_cle.maj_boutons(pret)
         self._carte_paquets.maj_boutons(pret)
+        self._carte_restic.maj_boutons(pret)
+
+    def geste_en_cours(self) -> str:
+        """Libellé du geste qu'une fermeture ou un changement de serveur
+        couperait (contre-relecture des versions du coffre, M5) : la mise à jour
+        de restic enchaîne depuis ce PC le script, la régénération de l'envoi de
+        nuit et l'essai de liaison."""
+        return getattr(self._carte_restic, "geste", "") or ""
 
     def _evenement(self, titre: str, niveau: str = "info", detail: str = "") -> None:
         evenement = getattr(self._services, "evenement", None)
@@ -736,6 +752,7 @@ class CoffrePage(QWidget):
 
         texte, niveau = ce.resume_dernier_envoi(etat)
         self._texte_etat.setText(f"{pastille(niveau)} {texte}")
+        self._carte_restic.rendre()
         lignes = [f"• {phrase}" for phrase, _n in ce.lignes_derniere_nuit(etat)]
         self._texte_detail.setText("\n".join(lignes))
         self._texte_detail.setVisible(bool(lignes))

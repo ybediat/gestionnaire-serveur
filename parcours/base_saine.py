@@ -728,8 +728,11 @@ def get_parcours() -> Parcours:
                 aller_plus_loin=(
                     "### Comprendre les deux fichiers de clé\n\n"
 
-                    "Ils sont rangés sur votre ordinateur dans le dossier `~/.ssh` (`~` désigne "
-                    "votre dossier personnel) :\n\n"
+                    "Ils sont rangés sur votre ordinateur dans le dossier "
+                    "`~/.ssh/gestionnaire_serveur` (`~` désigne votre dossier personnel, "
+                    "`C:\\Users\\<vous>` sous Windows), réservé à votre compte. Une clé "
+                    "créée par une version d'avant le 27/12/2026 reste dans `~/.ssh` et "
+                    "continue de servir :\n\n"
 
                     "- `id_gestionnaire` : la clé privée. Elle reste secrète et ne doit jamais "
                     "être copiée sur un serveur ou envoyée à quelqu'un.\n\n"
@@ -752,11 +755,12 @@ def get_parcours() -> Parcours:
                     "À la main, ce serait :\n\n"
 
                     "1. **Créer la paire de clés** :\n"
-                    "   `ssh-keygen -t ed25519 -C gestionnaire-serveur -f ~/.ssh/id_gestionnaire`\n"
+                    "   `mkdir ~/.ssh/gestionnaire_serveur`, puis\n"
+                    "   `ssh-keygen -t ed25519 -C gestionnaire-serveur -f ~/.ssh/gestionnaire_serveur/id_gestionnaire`\n"
                     "2. **Poser la clé publique sur le serveur** :\n"
-                    "   `ssh-copy-id -i ~/.ssh/id_gestionnaire.pub __USER__@__HOST__`\n"
+                    "   `ssh-copy-id -i ~/.ssh/gestionnaire_serveur/id_gestionnaire.pub __USER__@__HOST__`\n"
                     "3. **Tester la connexion par clé** :\n"
-                    "   `ssh -i ~/.ssh/id_gestionnaire __USER__@__HOST__`\n\n"
+                    "   `ssh -i ~/.ssh/gestionnaire_serveur/id_gestionnaire __USER__@__HOST__`\n\n"
 
                     "Une différence, volontaire : pendant le test, l'application garde sa "
                     "première connexion **ouverte**. Si la clé ne marchait pas, vous ne "
@@ -923,7 +927,7 @@ def get_parcours() -> Parcours:
 
                     "**À partir de maintenant, cette clé privée est le SEUL accès au "
                     "serveur.** Elle vit sur ce PC, en un exemplaire "
-                    "(`~/.ssh/id_gestionnaire`). Si ce PC est perdu, volé ou détruit, "
+                    "(`~/.ssh/gestionnaire_serveur/id_gestionnaire`). Si ce PC est perdu, volé ou détruit, "
                     "l'accès l'est aussi — et l'export « en clair » de la page Sécurité "
                     "n'emporte PAS les clés privées par défaut.\n\n"
 
@@ -2000,7 +2004,7 @@ def get_parcours() -> Parcours:
                     "que l'application suit déjà. Les autres pages, elles, utilisent "
                     "la connexion des **Réglages**.\n\n"
                     "Cette étape recopie dans les Réglages l'adresse, le port, "
-                    "l'utilisateur et la clé `~/.ssh/id_gestionnaire` créée à l'étape "
+                    "l'utilisateur et la clé `id_gestionnaire` créée à l'étape "
                     "« Installer une clé SSH », puis connecte l'application. Si les "
                     "Réglages visent déjà un autre serveur, elle vous demande avant "
                     "de les remplacer.\n\n"
@@ -2036,7 +2040,8 @@ def get_parcours() -> Parcours:
                     "L'étape précédente a recopié sa connexion dans les **Réglages** : "
                     "le Tableau de bord, les Logs, les Mises à jour… le pilotent "
                     "désormais. Si vous l'avez passée, c'est dans les Réglages qu'on "
-                    "renseigne l'hôte, l'utilisateur et la clé `~/.ssh/id_gestionnaire`.\n\n"
+                    "renseigne l'hôte, l'utilisateur et la clé "
+                    "`~/.ssh/gestionnaire_serveur/id_gestionnaire`.\n\n"
                     "### Et ensuite ?\n\n"
                     "Le parcours **« 2 - Débuter un serveur avec Docker »** installe "
                     "Docker, Dockge, puis vos premières applications. Une chose à savoir "

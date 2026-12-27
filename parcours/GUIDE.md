@@ -72,7 +72,7 @@ Champs **obligatoires** : `etape_id`, `titre`, `explication`. Tout le reste a un
 | `verification` | `None` | commande post-exécution ; exit ≠ 0 → **ECHOUEE** malgré tout |
 | `requiert` | `()` | `etape_id`s devant être en place avant d'exécuter celle-ci |
 | `sensible` | `False` | la page fait **confirmer** (commande exacte affichée) avant d'exécuter |
-| `optionnelle` | `False` | bouton **« Passer »** mis en avant |
+| `optionnelle` | `False` | bouton **« Ignorer »** (étape manuelle ou exécutée) ; une étape ignorée ne compte plus comme à faire, « Ne plus ignorer » y revient |
 | `action_id` | `""` | pour `type="speciale"` : nom du callback fourni par la page |
 | `logiciel` | `""` | en présentation « catalogue » : le `logiciel_id` de la fiche où cette étape apparaît |
 

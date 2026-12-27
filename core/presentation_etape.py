@@ -168,7 +168,7 @@ def ruban_action(
     if etat == Etat.COCHEE:
         return RubanAction("Étape faite", _fin_de_parcours(titre_suivante), suite)
     if etat == Etat.PASSEE:
-        return RubanAction("Étape passée", _fin_de_parcours(titre_suivante), suite)
+        return RubanAction("Étape ignorée", _fin_de_parcours(titre_suivante), suite)
     if etat == Etat.NON_CONCERNEE:
         return RubanAction("Ne concerne pas ce serveur",
                            ("La condition de cette étape n'est pas remplie : rien à faire.",
@@ -292,8 +292,9 @@ class Enchainement:
 # ============================================================================
 # Rôles des boutons : la page a un bouton par rôle et ne fait que montrer ceux
 # que la barre demande, dans l'ordre donné, avec le style donné.
-#   passer · echec_manuelle · verifier · executer · cocher · decocher · suivant
-#   reessayer · copier_bilan · lire_aide · arreter_enchainement · arreter
+#   passer (« Ignorer ») · ne_plus_ignorer · echec_manuelle · verifier · executer
+#   cocher · decocher · suivant · reessayer · copier_bilan · lire_aide
+#   arreter_enchainement · arreter · connecter (ouvre la connexion des parcours)
 # Styles : "principal" (le seul bouton plein), "succes" (principal vert, étape
 # en place), "secondaire", "discret".
 @dataclass(frozen=True)
@@ -343,6 +344,11 @@ class BarreAction:
 CONSIGNE_SANS_CONNEXION = (
     "Connectez-vous pour exécuter : cliquez sur l'adresse du serveur, en haut à droite."
 )
+# Étape manuelle lue sans connexion (27/12/2026) : « C'est fait » se range sur
+# le serveur visé, il faut donc la connexion DES PARCOURS (barre du haut), qui
+# peut manquer alors que le reste de l'appli est connecté. On le dit, avec un
+# bouton qui l'ouvre, au lieu de faire disparaître « C'est fait » sans un mot.
+CONSIGNE_COCHER_SANS_CONNEXION = "Connectez les parcours pour cocher « C'est fait »"
 
 
 def premiere_phrase(markdown: str) -> str:
@@ -361,7 +367,7 @@ def _phrase_terminee(etat: Etat) -> str:
         Etat.REUSSIE: "C'est en place.",
         Etat.DEJA_FAIT: "Déjà en place sur ce serveur.",
         Etat.COCHEE: "C'est fait.",
-        Etat.PASSEE: "Étape passée.",
+        Etat.PASSEE: "Étape ignorée.",
         Etat.NON_CONCERNEE: "Ne concerne pas ce serveur.",
     }[etat]
 
@@ -456,6 +462,9 @@ def _barre_action(
         boutons = []
         if etat == Etat.COCHEE and connecte:
             boutons.append(Bouton("decocher", "Décocher", "discret"))
+        if etat == Etat.PASSEE and connecte:
+            # « Ignorer » n'est qu'un choix : on peut y revenir.
+            boutons.append(Bouton("ne_plus_ignorer", "Ne plus ignorer", "discret"))
         if bilan and en_place:
             boutons.append(Bouton("copier_bilan", "Copier le bilan", "secondaire"))
         if suivant is not None:
@@ -469,18 +478,24 @@ def _barre_action(
     manuelle = etape.type == "manuelle"
     verifiable = bool(etape.check or etape.condition)
 
-    # 4) Lecture sans connexion : on lit, on n'agit pas.
+    # 4) Lecture sans connexion : on lit, on n'agit pas — mais on dit comment
+    #    agir, avec « Se connecter » à portée de main.
+    connecter = Bouton("connecter", "Se connecter", "secondaire")
     if not connecte:
         if manuelle:
             ruban = ruban_action(etape, etat, legendes, titre_suivante)
-            boutons = (Bouton("suivant", suivant.libelle, "principal", suivante_lisible),) \
-                if suivant is not None else ()
+            boutons = (connecter,)
+            if suivant is not None:
+                boutons += (Bouton("suivant", suivant.libelle, "principal", suivante_lisible),)
             resume = _jointure(ruban.lignes[:1]) or ruban.titre
+            resume = f"{resume} · {CONSIGNE_COCHER_SANS_CONNEXION}" if resume \
+                else CONSIGNE_COCHER_SANS_CONNEXION
             if not suivante_lisible:
                 resume = CONSIGNE_SANS_CONNEXION
             return BarreAction("sans_connexion", "", resume,
-                               "\n".join((*ruban.lignes, CONSIGNE_SANS_CONNEXION)), boutons)
-        boutons = [Bouton("verifier", "Vérifier", "secondaire", False),
+                               "\n".join((*ruban.lignes, CONSIGNE_COCHER_SANS_CONNEXION + ".",
+                                           CONSIGNE_SANS_CONNEXION)), boutons)
+        boutons = [connecter, Bouton("verifier", "Vérifier", "secondaire", False),
                    Bouton("executer", "Exécuter…" if etape.sensible else "Exécuter",
                           "principal", False)]
         return BarreAction("sans_connexion", "", CONSIGNE_SANS_CONNEXION,
@@ -490,6 +505,8 @@ def _barre_action(
     if etat == Etat.ECHOUEE:
         resume = "Échec · " + (raison or "l'étape n'a pas abouti : voir l'activité du serveur.")
         boutons = []
+        if etape.optionnelle:
+            boutons.append(Bouton("passer", "Ignorer", "discret"))
         if aide_echec:
             boutons.append(Bouton("lire_aide", "Lire l'aide", "secondaire"))
         if manuelle:
@@ -504,9 +521,12 @@ def _barre_action(
     ruban = ruban_action(etape, etat, legendes, titre_suivante)
     detail = "\n".join(ruban.lignes)
 
-    # 6) Étape à faire soi-même.
+    # 6) Étape à faire soi-même. Facultative : on peut l'ignorer (27/12/2026,
+    #    elle ne compte plus comme « à faire » et reste distincte d'une faite).
     if manuelle:
         boutons = []
+        if etape.optionnelle:
+            boutons.append(Bouton("passer", "Ignorer", "discret"))
         if aide_echec:
             boutons.append(Bouton("echec_manuelle", "Ça n'a pas marché", "discret"))
         if verifiable:
@@ -518,7 +538,7 @@ def _barre_action(
     # 7) Étape que l'appli exécute (commandes ou geste guidé).
     boutons = []
     if etape.optionnelle:
-        boutons.append(Bouton("passer", "Passer", "discret"))
+        boutons.append(Bouton("passer", "Ignorer", "discret"))
     boutons.append(Bouton("verifier", "Vérifier", "secondaire"))
     boutons.append(Bouton("executer", "Exécuter…" if etape.sensible else "Exécuter", "principal"))
     return BarreAction("a_faire", "", f"{ruban.titre} {_jointure(ruban.lignes)}", detail,
@@ -543,7 +563,7 @@ def barre_fiche(
 ) -> BarreAction:
     """La barre d'action, dite avec les mots d'un catalogue (« Installer »).
 
-    Une fiche n'a ni étape suivante, ni « Passer » : on installe, ou on s'en va.
+    Une fiche n'a ni étape suivante, ni « Ignorer » : on installe, ou on s'en va.
     `principale` : l'installation du logiciel ; sinon, un préalable ou un
     complément, d'où l'on revient à la fiche une fois fait. `lecture` : rien à
     installer ici (SQLite, PostgreSQL qui a son propre parcours)."""

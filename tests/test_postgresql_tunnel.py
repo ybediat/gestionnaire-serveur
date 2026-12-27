@@ -288,24 +288,40 @@ class _SshCleLocale:
         rappel(SimpleNamespace(exit_code=0, stderr=""))
 
 
-def test_l_action_cree_pgtunnel_dans_les_cles_du_programme_et_la_reutilise(
-    tmp_path, monkeypatch,
-):
-    """Plus de chasse manuelle dans ~/.ssh : une paire dédiée et stable."""
-    monkeypatch.setattr(installation, "dossier_donnees", lambda: str(tmp_path))
+def _page_cle_tunnel(tmp_path, monkeypatch):
+    """Page minimale : données du programme dans `tmp_path/programme`, dossier
+    personnel des clés dans `tmp_path/.ssh/gestionnaire_serveur` — jamais le
+    vrai `~/.ssh` du PC."""
+    import types
+
+    monkeypatch.setattr(installation, "dossier_donnees", lambda: str(tmp_path / "programme"))
+    monkeypatch.setattr(installation, "dossier_cles_application",
+                        lambda: str(tmp_path / ".ssh" / "gestionnaire_serveur"))
     page = SimpleNamespace(
         _fake=False,
         _ssh=_SshCleLocale(),
         _in_user=SimpleNamespace(text=lambda: "root"),
     )
+    for nom in ("_dossier_cle_gestionnaire", "_chemin_cle_existante"):
+        setattr(page, nom, types.MethodType(getattr(InstallationPage, nom), page))
+    return page
+
+
+def test_l_action_cree_pgtunnel_dans_le_dossier_des_cles_et_la_reutilise(
+    tmp_path, monkeypatch,
+):
+    """Plus de chasse manuelle dans ~/.ssh : une paire dédiée et stable, dans
+    `~/.ssh/gestionnaire_serveur` depuis le 27/12/2026."""
+    page = _page_cle_tunnel(tmp_path, monkeypatch)
     etape = SimpleNamespace(etape_id="cle_tunnel")
 
     moteur1 = _MoteurCleLocale()
     InstallationPage._action_installer_cle_tunnel(page, moteur1, etape)
 
-    privee = tmp_path / "cles" / NOM_CLE_TUNNEL_CLIENT
+    privee = tmp_path / ".ssh" / "gestionnaire_serveur" / NOM_CLE_TUNNEL_CLIENT
     publique = privee.with_name(privee.name + ".pub")
     assert privee.is_file() and publique.is_file()
+    assert not (tmp_path / "programme" / "cles").exists()
     contenu_initial = privee.read_bytes()
     assert moteur1.reussies == ["cle_tunnel"] and not moteur1.echecs
     assert moteur1.jetons["__CLE_TUNNEL_CLIENT__"] == privee.as_posix()
@@ -317,6 +333,25 @@ def test_l_action_cree_pgtunnel_dans_les_cles_du_programme_et_la_reutilise(
     InstallationPage._action_installer_cle_tunnel(page, moteur2, etape)
     assert privee.read_bytes() == contenu_initial
     assert "réutilisée" in "\n".join(texte for _etape, texte in moteur2.sorties)
+
+
+def test_une_cle_pgtunnel_ancienne_reste_dans_cles_du_programme(tmp_path, monkeypatch):
+    """Une clé créée avant le 27/12/2026 dans `cles/` est réutilisée sur place :
+    elle est déjà autorisée sur le serveur, la déplacer ou la doubler casserait
+    l'essai du tunnel."""
+    from core.cles_ssh import generer_paire_ed25519
+
+    page = _page_cle_tunnel(tmp_path, monkeypatch)
+    ancienne = tmp_path / "programme" / "cles" / NOM_CLE_TUNNEL_CLIENT
+    generer_paire_ed25519(str(ancienne), NOM_CLE_TUNNEL_CLIENT)
+    contenu = ancienne.read_bytes()
+
+    moteur = _MoteurCleLocale()
+    InstallationPage._action_installer_cle_tunnel(page, moteur, SimpleNamespace(etape_id="cle_tunnel"))
+
+    assert ancienne.read_bytes() == contenu
+    assert moteur.jetons["__CLE_TUNNEL_CLIENT__"] == ancienne.as_posix()
+    assert not (tmp_path / ".ssh" / "gestionnaire_serveur" / NOM_CLE_TUNNEL_CLIENT).exists()
 
 
 def test_la_commande_d_essai_protege_le_chemin_de_cle_avec_des_guillemets():

@@ -1094,7 +1094,7 @@ def get_parcours() -> Parcours:
                     "à jour tout seul ; réservez donc ce groupe à votre propre "
                     "compte.\n\n"
                     "### La conséquence pour votre clé SSH\n\n"
-                    "La clé créée par l'application (`~/.ssh/id_gestionnaire`, sur "
+                    "La clé créée par l'application (`~/.ssh/gestionnaire_serveur/id_gestionnaire`, sur "
                     "votre PC) n'a pas de phrase de passe : c'est ce qui permet à "
                     "l'application de se connecter seule. Avec ce groupe, **qui copie "
                     "ce fichier** depuis votre PC devient, en pratique, administrateur "

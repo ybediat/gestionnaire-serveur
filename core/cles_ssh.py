@@ -906,6 +906,110 @@ def verrouiller_permissions_cle_privee(chemin_prive: str) -> None:
             )
 
 
+# ------------------------------------------------ dossier des clés de ce PC
+# Depuis le 27/12/2026, les NOUVELLES clés créées par l'application vivent
+# toutes dans un seul dossier : `~/.ssh/gestionnaire_serveur/` (`~` = dossier
+# personnel, `C:\Users\<nom>` sous Windows). Avant, il y en avait deux : le
+# parcours d'installation écrivait `~/.ssh/id_gestionnaire`, et la page Sécurité
+# comme la clé du tunnel PostgreSQL le dossier `cles/` du programme. Ce dernier
+# suit l'exécutable : il partait avec une réinstallation ou une copie du dossier
+# du logiciel, et sa protection dépendait de l'endroit où l'exe était posé.
+#
+# Les clés déjà créées NE SONT PAS déplacées : les profils citent leur chemin
+# (connexion, Dropbear, tunnel), et une clé déplacée peut couper l'accès au
+# serveur ou le déverrouillage au démarrage. `dossiers_cles_connus()` et
+# `cle_deja_presente()` servent à les retrouver et à les réutiliser.
+NOM_DOSSIER_CLES = "gestionnaire_serveur"
+
+
+def dossier_cles_application(personnel: str | None = None) -> str:
+    """`~/.ssh/gestionnaire_serveur`, sans le créer (`personnel` : pour les tests)."""
+    base = personnel if personnel is not None else os.path.expanduser("~")
+    return os.path.join(base, ".ssh", NOM_DOSSIER_CLES)
+
+
+def dossiers_cles_connus(dossier_donnees: str, personnel: str | None = None) -> list[str]:
+    """Tous les dossiers où l'application a pu ranger une clé, le neuf d'abord :
+    `~/.ssh/gestionnaire_serveur`, puis `<données>/cles` et `~/.ssh` (versions
+    d'avant le 27/12/2026). Sert à reconnaître une clé de ce PC que le profil
+    ne cite pas (Dropbear) — jamais à en déplacer une."""
+    base = personnel if personnel is not None else os.path.expanduser("~")
+    return [
+        dossier_cles_application(base),
+        os.path.join(dossier_donnees, "cles"),
+        os.path.join(base, ".ssh"),
+    ]
+
+
+def cle_deja_presente(nom: str, dossiers: list[str]) -> str:
+    """Premier `<dossier>/<nom>` qui existe (clé privée), ou "".
+
+    Le parcours et le tunnel réutilisent leur clé d'un passage à l'autre et
+    d'un serveur à l'autre : une clé créée par une ancienne version, à
+    l'ancien emplacement, doit être retrouvée plutôt que doublée."""
+    for dossier in dossiers or []:
+        chemin = os.path.join(dossier, nom)
+        if os.path.isfile(chemin):
+            return chemin
+    return ""
+
+
+def chemin_cle_libre(dossier: str, nom: str) -> str:
+    """`<dossier>/<nom>`, ou `<nom>_2`, `<nom>_3`… si le nom est déjà pris
+    (clé privée OU `.pub`). Pour PROPOSER un chemin : une seconde paire (autre
+    serveur, autre usage) ne tombe jamais sur la première. L'écrasement, lui,
+    reste de toute façon refusé par `generer_paire_ed25519`."""
+    candidat = os.path.join(dossier, nom)
+    index = 2
+    while os.path.exists(candidat) or os.path.exists(candidat + ".pub"):
+        candidat = os.path.join(dossier, f"{nom}_{index}")
+        index += 1
+    return candidat
+
+
+def _verrouiller_dossier_windows(dossier: str) -> None:
+    """Dossier lisible par le seul compte courant ; les fichiers créés dedans
+    en héritent (`(OI)(CI)`). Même ordre que pour une clé : le droit explicite
+    d'abord, la coupure de l'héritage ensuite."""
+    identite = _identite_windows_courante()
+    for commande in (
+        ["icacls.exe", dossier, "/grant:r", f"{identite}:(OI)(CI)(F)"],
+        ["icacls.exe", dossier, "/inheritance:r"],
+    ):
+        resultat = _executer_windows_sans_fenetre(commande)
+        if resultat.returncode != 0:
+            raise ErreurCles("Windows n'a pas pu protéger le dossier des clés.")
+
+
+def preparer_dossier_cles(dossier: str | None = None) -> str:
+    """Crée le dossier des clés s'il manque, réservé au compte courant → son chemin.
+
+    POSIX : `~/.ssh` en 0700 s'il faut le créer (un `~/.ssh` existant n'est pas
+    retouché), le dossier de l'application en 0700. Windows : `~/.ssh` hérite du
+    dossier personnel, déjà privé ; seul notre dossier perd l'héritage.
+
+    La protection du dossier est un renfort : chaque clé privée est de toute
+    façon verrouillée une à une (`verrouiller_permissions_cle_privee`), et
+    c'est ce verrou-là qui fait échouer la génération s'il ne prend pas. Un
+    échec ici ne bloque donc rien.
+    """
+    dossier = os.path.abspath(dossier or dossier_cles_application())
+    parent = os.path.dirname(dossier)
+    if not os.path.isdir(parent):
+        os.makedirs(parent, exist_ok=True)
+        if os.name != "nt":
+            os.chmod(parent, 0o700)
+    os.makedirs(dossier, exist_ok=True)
+    try:
+        if os.name != "nt":
+            os.chmod(dossier, 0o700)
+        else:
+            _verrouiller_dossier_windows(dossier)
+    except (OSError, ErreurCles):
+        pass  # renfort seulement, voir la docstring
+    return dossier
+
+
 def _publique_depuis_privee(chemin_prive: str, commentaire: str) -> str:
     """Reconstruit la ligne publique à partir de la clé privée (fichier `.pub` perdu)."""
     from cryptography.hazmat.primitives import serialization
@@ -999,7 +1103,13 @@ def generer_paire_ed25519(
             fichier.write(ligne + "\n")
         return prive, ligne
 
-    os.makedirs(os.path.dirname(prive) or ".", exist_ok=True)
+    # Le dossier des clés de l'application est créé avec ses droits restreints,
+    # quel que soit l'écran qui génère (parcours, Sécurité, tunnel) ; un autre
+    # dossier choisi par l'utilisateur est seulement créé.
+    parent = os.path.dirname(prive) or "."
+    if os.path.normcase(parent) == os.path.normcase(os.path.abspath(dossier_cles_application())):
+        preparer_dossier_cles(parent)
+    os.makedirs(parent, exist_ok=True)
     cle = Ed25519PrivateKey.generate()
     chiffrement = (
         serialization.BestAvailableEncryption(passphrase.encode("utf-8"))

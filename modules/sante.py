@@ -77,6 +77,7 @@ from core.cles_ssh import (
     commande_sauvegarde,
     composer_ligne,
     cles_privees_des_dossiers,
+    dossiers_cles_connus,
     construire_fichier,
     empreinte_cle_locale,
     empreintes_locales,
@@ -1528,12 +1529,10 @@ class SantePage(QWidget):
         chemins = [str(self._config.get(champ) or "") for champ in champs]
         # Puis les paires rangées sur ce PC sans être citées par le profil : une
         # clé générée depuis la page Sécurité pour le déverrouillage reste dans
-        # `cles/` sans toucher à `dropbear_key_path` (constaté le 29/10/2026).
-        # Seuls les `.pub` sont lus.
-        chemins += cles_privees_des_dossiers([
-            os.path.join(dossier_donnees(), "cles"),
-            os.path.join(os.path.expanduser("~"), ".ssh"),
-        ])
+        # son dossier sans toucher à `dropbear_key_path` (constaté le
+        # 29/10/2026). Dossier neuf `~/.ssh/gestionnaire_serveur` d'abord, puis
+        # les emplacements des anciennes versions. Seuls les `.pub` sont lus.
+        chemins += cles_privees_des_dossiers(dossiers_cles_connus(dossier_donnees()))
         chemin = redemarrage.chemin_cle_autorisee(sortie, empreintes_locales(chemins))
         if not chemin:
             return

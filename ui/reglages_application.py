@@ -291,8 +291,9 @@ class OngletApplication(QWidget):
             "privée en clair ouvre un shell sur votre serveur, c'est bien plus "
             "dangereux que la cartographie. Sans elles, la connexion ne "
             "fonctionnera pas sur le nouveau PC tant que vous ne les aurez pas "
-            "recopiées à la main (elles vivent dans « cles/ » du dossier de "
-            "données, et dans « ~/.ssh/id_gestionnaire »). Cochez la case pour "
+            "recopiées à la main (elles vivent dans « ~/.ssh/gestionnaire_serveur », "
+            "et pour celles créées avant le 27/12/2026 dans « cles/ » du dossier "
+            "de données et « ~/.ssh/id_gestionnaire »). Cochez la case pour "
             "les emporter dans l'export lors d'une migration volontaire."
         )
         aide.setWordWrap(True)
@@ -477,8 +478,9 @@ class OngletApplication(QWidget):
             detail_cles = (
                 f"\n\nPAS vos clés privées SSH ({len(cles)} fichier(s) détecté(s)) : "
                 "sur le nouveau PC, la connexion ne fonctionnera pas tant que vous "
-                "ne les aurez pas recopiées à la main (elles vivent dans « cles/ » "
-                "et dans « ~/.ssh/id_gestionnaire »). Cochez « Inclure mes clés "
+                "ne les aurez pas recopiées à la main (elles vivent dans "
+                "« ~/.ssh/gestionnaire_serveur », ou pour les plus anciennes dans "
+                "« cles/ » et « ~/.ssh/id_gestionnaire »). Cochez « Inclure mes clés "
                 "privées SSH » pour les emporter."
             )
         else:

@@ -579,7 +579,7 @@ def get_parcours() -> Parcours:
                 requiert=("compte_tunnel",),
                 optionnelle=True,
                 essentiel=(
-                    "On crée une [clé SSH](lexique:cle-ssh) dédiée à ce PC (`cles/pgtunnel`) "
+                    "On crée une [clé SSH](lexique:cle-ssh) dédiée à ce PC (`~/.ssh/gestionnaire_serveur/pgtunnel`) "
                     "et on autorise sa moitié publique sur le compte `pgtunnel`, limitée à "
                     "la **seule** [redirection](lexique:redirection-de-port) vers la base. "
                     "La clé privée ne quitte jamais ce PC."
@@ -781,7 +781,7 @@ def get_parcours() -> Parcours:
                 optionnelle=True,
                 essentiel=(
                     "On essaie le tunnel depuis ce PC : on l'ouvre avec la clé "
-                    "`cles/pgtunnel`, puis on se connecte à la base sur `localhost:5433`. "
+                    "`pgtunnel` de ce PC, puis on se connecte à la base sur `localhost:5433`. "
                     "**Deux essais doivent échouer** (ouvrir une session, écrire dans la "
                     "base) : c'est la preuve que les verrous tiennent."
                 ),

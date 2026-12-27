@@ -56,8 +56,9 @@ Enregistrée dans le registre d'actions de la page (mécanisme brique 12) :
 
 1. **Générer** une paire **Ed25519** via `cryptography` (déjà dépendance de paramiko),
    commentaire `gestionnaire-serveur`, fichiers `id_gestionnaire` / `.pub` dans
-   `~/.ssh/` du **PC** (répertoire utilisateur Windows). Si la clé existe déjà → la
-   réutiliser (idempotence). Proposer aussi « J'ai déjà une clé » (sélecteur de fichier).
+   `~/.ssh/gestionnaire_serveur/` du **PC** (répertoire utilisateur Windows ; `~/.ssh/`
+   avant le 27/12/2026, une clé qui y est déjà reste réutilisée sur place). Si la clé
+   existe déjà → la réutiliser (idempotence). Proposer aussi « J'ai déjà une clé » (sélecteur de fichier).
 2. **Pousser** la clé publique — sans sudo (fichiers de l'utilisateur connecté), la clé
    passant par `input_data` :
    `mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`.

@@ -325,7 +325,9 @@ def test_barre_sans_connexion_grise_les_actions():
     barre = barre_action(_etape(commandes=_cmd()), Etat.NON_VERIFIEE, connecte=False)
     assert barre.mode == "sans_connexion"
     assert barre.resume == CONSIGNE_SANS_CONNEXION
-    assert barre.boutons and not any(b.actif for b in barre.boutons)
+    # Seul « Se connecter » reste actif : il ouvre la connexion des parcours.
+    assert [b.role for b in barre.boutons if b.actif] == ["connecter"]
+    assert not any(b.actif for b in barre.boutons if b.role != "connecter")
     # Étape manuelle du début : on peut lire la suivante, si elle est lisible.
     lisible = barre_action(_etape(type="manuelle"), Etat.NON_VERIFIEE, connecte=False,
                            titre_suivante="Première connexion")
@@ -449,3 +451,44 @@ def test_titre_sans_numero_d_ordre():
     )
     assert titre_sans_numero("Accéder à ses services") == "Accéder à ses services"
     assert titre_sans_numero("2. Docker") == "Docker"
+
+
+# ------------------------------------------- « C'est fait » et « Ignorer » (27/12/2026)
+def test_manuelle_sans_connexion_dit_comment_cocher():
+    """Constat de Yannis : « C'est fait » avait disparu, sans un mot. La
+    connexion DES PARCOURS manquait (barre du haut), le reste de l'appli était
+    connecté. La barre le dit et propose « Se connecter »."""
+    from core.presentation_etape import CONSIGNE_COCHER_SANS_CONNEXION
+    barre = barre_action(_etape(type="manuelle"), Etat.NON_VERIFIEE, connecte=False,
+                         titre_suivante="Première connexion")
+    assert _roles(barre) == ["connecter", "suivant"]
+    assert CONSIGNE_COCHER_SANS_CONNEXION in barre.resume
+    connectee = barre_action(_etape(type="manuelle"), Etat.NON_VERIFIEE, connecte=True)
+    assert connectee.principal().role == "cocher"
+
+
+def test_manuelle_facultative_peut_etre_ignoree():
+    barre = barre_action(_etape(type="manuelle", optionnelle=True), Etat.NON_VERIFIEE)
+    assert _roles(barre) == ["passer", "cocher"]
+    assert barre.boutons[0].libelle == "Ignorer" and barre.boutons[0].style == "discret"
+    obligatoire = barre_action(_etape(type="manuelle"), Etat.NON_VERIFIEE)
+    assert "passer" not in _roles(obligatoire)
+    executee = barre_action(_etape(commandes=_cmd(), optionnelle=True), Etat.A_FAIRE)
+    assert executee.boutons[0].libelle == "Ignorer"
+    # Une facultative en échec s'ignore aussi.
+    echec = barre_action(_etape(commandes=_cmd(), optionnelle=True), Etat.ECHOUEE)
+    assert "passer" in _roles(echec)
+
+
+def test_etape_ignoree_distincte_d_une_faite_et_reversible():
+    ignoree = barre_action(_etape(type="manuelle", optionnelle=True), Etat.PASSEE,
+                           titre_suivante="Suite")
+    assert ignoree.mode == "terminee"            # pas « en place » (vert)
+    assert ignoree.resume.startswith("Étape ignorée.")
+    assert "ne_plus_ignorer" in _roles(ignoree)
+    faite = barre_action(_etape(type="manuelle"), Etat.COCHEE, titre_suivante="Suite")
+    assert faite.mode == "en_place" and "ne_plus_ignorer" not in _roles(faite)
+    # Sans connexion, rien à défaire.
+    hors_ligne = barre_action(_etape(type="manuelle", optionnelle=True), Etat.PASSEE,
+                              connecte=False)
+    assert "ne_plus_ignorer" not in _roles(hors_ligne)

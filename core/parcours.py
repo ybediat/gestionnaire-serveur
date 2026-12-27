@@ -585,7 +585,7 @@ class Etat(enum.Enum):
     EN_COURS = "en_cours"            # exécution en cours
     REUSSIE = "reussie"              # commandes + vérification OK
     ECHOUEE = "echouee"              # une commande / la vérification a échoué
-    PASSEE = "passee"                # « Passer » (étape optionnelle)
+    PASSEE = "passee"                # « Ignorer » (étape optionnelle)
     COCHEE = "cochee"                # étape manuelle cochée « C'est fait »
 
 
@@ -1141,8 +1141,14 @@ class DeroulementParcours(QObject):
         self._set(etape_id, Etat.ECHOUEE)
 
     def passer(self, etape_id: str) -> None:
-        """Marque l'étape comme volontairement passée (optionnelle)."""
+        """Marque l'étape comme volontairement ignorée (« Ignorer », optionnelle)."""
         self._set(etape_id, Etat.PASSEE)
+
+    def ne_plus_ignorer(self, etape_id: str) -> None:
+        """« Ne plus ignorer » : l'étape ignorée redevient « non vérifiée »
+        (elle compte de nouveau comme à faire). Sans effet sur un autre état."""
+        if self._etats.get(etape_id) == Etat.PASSEE:
+            self._set(etape_id, Etat.NON_VERIFIEE)
 
     def cocher_manuelle(self, etape_id: str, coche: bool = True) -> None:
         """Coche/décoche une étape manuelle (« C'est fait »)."""

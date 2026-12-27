@@ -84,8 +84,10 @@ from core.cles_ssh import (
     commande_liste,
     commande_sauvegarde,
     composer_ligne_pour_cible,
+    chemin_cle_libre,
     construire_fichier,
     controler_empreintes,
+    dossier_cles_application,
     empreinte_cle_locale,
     empreinte_session_simulee,
     essai_connexion_cle,
@@ -737,7 +739,11 @@ class SecuritePage(QWidget):
     # --------------------------------------------- génération / test de clé
     def _generer_paire(self):
         """Génère une paire Ed25519 **sur ce PC** — la privée n'en sort jamais."""
-        defaut = os.path.join(dossier_donnees(), "cles", "id_gestionnaire")
+        # Depuis le 27/12/2026 : `~/.ssh/gestionnaire_serveur/`, plus le dossier
+        # `cles/` du programme (les clés qui y sont restent valables). Un nom
+        # libre est proposé, pour qu'une paire de plus (autre serveur, autre
+        # poste) ne vise jamais le fichier d'une précédente.
+        defaut = chemin_cle_libre(dossier_cles_application(), "id_gestionnaire")
         saisie = _GenerationDialog.demander(self, defaut)
         if saisie is None:
             return
@@ -807,7 +813,10 @@ class SecuritePage(QWidget):
 
     def _tester_connexion(self):
         """Teste une clé dans une instance SSH DÉDIÉE (la principale n'y touche pas)."""
-        depart = str(self._config.get("key_path") or "") or dossier_donnees()
+        depart = str(self._config.get("key_path") or "") or (
+            dossier_cles_application() if os.path.isdir(dossier_cles_application())
+            else dossier_donnees()
+        )
         chemin, _ = QFileDialog.getOpenFileName(
             self, "Clé privée à tester", depart, "Tous les fichiers (*)"
         )
@@ -867,7 +876,7 @@ class SecuritePage(QWidget):
                 "face au vrai serveur.",
             )
             return
-        defaut = os.path.join(dossier_donnees(), "cles", "id_secours")
+        defaut = chemin_cle_libre(dossier_cles_application(), "id_secours")
         saisie = _GenerationDialog.demander(self, defaut)
         if saisie is None:
             return

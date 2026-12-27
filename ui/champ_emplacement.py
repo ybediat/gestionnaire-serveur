@@ -99,9 +99,14 @@ class ChampEmplacement(QWidget):
         layout.addWidget(self._verdict)
 
         # Le bouton suit l'état de la connexion quand le service est donné tel quel.
+        # Branché sur une MÉTHODE du widget, jamais sur un lambda : Qt coupe
+        # alors le branchement tout seul quand le champ est détruit. Un lambda
+        # survivait au champ (le service SSH vit plus longtemps qu'un dialogue
+        # de Réglages) et chaque changement de connexion touchait ensuite un
+        # bouton déjà détruit (« Internal C++ object already deleted »).
         signal = getattr(ssh, "state_changed", None) if not callable(ssh) else None
         if signal is not None:
-            signal.connect(lambda _etat: self.actualiser_etat())
+            signal.connect(self._sur_etat_connexion)
         self.actualiser_etat()
         self._maj_verdict()
 
@@ -144,6 +149,9 @@ class ChampEmplacement(QWidget):
         self._bouton.setToolTip(
             "Choisir un dossier en parcourant le serveur (lecture seule)."
             if connecte else AIDE_HORS_CONNEXION)
+
+    def _sur_etat_connexion(self, _etat: str) -> None:
+        self.actualiser_etat()
 
     def showEvent(self, evenement):  # noqa: N802
         self.actualiser_etat()

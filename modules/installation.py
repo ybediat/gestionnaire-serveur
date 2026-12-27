@@ -103,7 +103,9 @@ from core.lexique import definition as definition_lexique
 from core.cles_ssh import (
     ErreurCles,
     FICHIER_CLES_TUNNEL,
+    cle_deja_presente,
     decouper_ligne,
+    dossier_cles_application,
     essai_connexion_cle,
     generer_paire_ed25519,
     lire_publique_existante,
@@ -253,7 +255,8 @@ _ONGLET_POURQUOI, _ONGLET_COMMANDES, _ONGLET_BLOCS, _ONGLET_PLUS_LOIN, _ONGLET_E
 
 # Un bouton par rôle de la barre d'action (voir `core.presentation_etape.Bouton`).
 _ROLES_BARRE = (
-    "arreter_enchainement", "arreter", "decocher", "passer", "echec_manuelle", "copier_bilan",
+    "arreter_enchainement", "arreter", "decocher", "passer", "ne_plus_ignorer",
+    "echec_manuelle", "copier_bilan", "connecter",
     "lire_aide", "verifier", "executer", "reessayer", "cocher", "suivant",
     "voir_app", "ouvrir_parcours", "retour_fiche",      # fiches du catalogue
 )
@@ -311,7 +314,7 @@ _COULEUR_ETAT = {
 _LIBELLE_ETAT = {
     Etat.NON_VERIFIEE: "non vérifiée",
     Etat.NON_CONCERNEE: "non concernée",
-    Etat.PASSEE: "passée",
+    Etat.PASSEE: "ignorée",
     Etat.DEJA_FAIT: "déjà en place",
     Etat.REUSSIE: "réussie",
     Etat.COCHEE: "faite",
@@ -3163,6 +3166,13 @@ class InstallationPage(QWidget):
             return
         if role == "passer":
             self._passer_courante()
+        elif role == "ne_plus_ignorer":
+            self._ne_plus_ignorer_courante()
+        elif role == "connecter":
+            # La connexion DES PARCOURS (barre du haut) : le serveur principal
+            # d'abord, puis le second si le parcours en vise deux.
+            self._ouvrir_dialogue_connexion(
+                "second" if self.is_connected() and self._est_multicible() else "primaire")
         elif role == "echec_manuelle":
             self._signaler_echec_manuelle()
         elif role == "verifier":
@@ -4059,7 +4069,7 @@ class InstallationPage(QWidget):
             lambda eid, etat, pid=parcours.parcours_id: self._memoriser_etat(pid, eid, etat)
         )
         # État rangé sur le serveur : les constats y partent ; les déclarations
-        # d'une session précédente (« C'est fait » sans check, « Passer ») sont
+        # d'une session précédente (« C'est fait » sans check, « Ignorer ») sont
         # reprises par le moteur. Le reste n'est qu'affiché : il se revérifie.
         self._engine.etat_constate.connect(
             lambda eid, etat, pid=parcours.parcours_id: self._noter_constat(pid, eid, etat)
@@ -5153,6 +5163,15 @@ class InstallationPage(QWidget):
         if etape and self._engine:
             self._engine.passer(etape.etape_id)
 
+    def _ne_plus_ignorer_courante(self):
+        etape = self._etape_courante_obj()
+        if etape and self._engine and self._engine.etat(etape.etape_id) == Etat.PASSEE:
+            # Comme « Décocher » : la déclaration quitte aussi l'état rangé, avant
+            # le moteur, pour que la pastille ne reprenne pas l'ancien souvenir.
+            self._magasin.noter(self._parcours_id_courant,
+                                {etape.etape_id: ep.RETIRER}, ep.maintenant_iso())
+            self._engine.ne_plus_ignorer(etape.etape_id)
+
     def _bloque_sans_connexion(self) -> bool:
         """Vrai si la lecture sans connexion s'arrête à l'étape affichée.
 
@@ -5761,13 +5780,26 @@ class InstallationPage(QWidget):
         self._ssh.run_async(depot, apres_depot, input_data=pub + "\n")
 
     def _dossier_cle_gestionnaire(self) -> Path:
-        """Dossier de `id_gestionnaire` : `~/.ssh`, ou un dossier temporaire en
-        `--fake` (jamais le vrai `~/.ssh` en simulation)."""
+        """Dossier des NOUVELLES clés : `~/.ssh/gestionnaire_serveur`, ou un
+        dossier temporaire en `--fake` (jamais le vrai `~/.ssh` en simulation)."""
         return (
             Path(tempfile.gettempdir()) / "gestionnaire_serveur_cles"
             if self._fake
-            else Path.home() / ".ssh"
+            else Path(dossier_cles_application())
         )
+
+    def _chemin_cle_existante(self, nom: str, ancien: Path) -> str:
+        """Clé `nom` déjà présente sur ce PC → son chemin, sinon "".
+
+        Cherche le dossier neuf, puis `ancien` : l'emplacement des versions
+        d'avant le 27/12/2026 (`~/.ssh` pour `id_gestionnaire`, `cles/` du
+        programme pour `pgtunnel`). Une clé ancienne est réutilisée là où elle
+        est, jamais déplacée : les profils citent son chemin. En `--fake`, seul
+        le dossier temporaire compte."""
+        dossiers = [self._dossier_cle_gestionnaire()]
+        if not self._fake:
+            dossiers.append(ancien)
+        return cle_deja_presente(nom, [str(d) for d in dossiers])
 
     def _cle_privee_du_pc(self) -> str:
         """Chemin de la clé privée que CE PC utiliserait pour le parcours, sans
@@ -5778,8 +5810,7 @@ class InstallationPage(QWidget):
         choisie = self._in_key.text().strip()
         if choisie and os.path.isfile(choisie) and os.path.isfile(choisie + ".pub"):
             return choisie
-        defaut = self._dossier_cle_gestionnaire() / "id_gestionnaire"
-        return str(defaut) if defaut.is_file() else ""
+        return self._chemin_cle_existante("id_gestionnaire", Path.home() / ".ssh")
 
     def _motif_cle_du_pc(self) -> str:
         """« type corps » de la clé publique de CE PC, ou "" (le moteur garde
@@ -5800,14 +5831,17 @@ class InstallationPage(QWidget):
             if os.path.isfile(pub_path):
                 return choisie, Path(pub_path).read_text(encoding="utf-8").strip()
 
-        base = self._dossier_cle_gestionnaire()
-        base.mkdir(parents=True, exist_ok=True)
+        # Une seule clé par PC, réutilisée pour chaque serveur : un second
+        # serveur reçoit la même moitié publique, rien n'est recréé ni écrasé.
+        chemin = (
+            self._chemin_cle_existante("id_gestionnaire", Path.home() / ".ssh")
+            or str(self._dossier_cle_gestionnaire() / "id_gestionnaire")
+        )
         # La fabrication elle-même vit dans `core/cles_ssh` depuis la brique 33 :
         # la page Sécurité génère des paires aussi, et il ne doit y avoir qu'une
-        # seule façon d'en créer une (Ed25519, 0600, jamais d'écrasement).
-        return generer_paire_ed25519(
-            str(base / "id_gestionnaire"), "gestionnaire-serveur", reutiliser=True
-        )
+        # seule façon d'en créer une (Ed25519, 0600, jamais d'écrasement). Elle
+        # crée aussi le dossier `~/.ssh/gestionnaire_serveur` avec ses droits.
+        return generer_paire_ed25519(chemin, "gestionnaire-serveur", reutiliser=True)
 
     def _tester_cle_async(self, etape_id: str, priv: str):
         """Ouvre une seconde connexion authentifiée par la clé, hors thread UI."""
@@ -5841,7 +5875,9 @@ class InstallationPage(QWidget):
     def _action_installer_cle_tunnel(self, engine, etape):
         """Crée puis autorise la clé dédiée de ce PC sur le compte `pgtunnel`.
 
-        La paire vit dans `<dossier du programme>/cles/pgtunnel`. Elle est créée
+        La paire vit dans `~/.ssh/gestionnaire_serveur/pgtunnel` (ou dans
+        `<dossier du programme>/cles/pgtunnel` si une version d'avant le
+        27/12/2026 l'y a créée : elle y reste et sert toujours). Elle est créée
         au premier passage puis réutilisée, sans sélecteur de fichier et sans
         jamais écraser une clé privée existante. La privée reste sur ce PC ;
         seule la moitié publique est déposée sur le serveur.
@@ -5850,12 +5886,10 @@ class InstallationPage(QWidget):
         son mot de passe (CLAUDE.md). Ce n'est pas un secret — une clé publique
         est faite pour être publiée.
         """
-        base = (
-            Path(tempfile.gettempdir()) / "gestionnaire_serveur_cles"
-            if self._fake
-            else Path(dossier_donnees()) / "cles"
+        chemin_attendu = Path(
+            self._chemin_cle_existante(NOM_CLE_TUNNEL_CLIENT, Path(dossier_donnees()) / "cles")
+            or self._dossier_cle_gestionnaire() / NOM_CLE_TUNNEL_CLIENT
         )
-        chemin_attendu = base / NOM_CLE_TUNNEL_CLIENT
         existait = chemin_attendu.is_file()
         try:
             chemin_prive, texte = generer_paire_ed25519(

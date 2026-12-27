@@ -19,7 +19,10 @@
 2. Cette clé vit sur le PC en un exemplaire, à un emplacement qui dépend du chemin par
    lequel elle est née : `~/.ssh/id_gestionnaire` par le parcours
    (`modules/installation.py`, `_generer_ou_lire_cle`), `<données>/cles/id_gestionnaire`
-   par la page Sécurité (`modules/securite.py`, `_generer_paire`).
+   par la page Sécurité (`modules/securite.py`, `_generer_paire`). **Depuis le
+   27/12/2026**, toute nouvelle clé (parcours, Sécurité, tunnel `pgtunnel`) naît dans
+   `~/.ssh/gestionnaire_serveur/` (`core/cles_ssh.dossier_cles_application`) ; les deux
+   anciens emplacements restent lus, rien n'est déplacé.
 3. `fichiers_locaux()` (`core/fichiers_proteges.py`) couvre les JSON racine,
    `profils/<id>/*.json` et le coffre — **pas `cles/`**. L'export en clair ne les emporte
    donc pas.

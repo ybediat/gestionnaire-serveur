@@ -1179,6 +1179,14 @@ class SettingsDialog(QDialog):
         self._cleanup_hook()
         super().closeEvent(event)
 
+    def done(self, code):  # noqa: D401 — surcharge Qt
+        # « Enregistrer », « Annuler » et Échap ferment le dialogue SANS passer
+        # par closeEvent : sans ceci, un test de connexion encore en cours
+        # laissait son branchement au service SSH (qui survit au dialogue), et
+        # la connexion suivante touchait des widgets détruits (27/12/2026).
+        self._cleanup_hook()
+        super().done(code)
+
 
 # ============================================================================
 #                      DIALOGUE « GÉRER LES SERVEURS »

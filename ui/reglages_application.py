@@ -55,8 +55,9 @@ from core.fichiers_proteges import (
     mecanisme_actif,
     protection_disponible,
 )
+from core.cles_ssh import verrouiller_permissions_cle_privee
 from core.journal import journal
-from core.profils import CHAMPS_CHEMIN_CLE
+from core.profils import CHAMPS_CHEMIN_CLE, rattacher_cles_importees
 from custom_widgets import ToggleSwitch
 from ui.helpers import FlowLayout, ZoneDefilante, adapter_dialogue_ecran, confirm_action, show_error
 
@@ -110,10 +111,13 @@ def _carte() -> QFrame:
 class OngletApplication(QWidget):
     """Onglet « Application » : verrou, mémo mot de passe SSH, fichiers locaux."""
 
-    def __init__(self, config, vault):
+    def __init__(self, config, vault, relancer=None):
         super().__init__()
         self._config = config
         self._vault = vault
+        # Rappel du dialogue Réglages : le fermer SANS enregistrer puis relancer
+        # l'application (après un import). Absent (test) : message seul.
+        self._relancer = relancer
         self._build()
         self._refresh_etat()
 
@@ -282,8 +286,8 @@ class OngletApplication(QWidget):
             "passe que vous choisissez (jamais mémorisé nulle part). Sur le nouveau PC : "
             "« Importer un export… » avec ce mot de passe écrit directement les "
             "fichiers dans le dossier de données (plus besoin de dézipper à la "
-            "main) ; redémarrez ensuite l'application pour voir les serveurs "
-            "importés — les fichiers sont re-protégés automatiquement.\n\n"
+            "main) ; l'application redémarre ensuite d'elle-même pour ouvrir les "
+            "serveurs importés — les fichiers sont re-protégés automatiquement.\n\n"
             "Sans le mot de passe, le fichier exporté ne se lit pas : traite-le "
             "quand même comme un document sensible et efface-le une fois la "
             "migration faite.\n\n"
@@ -570,7 +574,11 @@ class OngletApplication(QWidget):
                        "Le contenu déchiffré n'est pas un export valide.")
             return
 
-        existants = {relatif for _, relatif in fichiers_locaux()}
+        # Dossier de la configuration EN COURS, pas `dossier_donnees()` : en
+        # `--fake` c'est `simulation/`, et l'import ne doit jamais écrire dans
+        # la vraie configuration pendant une démonstration (relecture PR 10, F3).
+        dossier = self._dossier_import()
+        existants = {relatif for _, relatif in fichiers_locaux(dossier)}
         ecrases = sorted(existants & set(noms))
         liste = "\n".join(noms)
         if ecrases:
@@ -583,21 +591,89 @@ class OngletApplication(QWidget):
             detail = "\n\nAucun fichier existant sur ce PC ne sera écrasé."
         description = (
             "Écrire le contenu de cet export directement dans le dossier de "
-            f"données de l'application :\n{liste}{detail}"
+            f"données de l'application :\n{liste}{detail}\n\n"
+            "Les Réglages se fermeront ensuite SANS enregistrer (les "
+            "modifications des autres onglets seront abandonnées), puis "
+            "l'application redémarrera."
         )
         if not confirm_action(self, "Importer un export", description,
                               "# action locale (sur ce PC) — aucune commande n'est "
                               "envoyée au serveur", danger=bool(ecrases)):
             return
         try:
-            ecrits = importer_zip(zip_bytes)
+            ecrits = importer_zip(zip_bytes, dossier)
         except (OSError, ValueError) as exc:
             show_error(self, "Import impossible", str(exc))
             return
-        proteger_existants()
+        proteger_existants(dossier)
+        # 28/12/2026 — profil importé « vide » au lancement suivant : la fenêtre
+        # en cours gardait en mémoire la configuration d'AVANT l'import, et le
+        # moindre enregistrement (« Enregistrer » de ces Réglages, un thème…)
+        # réécrivait ce config.json vierge par-dessus celui qu'on venait
+        # d'importer. Le coffre, lui, n'était pas réécrit : d'où un mot de
+        # passe maître demandé sur une application sans serveur.
+        # 1) la mémoire reprend ce qui est sur le disque ; 2) le coffre de la
+        # session est refermé (sa clé est celle de l'ancien vault.enc) ;
+        # 3) l'application redémarre, seule façon sûre que chaque page relise
+        # tout.
+        try:
+            self._config.load()
+        except Exception as exc:  # noqa: BLE001 — l'import est déjà écrit
+            journal.err(f"Relecture de la configuration importée impossible : {exc}")
+        if self._vault is not None:
+            self._vault.lock()
+        cles_corrigees = self._rattacher_cles(ecrits, dossier)
         journal.info(f"Import de {len(ecrits)} fichier(s) depuis {chemin}.")
+        detail_cles = (
+            f"\n\n{cles_corrigees} chemin(s) de clé SSH remis sur les clés "
+            "importées (le chemin de l'ancien PC n'existe pas ici)."
+            if cles_corrigees else ""
+        )
+        if self._relancer is None:
+            QMessageBox.information(
+                self, "Import terminé",
+                f"{len(ecrits)} fichier(s) écrits dans le dossier de données."
+                f"{detail_cles}\n\nRedémarrez l'application pour que les "
+                "serveurs importés apparaissent.",
+            )
+            return
         QMessageBox.information(
             self, "Import terminé",
-            f"{len(ecrits)} fichier(s) écrits dans le dossier de données.\n\n"
-            "Redémarre l'application pour que les serveurs importés apparaissent.",
+            f"{len(ecrits)} fichier(s) écrits dans le dossier de données."
+            f"{detail_cles}\n\nL'application va redémarrer pour ouvrir les "
+            "serveurs importés.",
         )
+        self._relancer()
+
+    def _dossier_import(self) -> str:
+        """Dossier où l'import écrit : celui du config.json en cours."""
+        try:
+            return os.path.dirname(os.path.abspath(self._config.path))
+        except (AttributeError, TypeError):
+            return dossier_donnees()
+
+    def _rattacher_cles(self, ecrits: list[str], dossier: str) -> int:
+        """Clés privées arrivées par l'import : protégées, puis citées par les
+        profils dont le chemin (celui de l'ancien PC) n'existe pas ici.
+        Retourne le nombre de chemins corrigés. Jamais bloquant."""
+        racine = dossier
+        cles = [os.path.join(racine, *relatif.split("/"))
+                for relatif in ecrits if relatif.startswith("cles/")]
+        privees = [c for c in cles if not c.lower().endswith(".pub")]
+        for cle in privees:
+            try:
+                verrouiller_permissions_cle_privee(cle)
+            except (OSError, ValueError) as exc:
+                journal.err(f"Protection de la clé importée {os.path.basename(cle)} "
+                            f"impossible : {exc}")
+        if not privees:
+            return 0
+        try:
+            corrections = rattacher_cles_importees(
+                self._config.profils(), privees, os.path.isfile)
+            for profil_id, valeurs in corrections.items():
+                self._config.regler_profil(profil_id, valeurs)
+        except (OSError, KeyError) as exc:
+            journal.err(f"Chemins des clés importées non corrigés : {exc}")
+            return 0
+        return sum(len(v) for v in corrections.values())

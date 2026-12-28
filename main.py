@@ -11,6 +11,13 @@ from __future__ import annotations
 import argparse
 import sys
 
+# Sous Linux, vérifier les bibliothèques graphiques du système AVANT d'importer
+# Qt : s'il en manque une, Qt s'arrêterait sans fenêtre ni message visible.
+# Seulement au lancement réel (pas quand un test importe ce module).
+if __name__ == "__main__" and sys.platform.startswith("linux"):
+    from core.bibliotheques_linux import verifier_ou_quitter
+    verifier_ou_quitter()
+
 from PySide6.QtCore import QLockFile, QThreadPool, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox

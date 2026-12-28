@@ -138,7 +138,21 @@ def installer() -> None:
             val = mode.value if hasattr(mode, "value") else int(mode)
             libelles = {0: "DEBUG", 1: "WARNING", 2: "CRITICAL", 3: "FATAL", 4: "INFO"}
             libelle = libelles.get(val, "?")
-            if val >= 2:  # CRITICAL / FATAL
+            if val == 3:  # FATAL : Qt va arrêter le programme juste après.
+                # Le dock Journal n'aura jamais le temps de l'afficher (souvent il
+                # n'existe même pas encore, ex. plugin de plateforme introuvable) :
+                # écrire sur stderr et, sous Linux, prévenir par une boîte de
+                # dialogue du bureau, sans Qt.
+                print(f"[Qt-FATAL] {message}", file=sys.stderr, flush=True)
+                if sys.platform.startswith("linux"):
+                    try:
+                        from core.bibliotheques_linux import afficher_alerte
+                        afficher_alerte("L'application s'est arrêtée au démarrage :\n\n"
+                                        f"{message}")
+                    except Exception:
+                        pass
+                _pousser(f"[Qt-{libelle}] {message}", erreur=True)
+            elif val == 2:  # CRITICAL
                 _pousser(f"[Qt-{libelle}] {message}", erreur=True)
             elif val == 1:  # WARNING
                 _pousser(f"[Qt-{libelle}] {message}")

@@ -1421,8 +1421,12 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         QTimer.singleShot(0, self, lambda: self._scroll.ensureWidgetVisible(self._console))
 
     def _application(self, ident: str | None) -> ea.Application | None:
+        """La ligne `ident`, désignée par sa clé ou par son identifiant. Une
+        application déclarée passe avant un conteneur inconnu du même nom."""
         applications = self._inventaire.applications if self._inventaire else []
-        return next((a for a in applications if a.ident == ident), None)
+        trouvees = [a for a in applications if ident in (a.cle, a.ident)]
+        trouvees.sort(key=lambda a: a.genre in (ea.A_PROTEGER, ea.INCONNUE))
+        return trouvees[0] if trouvees else None
 
     def _rendre_fiche(self):
         source = self._selected_source()
@@ -1451,7 +1455,9 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._fiche_etat.setVisible(True)
 
     # ------------------------------------------------- gestes de la liste
-    def _geste_application(self, geste: str, ident: str):
+    def _geste_application(self, geste: str, cle: str):
+        app = self._application(cle)
+        ident = app.ident if app is not None else cle
         if geste == "ouvrir":
             self._ouvrir_fiche(ident)
         elif geste == "restaurer":
@@ -1466,11 +1472,14 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
             if source is not None:
                 self._sauvegarder([source])
         elif geste == "proteger":
-            app = self._application(ident)
             if app is not None:
                 self._proteger([app])
         elif geste == "preciser":
-            self._preciser(ident)
+            self._preciser(cle)
+        elif geste == "rattacher":
+            source = backup_sources.trouver(self._sources, ident)
+            if source is not None and app is not None:
+                self._modifier(source, app.source)
         elif geste == "ignorer":
             ignorees = list(self._config.get(ea.CLE_IGNOREES) or [])
             self._config.set(ea.CLE_IGNOREES, sorted({*ignorees, ident}))
@@ -1507,6 +1516,11 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         if self._busy or not self._require_connected():
             return
         planning = self.planning
+        if planning is not None and planning.occupe:
+            show_error(self, "Planning occupé",
+                       "Une opération est en cours dans l'onglet Planning : attendez "
+                       "sa fin, puis recommencez.")
+            return
         horaire = planning.horaire_lisible() if planning is not None else ""
         dialogue = DialogueProteger(self, applications, horaire,
                                     bool(self._config.get("backup_remote_enabled")))
@@ -1521,6 +1535,10 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
             if existante is None:
                 self._sources.append(source)
             else:
+                # Déjà déclarée : son planning et ses versions gardées restent.
+                source = replace(source, auto=existante.auto,
+                                 retention_archive=existante.retention_archive,
+                                 retention_base=existante.retention_base)
                 self._sources[self._sources.index(existante)] = source
             sources.append(source)
         if not self._persist_sources():
@@ -1531,6 +1549,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._recalculer_inventaire()
 
         def suite(installe: bool = True):
+            self._occuper(False)
             self._sources = backup_sources.charger_pour_config(self._config, self._accounts)
             self._refresh_sources_ui()
             self._recalculer_inventaire()
@@ -1545,6 +1564,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
                                    if s.id in {x.id for x in sources}])
 
         if choix.planifier and planning is not None:
+            self._occuper(True)     # un second « Protéger… » attendrait pour rien
             planning.installer({s.id for s in sources}, suite)
         else:
             suite()
@@ -2181,9 +2201,13 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
 
     def _source_modifier(self):
         source = self._selected_source()
-        if source is None:
-            return
-        form = _SourceForm(self, self._accounts, source, config=self._config, ssh=self._ssh)
+        if source is not None:
+            self._modifier(source, source)
+
+    def _modifier(self, source, proposition):
+        """Formulaire d'une application déclarée, rempli avec `proposition`."""
+        form = _SourceForm(self, self._accounts, proposition, config=self._config,
+                           ssh=self._ssh)
         if form.exec() != QDialog.Accepted:
             return
         modifiee = form.source()
@@ -3563,6 +3587,11 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._ssh.run_async(cmd, lambda r, nom=entry.filename: self._apres_rm(r, nom))
 
     # ------------------------------------------------- état commun
+    def _occuper(self, occupe: bool):
+        """Bloque les gestes de la page, sans opération dans SA console."""
+        self._busy = occupe
+        self._set_controls_enabled(not occupe)
+
     def _begin_op(self):
         self._busy = True
         self._console.set_running(True)
@@ -3874,7 +3903,7 @@ def ebauche_source(app, images: dict[str, str]) -> backup_sources.SourceSauvegar
     )
     for nom in app.conteneurs:
         image = images.get(nom, "")
-        if image in ("postgres", "postgis", "pgvector", "timescaledb"):
+        if image in ("postgres", "postgis", "pgvector", "timescaledb", "pgautoupgrade"):
             source.base = backup_sources.BaseSpec(nom, "")
         elif image in ("mariadb", "mysql"):
             source.base_maria = backup_sources.BaseMariaSpec(

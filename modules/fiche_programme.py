@@ -22,11 +22,13 @@ def lire_coffre(sortie):
     return coffre_etat.lire_etat(sortie)
 
 
-def texte_fiche(crontab, script, coffre, statut, lu_a, ecarts, verdict) -> tuple[str, str]:
+def texte_fiche(crontab, script, coffre, statut, lu_a, ecarts, verdict,
+                script_illisible=False) -> tuple[str, str]:
     """(fiche, écarts) en HTML, d'après ce qui a été lu sur le SERVEUR.
 
     `crontab`/`script` : `None` = pas encore lu ou lecture ratée, ce qui se dit
-    au lieu de passer pour « rien de programmé »."""
+    au lieu de passer pour « rien de programmé ». `script_illisible` : la
+    lecture du script a échoué (coupure), à ne pas dire « en cours »."""
     def h(texte) -> str:
         return html.escape(str(texte))
 
@@ -45,9 +47,16 @@ def texte_fiche(crontab, script, coffre, statut, lu_a, ecarts, verdict) -> tuple
         quand = horaire_fr(horaire) if horaire else "horaire modifié à la main"
         lignes.append(f"{pastille('reussite')} <b>Sauvegarde automatique : {h(quand)}</b>")
         if programme is None:
-            lignes.append(f"{pastille('probleme')} Le programme de sauvegarde est "
-                          + ("introuvable ou illisible sur le serveur : rien n'est sauvegardé."
-                             if script is not None else "en cours de lecture."))
+            if script is None:
+                lignes.append(f"{pastille('info')} " + (
+                    "Le programme de sauvegarde n'a pas pu être lu : actualisez la page."
+                    if script_illisible else "Programme de sauvegarde en cours de lecture."))
+            elif not str(script).strip():
+                lignes.append(f"{pastille('probleme')} Le programme de sauvegarde est "
+                              "introuvable sur le serveur : rien n'est sauvegardé.")
+            else:
+                lignes.append(f"{pastille('probleme')} Programme non reconnu : cette "
+                              "application ne peut pas dire ce qu'il sauvegarde.")
         else:
             for s in programme.sources:
                 garde = f", {s.garder} versions gardées" if s.garder else ""
@@ -85,9 +94,9 @@ def texte_fiche(crontab, script, coffre, statut, lu_a, ecarts, verdict) -> tuple
         )
     if verdict == programme_serveur.AUTRE_VERSION:
         return "<br>".join(lignes), (
-            f"{pastille('info')} Mêmes réglages qu'ici. Le programme a été écrit par une autre "
-            "version de l'application : rien d'urgent. Si celle-ci est la plus récente, "
-            "« Installer / mettre à jour la planification » y apporte ses corrections."
+            f"{pastille('info')} Ce programme a été écrit par une version plus récente de "
+            "l'application. Mettez à jour l'application sur ce PC avant de toucher au "
+            "planning : une réinstallation d'ici remettrait l'ancien programme."
         )
     if verdict == programme_serveur.IDENTIQUE:
         return "<br>".join(lignes), f"{pastille('reussite')} Conforme aux réglages d'ici."

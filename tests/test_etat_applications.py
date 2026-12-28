@@ -149,3 +149,48 @@ def test_hors_planning_signale():
 def test_etat_de_la_copie_sur_le_second_serveur(copie, attendu):
     inv = _inventaire("wiki|wiki|x/wiki", [_source("wiki", copie_distante=True)], copie=copie)
     assert inv.applications[0].distant == attendu
+
+
+def test_base_hors_de_la_sauvegarde_reste_visible():
+    """Relecture de la PR 12 (M2) : « 1 application protégée sur 1 » alors que la
+    base de WordPress n'était copiée nulle part."""
+    ps = ("wordpress|wordpress|wordpress\nwordpress-db|wordpress|mariadb:12\n"
+          "wordpress-redis|wordpress|redis:7")
+    copies = [Entree("wordpress", "w", MAINTENANT)]
+    source = _source("wordpress", auto=True)
+    inv = _inventaire(ps, [source], copies, jours_programmes="")
+    assert _genres(inv) == {"wordpress": ea.DECLAREE, "wordpress-db": ea.INCONNUE}
+    assert inv.applications[0].contenu == "base de données"
+    assert ea.phrase(inv)[1] == "danger"
+    # Prise par la sauvegarde, ou écartée par l'utilisateur : plus rien à dire.
+    source.base_maria = bs.BaseMariaSpec("wordpress-db", "root", "MARIADB_ROOT_PASSWORD")
+    assert ea.phrase(_inventaire(ps, [source], copies))[1] == "ok"
+    source.base_maria = None
+    assert _inventaire(ps, [source], copies, ignorees=["wordpress-db"]).ecartees == [
+        "wordpress-db"]
+
+
+def test_conteneur_renomme_propose_de_rattacher():
+    """Relecture de la PR 12 (M3) : deux lignes « nextcloud », dont une introuvable."""
+    source = _source("nextcloud", "nc-ancien",
+                     base_maria=bs.BaseMariaSpec("nc-base", "root", "MARIADB_ROOT_PASSWORD"))
+    inv = _inventaire("nextcloud|nextcloud|nextcloud:34\nnextcloud-db|nextcloud|mariadb:11",
+                      [source], [Entree("nextcloud", "n", MAINTENANT)])
+    assert _genres(inv) == {"nextcloud": ea.A_RATTACHER} and len(inv.applications) == 1
+    app = inv.applications[0]
+    assert (app.source.id, app.source.archive.conteneur, app.source.base_maria.conteneur) == (
+        "nextcloud", "nextcloud", "nextcloud-db")
+    assert source.archive.conteneur == "nc-ancien"       # rien n'est changé d'office
+    assert ea.phrase(inv) == ("0 application protégée sur 1 : 1 à vérifier", "warning")
+
+
+def test_chaque_ligne_a_sa_cle():
+    """Un conteneur inconnu peut porter le nom d'une application déclarée."""
+    inv = _inventaire("wiki|a|x/autre\nwiki2|b|x/wiki", [_source("wiki", "wiki2")])
+    assert [a.ident for a in inv.applications] == ["wiki", "wiki"]
+    assert len({a.cle for a in inv.applications}) == 2
+
+
+def test_sans_planning_les_copies_manuelles_sont_dites():
+    inv = _inventaire("wiki|wiki|x/wiki", [_source("wiki")], [Entree("wiki", "w", MAINTENANT)])
+    assert "Aucun planning" in inv.applications[0].avertissement

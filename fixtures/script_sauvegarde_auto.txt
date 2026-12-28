@@ -3,6 +3,7 @@
 #  Sauvegarde automatique — Gestionnaire Serveur
 #  Fichier GÉNÉRÉ AUTOMATIQUEMENT — NE PAS ÉDITER À LA MAIN.
 #  (Réinstaller la planification depuis l'appli remplace ce fichier.)
+#  Version du programme : 1
 #  Sources : Configuration du serveur (archive).
 #  Postgres/MariaDB : compte en confiance locale ou mot de passe résolu DANS
 #  le conteneur ($VAR) — aucune valeur de secret n'est écrite dans ce fichier.

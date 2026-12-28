@@ -136,7 +136,7 @@ erreur coûte le plus cher.
 **Tests** : `test_backups.py`, `test_backups_progression.py`, `test_backup_sources.py`,
 `test_backup_config.py`, `test_backup_distant.py`, `test_planificateur*.py`, `test_disque.py`,
 `test_couverture_sauvegarde.py`, `test_restauration.py`, `test_sauvegardes.py`,
-`test_etat_applications.py`, `test_programme_serveur.py`.
+`test_etat_applications.py`, `test_programme_serveur.py`, `test_planning_saisie.py`.
 
 > ⚠️ `modules/restauration.py` porte le point le plus dangereux de l'appli : le
 > `docker compose down -v` du test de restauration. La garde `est_projet_test` (préfixe de

@@ -66,6 +66,8 @@ def boutons_ligne(app: ea.Application) -> list[tuple[str, str, str]]:
         return [("proteger", "Protéger…", "primary"), ("ignorer", "Pas besoin", "subtle")]
     if app.genre == ea.INCONNUE:
         return [("preciser", "Protéger…", "primary"), ("ignorer", "Pas besoin", "subtle")]
+    if app.genre == ea.A_RATTACHER:
+        return [("rattacher", "Rattacher…", "primary"), ("ouvrir", "Voir", "subtle")]
     if app.genre == ea.AU_COFFRE:
         return [("coffre", "Voir le coffre", "secondary")]
     if app.genre in (ea.ORPHELINE, ea.ANCIENNE):
@@ -77,7 +79,7 @@ def boutons_ligne(app: ea.Application) -> list[tuple[str, str, str]]:
 
 
 class ListeApplications(QWidget):
-    """Le tableau des applications. `geste(nom, identifiant)` à chaque clic."""
+    """Le tableau des applications. `geste(nom, clé de la ligne)` à chaque clic."""
 
     geste = Signal(str, str)
 
@@ -142,11 +144,11 @@ class ListeApplications(QWidget):
         self._layout.addWidget(self._corps)
         self.activer(self._actif)
 
-    def _bouton(self, geste: str, texte: str, style: str, ident: str) -> QPushButton:
+    def _bouton(self, geste: str, texte: str, style: str, cle: str) -> QPushButton:
         bouton = QPushButton(texte)
         apply_button_style_to_widget(bouton, style)
         bouton.setProperty("bloquable", geste not in ("ouvrir", "coffre"))
-        bouton.clicked.connect(lambda _c=False: self.geste.emit(geste, ident))
+        bouton.clicked.connect(lambda _c=False: self.geste.emit(geste, cle))
         self._boutons.append(bouton)
         return bouton
 
@@ -162,12 +164,12 @@ class ListeApplications(QWidget):
         grille.setVerticalSpacing(2)
 
         nom = f"<b>{_echapper(app.libelle)}</b>"
-        if app.genre in (ea.DECLAREE, ea.ORPHELINE, ea.ANCIENNE):
+        if app.genre in (ea.DECLAREE, ea.A_RATTACHER, ea.ORPHELINE, ea.ANCIENNE):
             # Le nom ouvre la fiche de l'application.
             nom = (f"<a href='#' style='color:{COLORS['primary']}; "
                    f"text-decoration:none;'>{nom}&nbsp;›</a>")
         titre = _texte(nom, FONT_PT_CARTE)
-        titre.linkActivated.connect(lambda _l: self.geste.emit("ouvrir", app.ident))
+        titre.linkActivated.connect(lambda _l: self.geste.emit("ouvrir", app.cle))
         grille.addWidget(titre, 0, 0, Qt.AlignTop)
         detail = _echapper(app.contenu)
         if app.avertissement:
@@ -196,7 +198,7 @@ class ListeApplications(QWidget):
         if not compact:
             gestes.addStretch(1)
         for geste, texte, style in boutons_ligne(app):
-            gestes.addWidget(self._bouton(geste, texte, style, app.ident))
+            gestes.addWidget(self._bouton(geste, texte, style, app.cle))
         if compact:
             gestes.addStretch(1)
             grille.addLayout(gestes, 2, 0, 1, 3)

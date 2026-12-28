@@ -351,6 +351,7 @@ def generer_script(config, destination, sources, comptes) -> str:
     add("#  Sauvegarde automatique — Gestionnaire Serveur")
     add("#  Fichier GÉNÉRÉ AUTOMATIQUEMENT — NE PAS ÉDITER À LA MAIN.")
     add("#  (Réinstaller la planification depuis l'appli remplace ce fichier.)")
+    add(programme_serveur.LIGNE_VERSION)
     add(f"#  Sources : {_pour_commentaire(contenu)}.")
     add("#  Postgres/MariaDB : compte en confiance locale ou mot de passe résolu DANS")
     add("#  le conteneur ($VAR) — aucune valeur de secret n'est écrite dans ce fichier.")
@@ -1018,8 +1019,8 @@ def script_a_jour(script_installe: str | None, config, destination, sources, com
 
     `True`/`False`, ou `None` quand on ne peut rien affirmer (script absent
     ou vide, réglages refusés par `generer_script`). Un script qui fait la
-    même chose, mais écrit par un autre PC ou une autre version de l'appli,
-    est à jour (28/12/2026 : fausse alerte depuis un second PC)."""
+    même chose, mais écrit depuis un PC passant par une autre adresse, est à
+    jour (28/12/2026 : fausse alerte depuis un second PC)."""
     verdict = comparer_programme(script_installe, config, destination, sources, comptes)
     return None if verdict is None else verdict[0] != programme_serveur.DIFFERENT
 
@@ -1058,11 +1059,14 @@ class PlanificateurPage(QWidget):
         # sans relire quand les réglages de ce PC changent.
         self._crontab_lue: str | None = None
         self._script_lu: str | None = None
+        self._script_illisible = False     # dernière lecture ratée (coupure)
         self._coffre_lu = None
         self._lu_a: datetime | None = None
         self._ecarts: list[str] = []
         self._planif_perimee = False
         self._apres_installation = None    # rappel unique, voir `installer`
+        self._reglages_charges = None      # état des champs au dernier chargement
+        self._saisie_en_attente: dict = {}  # saisie mise de côté par `installer`
         self._current_stream = None
         self._pending_cron_line = ""
         self._pending_sources = []        # sources (auto à jour) pour l'installation en cours
@@ -1478,6 +1482,7 @@ class PlanificateurPage(QWidget):
         # cherchés chez l'ancien serveur).
         self._home = None
         self._crontab_lue = self._script_lu = self._coffre_lu = self._lu_a = None
+        self._script_illisible = False
         self._dernier_statut = None
         self._reevaluer_programme()
         if state == "connecté":
@@ -1495,11 +1500,47 @@ class PlanificateurPage(QWidget):
         self._reevaluer_programme()
 
     # ------------------------------------------------- réglages ⇄ config
-    def _load_settings_to_ui(self):
+    def _load_settings_to_ui(self, garder_saisie: bool = True):
+        """Recharge les champs. Ce que l'utilisateur a changé sans l'installer
+        est remis par-dessus : changer d'onglet ne doit pas le perdre."""
+        saisie = self._saisie_non_installee() if garder_saisie else {}
         self._afficher_horaire()
         self._kuma_url_input.setText(str(self._config.get("kuma_push_url") or ""))
         self._rebuild_source_checks()
         self._rebuild_rotation_table()
+        self._reglages_charges = self._etat_champs()
+        self._remettre_saisie(saisie)
+
+    def _etat_champs(self) -> dict:
+        """Valeur de chaque champ, clé par clé (`serveur` : à qui ils sont)."""
+        etat = {("jour", n): c.isChecked() for n, c in self._day_checks.items()}
+        etat |= {("source", i): c.isChecked() for i, c in self._source_checks.items()}
+        etat["heure"] = self._hour_spin.value()
+        etat["minute"] = self._minute_spin.value()
+        etat["kuma"] = self._kuma_url_input.text()
+        etat["serveur"] = str(self._config.get("host") or "")
+        return etat
+
+    def _saisie_non_installee(self) -> dict:
+        """Champs changés à la main depuis le dernier chargement, `{}` si aucun
+        ou si l'on est passé à un autre serveur."""
+        charges, etat = self._reglages_charges, self._etat_champs()
+        if charges is None or charges["serveur"] != etat["serveur"]:
+            return {}
+        return {cle: v for cle, v in etat.items() if cle in charges and charges[cle] != v}
+
+    def _remettre_saisie(self, saisie: dict):
+        for cle, valeur in saisie.items():
+            if cle == "heure":
+                self._hour_spin.setValue(valeur)
+            elif cle == "minute":
+                self._minute_spin.setValue(valeur)
+            elif cle == "kuma":
+                self._kuma_url_input.setText(valeur)
+            elif isinstance(cle, tuple):
+                cases = self._day_checks if cle[0] == "jour" else self._source_checks
+                if cle[1] in cases:
+                    cases[cle[1]].setChecked(valeur)
 
     def _rebuild_source_checks(self):
         """(Re)construit la liste des sources cochables depuis le registre.
@@ -1589,7 +1630,9 @@ class PlanificateurPage(QWidget):
 
     def _on_script_installe(self, result):
         """Garde le script lu sur le serveur, puis le compare aux réglages."""
-        if result.exit_code != 0:
+        self._script_illisible = result.exit_code != 0
+        if self._script_illisible:
+            self._rendre_fiche()       # une lecture précédente reste affichée, datée
             return
         self._script_lu = result.stdout
         self._lu_a = datetime.now()
@@ -1631,7 +1674,7 @@ class PlanificateurPage(QWidget):
         texte, ecarts = fiche_programme.texte_fiche(
             self._crontab_lue, self._script_lu, self._coffre_lu,
             self._dernier_statut, self._lu_a, self._ecarts,
-            getattr(self, "_verdict", None),
+            getattr(self, "_verdict", None), self._script_illisible,
         )
         self._fiche_texte.setText(texte)
         self._fiche_ecarts.setText(ecarts)
@@ -1662,6 +1705,12 @@ class PlanificateurPage(QWidget):
                 self._config.set("auto_backup_days", jours)
                 if not self._busy:
                     self._afficher_horaire()
+                    if self._reglages_charges is not None:
+                        # L'horaire du serveur devient la référence ; les autres
+                        # champs modifiés à la main le restent.
+                        self._reglages_charges |= {
+                            c: v for c, v in self._etat_champs().items()
+                            if c in ("heure", "minute") or c[0] == "jour"}
         text, color = self._bandeau_texte(self._dernier_statut)
         self._set_bandeau(text, color)
         self._rendre_fiche()
@@ -1771,14 +1820,25 @@ class PlanificateurPage(QWidget):
                             int(self._config.get("auto_backup_hour")),
                             self._config.get("auto_backup_days")))
 
+    @property
+    def occupe(self) -> bool:
+        """Installation, sauvegarde ou nettoyage en cours dans cet onglet."""
+        return self._busy
+
     def installer(self, idents: set[str], suite):
         """Ajoute ces applications au planning, puis appelle `suite(installé ?)`
-        une seule fois, quelle que soit l'issue (refus, annulation, échec)."""
+        une seule fois, quelle que soit l'issue (refus, annulation, échec).
+
+        Une saisie pas encore installée dans cet onglet n'est ni appliquée en
+        douce ni perdue : elle est remise dans les champs à la fin."""
         if self._busy or not self._ssh.is_connected():
             suite(False)
             return
         self._apres_installation = suite
-        self._load_settings_to_ui()
+        self._saisie_en_attente = {
+            cle: v for cle, v in self._saisie_non_installee().items()
+            if cle not in {("source", ident) for ident in idents}}
+        self._load_settings_to_ui(garder_saisie=False)
         for ident in idents:
             case = self._source_checks.get(ident)
             if case is not None:
@@ -1787,6 +1847,13 @@ class PlanificateurPage(QWidget):
 
     def _fin_installation(self, installe: bool):
         suite, self._apres_installation = self._apres_installation, None
+        saisie, self._saisie_en_attente = self._saisie_en_attente, {}
+        if installe:
+            self._reglages_charges = self._etat_champs()
+        elif suite is not None:
+            # Les cases cochées pour « Protéger… » ne sont pas une saisie.
+            self._load_settings_to_ui(garder_saisie=False)
+        self._remettre_saisie(saisie)
         if suite is not None:
             # Hors de la pile d'appels : `suite` peut ouvrir une fenêtre.
             QTimer.singleShot(0, self, lambda: suite(installe))

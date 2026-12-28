@@ -20,6 +20,7 @@ DECLAREE = "declaree"        # sauvegardée par l'application
 AU_COFFRE = "coffre"         # seulement envoyée au coffre hors-site
 A_PROTEGER = "a_proteger"    # installée, recette de sauvegarde connue
 INCONNUE = "inconnue"        # installée, contenu à préciser à la main
+A_RATTACHER = "a_rattacher"  # déclarée, son conteneur a sans doute changé de nom
 ORPHELINE = "orpheline"      # déclarée, mais plus aucun conteneur
 ANCIENNE = "ancienne"        # des fichiers, mais plus de déclaration
 
@@ -82,13 +83,16 @@ def _cle(texte) -> str:
 
 
 def _regrouper(libres: list[Conteneur], pris: set[str], tous: list[Conteneur],
-               parents: dict[str, set[str]]) -> list[tuple[Conteneur, list[Conteneur]]]:
+               parents: dict[str, set[str]], proteges: set[str]) -> list[tuple[Conteneur, list[Conteneur]]]:
     """(conteneur principal, compagnons) des installations encore inconnues.
 
     Dans un même projet Compose, base, cache et conteneurs de même image
     accompagnent l'application. Les autres conteneurs d'un projet déjà protégé
     en font partie seulement si le projet porte le nom de l'application : un
-    unique compose « maison » peut en réunir dix sans rapport."""
+    unique compose « maison » peut en réunir dix sans rapport. Une base que la
+    sauvegarde de son application ne prend pas a TOUJOURS sa ligne : l'ignorer
+    ferait dire « protégée » d'une application sans ses données (28/12/2026).
+    `proteges` : conteneurs déjà couverts par une sauvegarde."""
     groupes: list[tuple[Conteneur, list[Conteneur]]] = []
     projets: dict[str, list[Conteneur]] = {}
     for c in libres:
@@ -96,6 +100,9 @@ def _regrouper(libres: list[Conteneur], pris: set[str], tous: list[Conteneur],
     for projet, membres in projets.items():
         frere = [c for c in tous if c.nom in pris and c.projet and c.projet == projet]
         images = {c.image for c in frere if c.image}
+        if any(c.nom in proteges for c in frere):
+            groupes += [(c, []) for c in membres if c.image_courte in _BASES]
+            membres = [c for c in membres if c.image_courte not in _BASES]
         if frere:
             lies = set().union(*(parents.get(c.nom, set()) | {_cle(c.service)} for c in frere))
             if _cle(projet) in lies:
@@ -137,6 +144,12 @@ class Application:
     source: SourceSauvegarde | None = None
     conteneurs: tuple[str, ...] = ()
     avertissement: str = ""
+
+    @property
+    def cle(self) -> str:
+        """Identifiant UNIQUE de la ligne : un conteneur inconnu peut porter le
+        même nom qu'une application déclarée."""
+        return f"{self.genre}:{self.ident}"
 
 
 @dataclass
@@ -238,8 +251,10 @@ def construire(*, sources, entrees, conteneurs, etat_coffre=None, copie=None, ig
         if source.id in orphelines:
             app.genre, app.protegee, app.compte = ORPHELINE, False, False
             app.avertissement = "Application introuvable sur le serveur"
-        elif jours_programmes is not None and not source.auto and app.distant[1] != "ok":
-            app.avertissement = "Pas dans le planning automatique"
+        elif app.distant[1] != "ok" and (jours_programmes is None or not source.auto):
+            app.avertissement = (
+                "Pas dans le planning automatique" if jours_programmes is not None
+                else "Aucun planning : copies faites à la main seulement")
         lies_au_coffre.update(e.id for e in fs._elements_lies(source, source.id, elements))
         inv.applications.append(app)
 
@@ -266,6 +281,7 @@ def construire(*, sources, entrees, conteneurs, etat_coffre=None, copie=None, ig
         if len(requis) == 1:        # une base à côté ne se devine pas par l'image
             par_image.setdefault(requis[0].lower(), spec)
     declares = {s.id for s in sources}
+    proteges = set(pris)        # avant les recettes seulement proposées
     if inv.conteneurs_lus:
         manques, _couvertes = calculer_couverture(noms, sources)
         for spec in manques:
@@ -291,9 +307,18 @@ def construire(*, sources, entrees, conteneurs, etat_coffre=None, copie=None, ig
                 inv.sans_donnees.append(c.nom)
             else:
                 libres.append(c)
-        for principal, compagnons in _regrouper(libres, pris, conteneurs, parents):
+        for principal, compagnons in _regrouper(
+                libres, pris, conteneurs, parents, proteges):
             # Reconnue par son image quand son nom ne dit rien (« npm-app-1 »).
             spec = par_image.get(principal.image_courte)
+            perdue = _application_perdue(inv, principal, spec)
+            if perdue is not None and principal.nom not in ignorees:
+                perdue.genre, perdue.compte = A_RATTACHER, True
+                perdue.conteneurs = tuple(c.nom for c in (principal, *compagnons))
+                perdue.source = _rattacher(perdue.source, principal, compagnons)
+                perdue.avertissement = (f"Son conteneur a disparu, mais « {principal.nom} » "
+                                        "lui ressemble : à rattacher")
+                continue
             if spec is not None and spec.id not in declares:
                 declares.add(spec.id)
                 spec = _renommer(spec, principal.nom)
@@ -303,8 +328,10 @@ def construire(*, sources, entrees, conteneurs, etat_coffre=None, copie=None, ig
                 continue
             _ranger(inv, ignorees, Application(
                 principal.nom, INCONNUE,
-                principal.projet if principal.projet and compagnons else _nom_lisible(principal),
-                "contenu à préciser",
+                principal.projet if principal.projet and compagnons
+                else principal.nom if principal.image_courte in _BASES
+                else _nom_lisible(principal),
+                "base de données" if principal.image_courte in _BASES else "contenu à préciser",
                 conteneurs=tuple(c.nom for c in (principal, *compagnons))))
 
     # 4. Des fichiers sans déclaration : on les montre, sans les compter.
@@ -316,7 +343,7 @@ def construire(*, sources, entrees, conteneurs, etat_coffre=None, copie=None, ig
             compte=False))
         dernier = max(e.mtime for e in entrees if e.category == ident)
         inv.applications[-1].local = (fs.format_age(dernier, maintenant), "info")
-    ordre = {A_PROTEGER: 0, INCONNUE: 0, DECLAREE: 1, AU_COFFRE: 1, ORPHELINE: 2, ANCIENNE: 3}
+    ordre = {A_PROTEGER: 0, INCONNUE: 0, A_RATTACHER: 0, DECLAREE: 1, AU_COFFRE: 1, ORPHELINE: 2, ANCIENNE: 3}
     inv.applications.sort(key=lambda a: (
         ordre[a.genre], a.protegee, not a.compte, a.libelle.lower()))
     return inv
@@ -330,6 +357,43 @@ def _renommer(spec: SourceSauvegarde, nom: str) -> SourceSauvegarde:
         if partie is not None:
             composantes[champ] = replace(partie, conteneur=nom)
     return replace(spec, **composantes)
+
+
+def _application_perdue(inv: Inventaire, principal: Conteneur, spec) -> Application | None:
+    """L'application déclarée, sans conteneur, à qui `principal` ressemble : même
+    nom, même service, même projet, ou image de la même recette."""
+    noms = {_cle(principal.nom), _cle(principal.service), _cle(principal.projet)} - {""}
+    if spec is not None:
+        noms.add(_cle(spec.id))
+    return next((a for a in inv.applications
+                 if a.genre == ORPHELINE and _cle(a.ident) in noms), None)
+
+
+# Composante d'une source → images de base qui peuvent la porter.
+_IMAGES_PAR_BASE = {
+    "base": {"postgres", "postgis", "pgvector", "pgautoupgrade", "timescaledb"},
+    "base_maria": {"mariadb", "mysql"},
+    "base_mongo": {"mongo"},
+    "base_redis": {"redis", "valkey", "keydb", "dragonfly"},
+    "base_influx": {"influxdb"},
+}
+
+
+def _rattacher(source: SourceSauvegarde, principal: Conteneur,
+               compagnons: list[Conteneur]) -> SourceSauvegarde:
+    """La source, visant les conteneurs d'aujourd'hui. Une base introuvable garde
+    son ancien nom : l'utilisateur la corrige dans le formulaire."""
+    composantes = {}
+    if source.archive is not None:
+        composantes["archive"] = replace(source.archive, conteneur=principal.nom)
+    for champ, images in _IMAGES_PAR_BASE.items():
+        partie = getattr(source, champ)
+        if partie is None:
+            continue
+        reel = next((c.nom for c in (*compagnons, principal) if c.image_courte in images), None)
+        if reel is not None:
+            composantes[champ] = replace(partie, conteneur=reel)
+    return replace(source, **composantes)
 
 
 def _nom_lisible(conteneur: Conteneur) -> str:

@@ -1,6 +1,7 @@
 """La fiche « Ce qui est programmé sur le serveur » : lue dans le vrai script."""
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -10,6 +11,8 @@ pytest.importorskip("PySide6")
 
 from core import backup_sources as bs
 from core import programme_serveur as ps
+from core.backup_storage import build_mounted_source_check_cmd
+from core.pg_accounts import PgAccount
 from modules.fiche_programme import texte_fiche
 from modules.planificateur import (
     MARQUEUR,
@@ -71,11 +74,84 @@ def test_un_autre_pc_par_une_autre_adresse_n_est_pas_un_ecart():
     assert script_a_jour(installe, ici, DEST, _sources(), []) is True
 
 
-def test_un_texte_d_une_autre_version_n_est_pas_une_alerte():
+def _corrige(script, version):
+    """Le même programme, tel qu'une autre version de l'appli l'écrirait."""
+    return script.replace("set -u\n", "set -u\n: autre version\n", 1).replace(
+        ps.LIGNE_VERSION, f"#  Version du programme : {version}")
+
+
+def test_un_programme_plus_ancien_est_a_reinstaller():
+    """Une correction du générateur n'arrive sur le serveur qu'en réinstallant."""
     attendu = generer_script(BASE, DEST, _sources(), [])
-    ancien = attendu.replace("set -u\n", "set -u\n: ancienne version\n", 1)
-    assert ps.comparer(ancien, attendu) == (ps.AUTRE_VERSION, [])
-    assert script_a_jour(ancien, BASE, DEST, _sources(), []) is True
+    assert ps.lire_script(attendu).version == ps.VERSION_PROGRAMME
+    for ancien in (_corrige(attendu, 0), _corrige(attendu, ps.VERSION_PROGRAMME),
+                   _corrige(attendu, 0).replace("#  Version du programme : 0\n", "")):
+        assert ps.comparer(ancien, attendu) == (ps.DIFFERENT, [ps.ECART_PROGRAMME])
+        assert script_a_jour(ancien, BASE, DEST, _sources(), []) is False
+
+
+def test_un_programme_plus_recent_ne_pousse_pas_a_revenir_en_arriere():
+    attendu = generer_script(BASE, DEST, _sources(), [])
+    recent = _corrige(attendu, ps.VERSION_PROGRAMME + 1)
+    assert ps.comparer(recent, attendu) == (ps.AUTRE_VERSION, [])
+    # Un vrai écart de réglage reste dit, même alors.
+    assert ps.comparer(recent, generer_script(BASE, DEST, _sources()[:1], []))[0] == ps.DIFFERENT
+
+
+def test_sans_numero_mais_meme_programme_rien_a_refaire():
+    """Un script installé juste avant ce numéro ne doit pas être signalé."""
+    attendu = generer_script(BASE, DEST, _sources(), [])
+    assert ps.comparer(attendu.replace(ps.LIGNE_VERSION + "\n", ""), attendu) == (
+        ps.IDENTIQUE, [])
+
+
+def test_renommer_une_application_n_est_pas_un_ecart():
+    installe = generer_script(BASE, DEST, _sources(), [])
+    renommees = [replace(_sources()[0], libelle="Mon cloud"), _sources()[1]]
+    assert comparer_programme(installe, BASE, DEST, renommees, [])[0] == ps.IDENTIQUE
+
+
+@pytest.mark.parametrize("prevue", [
+    SimpleNamespace(dir="/mnt/sauvegardes", kind="disque_externe", check_cmd=""),
+    SimpleNamespace(dir="/mnt/sauvegardes", kind="externe_chiffre",
+                    check_cmd=build_mounted_source_check_cmd(
+                        "/dev/mapper/sauvegardes", "/mnt/sauvegardes")),
+])
+def test_meme_dossier_mais_disque_non_verifie_est_une_alerte(prevue):
+    """Relecture de la PR 12 (G1) : installé quand /mnt/sauvegardes était un simple
+    dossier, le script écrirait sur le disque système un soir sans disque."""
+    interne = SimpleNamespace(dir="/mnt/sauvegardes", kind="interne", check_cmd="")
+    installe = generer_script(BASE, interne, _sources(), [])
+    assert "test -w" in ps.lire_script(installe).garde
+    # Même écrit par une version plus récente.
+    for script in (installe, _corrige(installe, ps.VERSION_PROGRAMME + 1)):
+        assert comparer_programme(script, BASE, prevue, _sources(), []) == (
+            ps.DIFFERENT, [ps.ECART_GARDE])
+    assert script_a_jour(installe, BASE, prevue, _sources(), []) is False
+
+
+def test_compte_postgres_ou_conteneur_nextcloud_change_est_une_alerte():
+    """Relecture de la PR 12 (M1) : ces réglages ne sont pas dans le manifeste."""
+    source = bs.SourceSauvegarde(id="pg", libelle="Bases", auto=True,
+                                 base=bs.BaseSpec("postgres", "admin"))
+    avant, apres = (PgAccount(id="admin", libelle="Admin", user=u, mdp_env=env)
+                    for u, env in (("postgres", "POSTGRES_PASSWORD"), ("admin", "AUTRE")))
+    installe = generer_script(BASE, DEST, [source], [avant])
+    assert comparer_programme(installe, BASE, DEST, [source], [avant])[0] == ps.IDENTIQUE
+    assert comparer_programme(installe, BASE, DEST, [source], [apres])[0] == ps.DIFFERENT
+    nextcloud = [replace(_sources()[0], maintenance="nextcloud_occ")]
+    installe = generer_script(BASE, DEST, nextcloud, [])
+    ici = {**BASE, "nextcloud_container": "nextcloud-app-1"}
+    assert comparer_programme(installe, ici, DEST, nextcloud, [])[0] == ps.DIFFERENT
+
+
+def test_changer_le_generateur_impose_de_changer_sa_version():
+    """Empreinte du programme de référence. Si ce test échoue après une
+    modification voulue de `generer_script` : augmenter `VERSION_PROGRAMME`,
+    puis recopier ici le couple affiché."""
+    script = generer_script(COPIE, DEST, _sources(), [])
+    empreinte = hashlib.sha256(ps._neutraliser(script).encode()).hexdigest()[:16]
+    assert (ps.VERSION_PROGRAMME, empreinte) == (1, "339c2f7f882b00ad")
 
 
 @pytest.mark.parametrize("config, dest, change, attendu", [
@@ -96,7 +172,10 @@ def test_un_vrai_ecart_est_dit_en_clair(config, dest, change, attendu):
 def test_script_absent_ou_etranger():
     assert ps.lire_script("") is None
     assert ps.lire_script("#!/bin/sh\necho bonjour\n") is None
-    assert ps.comparer("echo", generer_script(BASE, DEST, _sources(), [])) is None
+    attendu = generer_script(BASE, DEST, _sources(), [])
+    assert ps.comparer("", attendu) is None
+    # Présent mais étranger : c'est à dire, pas à taire.
+    assert ps.comparer("echo", attendu) == (ps.DIFFERENT, [ps.ECART_INCONNU])
 
 
 def test_fiche_ne_confond_pas_illisible_et_rien_de_programme():
@@ -104,6 +183,9 @@ def test_fiche_ne_confond_pas_illisible_et_rien_de_programme():
     assert "Aucune sauvegarde" in texte_fiche("", "", None, None, None, [], None)[0]
     cron = bloc_texte("0 3 * * 1,4 /bin/sh /home/admin/x.sh", MARQUEUR)
     assert "introuvable" in texte_fiche(cron, "", None, None, None, [], None)[0]
+    assert "non reconnu" in texte_fiche(cron, "echo", None, None, None, [], None)[0]
+    assert "en cours" in texte_fiche(cron, None, None, None, None, [], None)[0]
+    assert "pas pu être lu" in texte_fiche(cron, None, None, None, None, [], None, True)[0]
     script = generer_script(BASE, DEST, [replace(_sources()[1], libelle="A <b>")], [])
     fiche, ecarts = texte_fiche(cron, script, None, None, None, ["x"], ps.DIFFERENT)
     assert "03:00" in fiche and "A &lt;b&gt;" in fiche and "Différences" in ecarts

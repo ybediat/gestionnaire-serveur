@@ -1267,9 +1267,13 @@ MP_SMTP_RELAY_ALLOWED_RECIPIENTS='@exemple\\.fr$'"""
 #     scripts) via `docker exec --env-file` : il ne passe jamais en argument.
 #   • `user: 1000:1000` : la doc le propose ; le port 80 reste ouvrable sans root
 #     dans un conteneur (Docker abaisse ip_unprivileged_port_start).
-#   • Famille `mail` (pas `supervision`, qui contient Glances sans mot de passe) :
-#     ntfy est publié sur Internet, il ne doit voir que les applications qui
-#     envoient des messages. Uptime Kuma est déjà dans toutes les familles.
+#   • Famille `mail` (pas `supervision`, qui contient Glances sans mot de passe).
+#     Relecture du 28/12/2026 : cette famille, ntfy la partage avec TOUTES les
+#     applications branchées sur Mailpit (Nextcloud, Vaultwarden…), soit souvent
+#     la plupart. Choix assumé (une famille de plus obligerait à redéployer NPM,
+#     Pangolin et Kuma, cf. core/reseaux.py) et dit dans la fiche : chacune garde
+#     son propre mot de passe, et la plupart sont publiées elles aussi.
+#     Uptime Kuma est déjà dans toutes les familles.
 # Aucun port publié : le téléphone passe par NPM/Pangolin (HTTPS), ou par le VPN.
 _COMPOSE_NTFY = """\
 services:
@@ -1312,7 +1316,8 @@ networks:
 # dans le .env, éditable depuis Dockge sans toucher au compose.
 _ENV_NTFY = """\
 # Adresse publique de ntfy : celle de votre hôte NPM ou ressource Pangolin.
-# Corrigez-la si besoin dans Dockge, puis cliquez sur Deploy.
+# Si elle finit par « exemple.fr », c'est une valeur par défaut (aucun domaine
+# connu de l'application) : remplacez-la dans Dockge, puis cliquez sur Deploy.
 NTFY_BASE_URL=https://ntfy.__DOMAINE__
 # iPhone seulement : retirez le # pour recevoir les alertes tout de suite
 # (voir « Pour aller plus loin » dans la fiche ntfy), puis Deploy.
@@ -3384,7 +3389,13 @@ def get_parcours() -> Parcours:
                     "réseau](lexique:reseau-docker) `mail`, comme Mailpit : celle "
                     "des services qui reçoivent les messages de vos applications. "
                     "Uptime Kuma, membre de toutes les familles, le joint déjà "
-                    "par son nom.\n\n"
+                    "par son nom. Sachez que ntfy y côtoie **toutes** les "
+                    "applications que vous avez branchées sur Mailpit (Nextcloud, "
+                    "Vaultwarden…) : elles peuvent l'atteindre, et lui les "
+                    "atteindre, sur le réseau interne. Chacune garde son propre "
+                    "mot de passe, et la plupart sont publiées elles aussi : le "
+                    "risque est modeste, mais ce réseau n'isole pas ntfy des "
+                    "autres.\n\n"
                     "### Le téléphone doit pouvoir le joindre\n\n"
                     "C'est la seule différence avec une interface "
                     "d'administration, qui n'écoute que sur le serveur : votre "
@@ -3408,7 +3419,10 @@ def get_parcours() -> Parcours:
                     "livre au retour.\n\n"
                     "L'adresse publique choisie va dans le `.env` de la stack "
                     "(`NTFY_BASE_URL`, préremplie en `https://ntfy.__DOMAINE__`) : "
-                    "corrigez-la dans Dockge si vous en prenez une autre.\n\n"
+                    "corrigez-la dans Dockge si vous en prenez une autre. Si elle "
+                    "finit par `exemple.fr`, l'application ne connaissait pas "
+                    "votre domaine (voie « VPN seul ») : c'est une valeur par "
+                    "défaut, à remplacer.\n\n"
                     "### Sur le téléphone\n\n"
                     "Installez l'application **ntfy** (Android ou iPhone). Dans "
                     "ses paramètres, ajoutez votre serveur et le compte `admin`, "
@@ -3535,8 +3549,11 @@ def get_parcours() -> Parcours:
                     "numéro du message, jamais son texte, et le téléphone vient "
                     "ensuite lire le message chez vous. Pour l'activer, retirez "
                     "le `#` devant `NTFY_UPSTREAM_BASE_URL` dans le `.env` de la "
-                    "stack **ntfy** (Dockge), vérifiez que `NTFY_BASE_URL` est "
-                    "bien l'adresse que le téléphone utilise, puis **Deploy**. "
+                    "stack **ntfy** (Dockge), puis **Deploy**. **Avant**, "
+                    "vérifiez que `NTFY_BASE_URL` est exactement l'adresse que "
+                    "le téléphone utilise (et ne finit pas par `exemple.fr`) : "
+                    "c'est elle que le réveil désigne, une adresse fausse et "
+                    "l'iPhone ne trouve jamais le message. "
                     "Sans iPhone, laissez-le désactivé : rien ne sort alors du "
                     "serveur."
                 ),
@@ -3544,7 +3561,11 @@ def get_parcours() -> Parcours:
                     "ntfy ne répond pas ? Vérifiez dans Dockge que le conteneur "
                     "`ntfy` tourne et lisez ses journaux. Une erreur d'écriture au "
                     "démarrage vient des droits du dossier `./data` (il doit "
-                    "appartenir à l'identifiant 1000). Le téléphone ne reçoit "
+                    "appartenir à l'identifiant 1000). Si l'étape s'est arrêtée "
+                    "à la création du compte admin (conteneur qui redémarre en "
+                    "boucle), corrigez la cause puis **rejouez l'étape** : rien "
+                    "n'est réécrit, le compte est seulement créé s'il manque. "
+                    "Le téléphone ne reçoit "
                     "rien : vérifiez l'adresse publique, le support WebSocket "
                     "dans NPM, l'absence de page de connexion Authelia ou "
                     "Pangolin devant ntfy, et que l'abonnement vise votre serveur "
@@ -3553,7 +3574,8 @@ def get_parcours() -> Parcours:
                 ),
                 bilan=(
                     "ntfy est en ligne, sans port publié, compte `admin` "
-                    "(mot de passe dans `__STACKS_DIR__/ntfy/admin.env`). Il reste "
+                    "(mot de passe : `cat __STACKS_DIR__/ntfy/admin.env` dans le "
+                    "terminal de l'appli). Il reste "
                     "trois gestes à faire à la main : le publier en HTTPS par NPM ou "
                     "Pangolin (sans Authelia ni authentification Pangolin devant), "
                     "abonner votre téléphone au sujet `alertes`, et créer la "

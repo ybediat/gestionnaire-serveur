@@ -744,4 +744,10 @@ def test_ntfy_explique_kuma_le_telephone_et_les_applications_compatibles():
     plus_loin = etape.aller_plus_loin
     assert "ntfy token add" in plus_loin and "ntfy publish" in plus_loin
     assert "NTFY_UPSTREAM_BASE_URL" in plus_loin
-    assert "Uptime Kuma" in etape.bilan and "admin.env" in etape.bilan
+    assert "Uptime Kuma" in etape.bilan
+    assert "cat __STACKS_DIR__/ntfy/admin.env" in etape.bilan          # relecture F4
+    # Relecture du 28/12/2026 : réseau partagé dit (F1), adresse par défaut
+    # signalée avant le relais iPhone (F2), rejouer l'étape après un échec (F3).
+    assert "**toutes**" in texte and "Vaultwarden" in texte
+    assert "exemple.fr" in texte and "exemple.fr" in plus_loin
+    assert "rejouez l'étape" in etape.aide_echec

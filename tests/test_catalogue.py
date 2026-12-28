@@ -690,3 +690,64 @@ def test_mailpit_explique_le_relais_et_ecarte_listmonk():
                     "**Nextcloud**", "**Vaultwarden**", "Ne branchez pas listmonk"):
         assert attendu in etape.explication, attendu
     assert "listmonk" in etape.bilan
+
+
+# ============================================================================
+#        NTFY : ALERTES SUR LE TÉLÉPHONE, RIEN SANS COMPTE (28/12/2026)
+# ============================================================================
+def test_ntfy_ferme_tout_sans_compte_et_ne_publie_aucun_port():
+    """ntfy est ouvert à tous par défaut : l'installation doit le fermer
+    (deny-all), sans port publié (le téléphone passe par NPM/Pangolin)."""
+    etape = _ETAPES["ntfy"]
+    assert etape.requiert == ("dockge",)
+    ecrit = _compose_de("ntfy")            # compose + .env + admin.env
+    assert "NTFY_AUTH_DEFAULT_ACCESS=deny-all" in ecrit
+    assert "NTFY_REQUIRE_LOGIN=true" in ecrit
+    assert "NTFY_BEHIND_PROXY=true" in ecrit
+    assert "NTFY_AUTH_FILE=/var/lib/ntfy/auth.db" in ecrit
+    assert "ports:" not in ecrit
+    # Famille `mail` (comme Mailpit), jamais `supervision` (Glances sans mot de passe).
+    assert "      - mail\n" in ecrit and "supervision" not in ecrit
+    # Relais iPhone vers ntfy.sh : proposé, jamais actif par défaut.
+    assert "# NTFY_UPSTREAM_BASE_URL=https://ntfy.sh" in ecrit
+    assert re.search(r"^NTFY_UPSTREAM_BASE_URL", ecrit, re.MULTILINE) is None
+
+
+def test_ntfy_cree_le_compte_admin_sans_mettre_le_mot_de_passe_en_argument():
+    from core.parcours import contient_un_secret
+    from parcours.catalogue import _ADMIN_ENV_NTFY
+
+    etape = _ETAPES["ntfy"]
+    shells = _shells(etape)
+    # Le mot de passe vit dans un fichier en `.env` : 640 root:docker par le moteur.
+    assert _ADMIN_ENV_NTFY == "NTFY_PASSWORD=__ALEA__\n"
+    assert contient_un_secret("/opt/stacks/ntfy/admin.env", _ADMIN_ENV_NTFY)
+    # Création du compte APRÈS le démarrage, rejouable, mot de passe par --env-file.
+    up = shells.index("docker compose -f __STACKS_DIR__/ntfy/compose.yaml up -d")
+    compte = shells[-1]
+    assert up == len(shells) - 2
+    assert compte.startswith("docker exec --env-file __STACKS_DIR__/ntfy/admin.env ntfy ")
+    assert "--ignore-exists" in compte and "--role=admin admin" in compte
+    assert "__ALEA__" not in compte and "NTFY_PASSWORD=" not in compte
+    # Aucune commande ne relit le mot de passe pour l'afficher ou le passer.
+    assert not any("$(cat" in s for s in shells)
+
+
+def test_ntfy_explique_kuma_le_telephone_et_les_applications_compatibles():
+    etape = _ETAPES["ntfy"]
+    texte = etape.explication
+    for attendu in ("**Uptime Kuma**", "`http://ntfy`", "**Tester**", "WebSocket",
+                    "Authelia", "Pangolin", "**Seerr**", "**Radarr**", "**Sonarr**",
+                    "**Prowlarr**", "**Bazarr**", "**Paperless-ngx**", "**Jellyfin**",
+                    "second serveur"):
+        assert attendu in texte, attendu
+    plus_loin = etape.aller_plus_loin
+    assert "ntfy token add" in plus_loin and "ntfy publish" in plus_loin
+    assert "NTFY_UPSTREAM_BASE_URL" in plus_loin
+    assert "Uptime Kuma" in etape.bilan
+    assert "cat __STACKS_DIR__/ntfy/admin.env" in etape.bilan          # relecture F4
+    # Relecture du 28/12/2026 : réseau partagé dit (F1), adresse par défaut
+    # signalée avant le relais iPhone (F2), rejouer l'étape après un échec (F3).
+    assert "**toutes**" in texte and "Vaultwarden" in texte
+    assert "exemple.fr" in texte and "exemple.fr" in plus_loin
+    assert "rejouez l'étape" in etape.aide_echec

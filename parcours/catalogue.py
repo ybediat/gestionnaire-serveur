@@ -1252,6 +1252,99 @@ MP_SMTP_RELAY_PASSWORD=mot-de-passe-du-fournisseur
 MP_SMTP_RELAY_OVERRIDE_FROM=vous@exemple.fr
 MP_SMTP_RELAY_ALLOWED_RECIPIENTS='@exemple\\.fr$'"""
 
+# ntfy — alertes poussées sur le téléphone (28/12/2026). Pendant de Mailpit pour
+# les notifications : Uptime Kuma détecte la panne, ntfy la livre (le 02/09/2026,
+# Yannis a écarté l'envoi d'alertes par l'APPLICATION elle-même, pas un service
+# du serveur). Vérifié le 28/12/2026 dans la doc officielle (install, config) et
+# le code (cmd/user.go, Dockerfile alpine, pas de USER) de la v2.40.0 :
+#   • `NTFY_AUTH_DEFAULT_ACCESS=deny-all` : par défaut ntfy est OUVERT (tout le
+#     monde lit et écrit tous les sujets). Ici, rien sans compte.
+#   • `NTFY_REQUIRE_LOGIN=true` : l'interface web exige la connexion.
+#   • `NTFY_BEHIND_PROXY=true` : derrière NPM/Pangolin, sinon tous les visiteurs
+#     partagent la même limite de débit (celle de l'adresse du proxy).
+#   • Compte admin créé par `ntfy user add --ignore-exists` (idempotent), mot de
+#     passe lu dans `admin.env` (NTFY_PASSWORD, variable prévue par ntfy pour les
+#     scripts) via `docker exec --env-file` : il ne passe jamais en argument.
+#   • `user: 1000:1000` : la doc le propose ; le port 80 reste ouvrable sans root
+#     dans un conteneur (Docker abaisse ip_unprivileged_port_start).
+#   • Famille `mail` (pas `supervision`, qui contient Glances sans mot de passe).
+#     Relecture du 28/12/2026 : cette famille, ntfy la partage avec TOUTES les
+#     applications branchées sur Mailpit (Nextcloud, Vaultwarden…), soit souvent
+#     la plupart. Choix assumé (une famille de plus obligerait à redéployer NPM,
+#     Pangolin et Kuma, cf. core/reseaux.py) et dit dans la fiche : chacune garde
+#     son propre mot de passe, et la plupart sont publiées elles aussi.
+#     Uptime Kuma est déjà dans toutes les familles.
+# Aucun port publié : le téléphone passe par NPM/Pangolin (HTTPS), ou par le VPN.
+_COMPOSE_NTFY = """\
+services:
+  ntfy:
+    image: binwiederhier/ntfy:v2.40
+    container_name: ntfy
+    command: serve
+    restart: unless-stopped
+    init: true
+    user: 1000:1000
+    env_file:
+      - .env
+    environment:
+      - TZ=__FUSEAU__
+      - NTFY_CACHE_FILE=/var/lib/ntfy/cache.db
+      - NTFY_AUTH_FILE=/var/lib/ntfy/auth.db
+      - NTFY_AUTH_DEFAULT_ACCESS=deny-all
+      - NTFY_ENABLE_LOGIN=true
+      - NTFY_REQUIRE_LOGIN=true
+      - NTFY_BEHIND_PROXY=true
+    volumes:
+      - ./data:/var/lib/ntfy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q --tries=1 -O - http://localhost:80/v1/health | grep -q '"healthy":true'
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    networks:
+      - mail
+
+networks:
+  mail:
+    external: true
+"""
+
+# Réglages que l'utilisateur peut avoir à changer (adresse publique, iPhone) :
+# dans le .env, éditable depuis Dockge sans toucher au compose.
+_ENV_NTFY = """\
+# Adresse publique de ntfy : celle de votre hôte NPM ou ressource Pangolin.
+# Si elle finit par « exemple.fr », c'est une valeur par défaut (aucun domaine
+# connu de l'application) : remplacez-la dans Dockge, puis cliquez sur Deploy.
+NTFY_BASE_URL=https://ntfy.__DOMAINE__
+# iPhone seulement : retirez le # pour recevoir les alertes tout de suite
+# (voir « Pour aller plus loin » dans la fiche ntfy), puis Deploy.
+# NTFY_UPSTREAM_BASE_URL=https://ntfy.sh
+"""
+
+# Mot de passe du compte admin, généré par l'application. Un nom en `.env` :
+# le moteur l'écrit en 640 root:docker (`contient_un_secret`), lisible par
+# `docker exec --env-file` lancé sans sudo, fermé aux autres comptes.
+_ADMIN_ENV_NTFY = """\
+NTFY_PASSWORD=__ALEA__
+"""
+
+# Crée le compte admin s'il n'existe pas (rejouable sans effet). Le conteneur
+# hérite de NTFY_AUTH_FILE (compose) : la commande écrit dans la bonne base.
+_COMPTE_ADMIN_NTFY = (
+    "docker exec --env-file __STACKS_DIR__/ntfy/admin.env ntfy "
+    "ntfy user add --ignore-exists --role=admin admin"
+)
+
+# Vérification : ntfy répond « en bonne santé » (15 essais, il vient de démarrer).
+_SANTE_NTFY = (
+    "for i in $(seq 1 15); do "
+    "docker exec ntfy wget -q -O - http://localhost:80/v1/health 2>/dev/null "
+    "| grep -q '\"healthy\":true' && exit 0; sleep 1; done; exit 1"
+)
+
 
 # Lignes propres à certains fichiers, expliquées au survol (13/10/2026), en plus
 # des règles partagées de `parcours/decorticage.py`. Clé : fin du chemin écrit.
@@ -1283,6 +1376,20 @@ _ANNOTATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("MP_SMTP_AUTH_ALLOW_INSECURE=true",
          "Accepte ces identifiants sans chiffrement : tout reste à l'intérieur du "
          "serveur."),
+    ),
+    "ntfy/compose.yaml": (
+        ("NTFY_AUTH_DEFAULT_ACCESS=deny-all",
+         "Personne ne lit ni n'écrit sans compte : sans cette ligne, ntfy est ouvert "
+         "à tous."),
+        ("NTFY_REQUIRE_LOGIN=true", "L'interface web demande de se connecter."),
+        ("NTFY_BEHIND_PROXY=true",
+         "ntfy est derrière NPM ou Pangolin : il lit la vraie adresse du visiteur "
+         "dans l'en-tête qu'ils ajoutent."),
+        ("NTFY_CACHE_FILE=",
+         "Les messages sont gardés 12 heures : un téléphone hors ligne les reçoit à "
+         "son retour."),
+        ("NTFY_AUTH_FILE=", "Le fichier des comptes et des jetons d'accès."),
+        ("user: 1000:1000", "ntfy ne tourne pas en root."),
     ),
     "stirlingpdf/compose.yaml": (
         ("SECURITY_ENABLELOGIN=false",
@@ -1649,6 +1756,12 @@ _LOGICIELS = (
         "mailpit", "Mailpit", "Reçoit tous les e-mails de vos applications.",
         "Outils du serveur", remplace="Un compte e-mail par application",
         besoins="Dockge en place", acces=_ADMIN, mots="mail smtp courriel notifications",
+    ),
+    Logiciel(
+        "ntfy", "ntfy", "Les alertes de vos applications, sur votre téléphone.",
+        "Outils du serveur", remplace="Les notifications Pushover, Pushbullet, Telegram",
+        besoins="Dockge, et NPM ou Pangolin pour joindre le téléphone", acces=_WEB,
+        mention="Avec Uptime Kuma", mots="notification alerte push telephone kuma panne",
     ),
     Logiciel(
         "omnitools", "OmniTools", "Une quarantaine de petits outils, dans le navigateur.",
@@ -3240,6 +3353,277 @@ def get_parcours() -> Parcours:
                 ),
                 verification="test -f __STACKS_DIR__/mailpit/compose.yaml",
             ),
+            # ══ ntfy ════════════════════════════════════════════════════════
+            Etape(
+                etape_id="ntfy",
+                logiciel="ntfy",
+                titre="Installer ntfy (optionnel)",
+                sous_titre="Les alertes du serveur, sur votre téléphone",
+                optionnelle=True,
+                requiert=("dockge",),
+                section="Utilitaires serveur courants",
+                essentiel=(
+                    "On installe **ntfy**, un service de notifications : vos "
+                    "applications lui envoient un message, et l'application ntfy de "
+                    "votre téléphone l'affiche aussitôt. Avec **Uptime Kuma**, c'est "
+                    "la façon la plus simple d'apprendre qu'un service est tombé. "
+                    "Rien n'est lisible sans le compte créé à l'installation."
+                ),
+                explication=(
+                    "**À quoi ça sert ?** Uptime Kuma voit qu'un service ne répond "
+                    "plus, mais il faut encore que **vous** le sachiez. ntfy est ce "
+                    "« dernier kilomètre » : Kuma (ou Seerr, Radarr…) publie un "
+                    "message dans un **sujet** (par exemple `alertes`), et votre "
+                    "téléphone, abonné à ce sujet, sonne.\n\n"
+                    "**Ce qu'il remplace :** Pushover, Pushbullet, un robot "
+                    "Telegram, ou le service public ntfy.sh, où n'importe qui peut "
+                    "lire un sujet dont il devine le nom. Ici, tout reste chez "
+                    "vous et rien n'est lisible sans compte.\n\n"
+                    "### Ce qui est installé\n\n"
+                    "- **Aucun accès sans compte.** ntfy est ouvert à tous par "
+                    "défaut ; ici, personne ne lit ni n'écrit sans identifiant. "
+                    "L'installation crée un compte **`admin`**, avec un mot de "
+                    "passe généré par l'application (voir « Pour aller plus "
+                    "loin » pour le lire).\n"
+                    "- **Aucun port publié.** ntfy rejoint la [famille de "
+                    "réseau](lexique:reseau-docker) `mail`, comme Mailpit : celle "
+                    "des services qui reçoivent les messages de vos applications. "
+                    "Uptime Kuma, membre de toutes les familles, le joint déjà "
+                    "par son nom. Sachez que ntfy y côtoie **toutes** les "
+                    "applications que vous avez branchées sur Mailpit (Nextcloud, "
+                    "Vaultwarden…) : elles peuvent l'atteindre, et lui les "
+                    "atteindre, sur le réseau interne. Chacune garde son propre "
+                    "mot de passe, et la plupart sont publiées elles aussi : le "
+                    "risque est modeste, mais ce réseau n'isole pas ntfy des "
+                    "autres.\n\n"
+                    "### Le téléphone doit pouvoir le joindre\n\n"
+                    "C'est la seule différence avec une interface "
+                    "d'administration, qui n'écoute que sur le serveur : votre "
+                    "téléphone, lui, est dehors. Il faut donc **publier ntfy** "
+                    "comme un service ordinaire, en HTTPS :\n\n"
+                    "- **NPM** (fiche [Publier un service avec "
+                    "NPM](fiche:usage_npm)) : hôte proxy vers `ntfy`, port `80`, "
+                    "certificat HTTPS, et **support WebSocket activé** (le "
+                    "téléphone garde une connexion ouverte pour recevoir tout de "
+                    "suite). Si vous êtes sur la voie avec Authelia, **ne mettez "
+                    "pas Authelia devant ntfy** : l'application du téléphone ne "
+                    "sait pas passer cette page de connexion. ntfy a déjà son "
+                    "propre mot de passe.\n"
+                    "- **Pangolin** : une ressource vers `ntfy`, port `80`, avec "
+                    "l'**authentification de Pangolin désactivée** pour cette "
+                    "ressource, pour la même raison.\n"
+                    "- **VPN seul** : si votre téléphone reste branché au "
+                    "[VPN](lexique:vpn), une adresse NPM limitée au réseau local "
+                    "ou au VPN suffit. Les alertes arrivent seulement quand le "
+                    "VPN est actif ; ntfy garde les messages 12 heures et les "
+                    "livre au retour.\n\n"
+                    "L'adresse publique choisie va dans le `.env` de la stack "
+                    "(`NTFY_BASE_URL`, préremplie en `https://ntfy.__DOMAINE__`) : "
+                    "corrigez-la dans Dockge si vous en prenez une autre. Si elle "
+                    "finit par `exemple.fr`, l'application ne connaissait pas "
+                    "votre domaine (voie « VPN seul ») : c'est une valeur par "
+                    "défaut, à remplacer.\n\n"
+                    "### Sur le téléphone\n\n"
+                    "Installez l'application **ntfy** (Android ou iPhone). Dans "
+                    "ses paramètres, ajoutez votre serveur et le compte `admin`, "
+                    "puis **abonnez-vous** au sujet `alertes` en choisissant votre "
+                    "serveur, pas ntfy.sh. Sur Android, laissez la "
+                    "« livraison instantanée » active : c'est elle qui fait sonner "
+                    "le téléphone sans attendre. Sur iPhone, lisez « Pour aller "
+                    "plus loin ».\n\n"
+                    "### Brancher Uptime Kuma\n\n"
+                    "Paramètres → Notifications → **Créer une notification**, "
+                    "type **ntfy** :\n\n"
+                    "- **URL du serveur :** `http://ntfy` (le nom du conteneur : "
+                    "Kuma le joint sans passer par Internet, et sans le topic au "
+                    "bout)\n"
+                    "- **Topic ntfy :** `alertes`\n"
+                    "- **Méthode d'authentification :** « Jeton d'accès », avec un "
+                    "jeton créé pour Kuma (voir « Pour aller plus loin »), ou "
+                    "« Nom d'utilisateur et mot de passe » avec le compte "
+                    "`admin`\n"
+                    "- **Priorité :** `5` pour qu'une panne passe le mode "
+                    "silencieux, sinon `4`\n\n"
+                    "Cochez « Appliquer sur toutes les sondes existantes », puis "
+                    "**Tester** : un message doit arriver sur le téléphone. Sans "
+                    "lien avec les sondes, Kuma verrait la panne mais resterait "
+                    "muet.\n\n"
+                    "### Les autres applications qui savent l'utiliser\n\n"
+                    "Vérifié dans leurs documentations le 28/12/2026. Partout, "
+                    "le même serveur et le même sujet. Pour une application qui "
+                    "n'est pas Uptime Kuma, deux façons de joindre ntfy : son "
+                    "adresse publique (`https://ntfy.__DOMAINE__`), ou `http://ntfy` "
+                    "après avoir ajouté `- mail` sous le `networks:` de son "
+                    "service dans Dockge (et `mail:` avec `external: true` en bas "
+                    "du fichier), comme pour Mailpit.\n\n"
+                    "**Avec un réglage ntfy prévu pour :**\n\n"
+                    "- **Uptime Kuma** : ci-dessus.\n"
+                    "- **Seerr** : Paramètres → Notifications → **ntfy** : "
+                    "adresse du serveur, sujet, puis jeton ou compte. Prévient "
+                    "des demandes de films et de leur arrivée.\n"
+                    "- **Radarr**, **Sonarr** et **Prowlarr** : Settings → "
+                    "Connect → **+** → **ntfy** : « Server Url », « Access "
+                    "Token », « Topics ». Prévient d'un téléchargement, d'une "
+                    "mise à jour ou d'un problème de santé.\n\n"
+                    "**Par un lien d'envoi à écrire :**\n\n"
+                    "- **Bazarr** : ses notifications passent par Apprise, qui "
+                    "connaît ntfy. Dans Settings → Notifications, ajoutez un "
+                    "lien `ntfys://JETON@ntfy.__DOMAINE__/alertes` (adresse "
+                    "publique en HTTPS) ou `ntfy://JETON@ntfy/alertes` (famille "
+                    "`mail`), avec `?auth=token` à la fin si le jeton n'est pas "
+                    "reconnu.\n"
+                    "- **Paperless-ngx** : une règle (Workflows) avec l'action "
+                    "**Webhook** : adresse `https://ntfy.__DOMAINE__/alertes`, "
+                    "le texte du message dans le corps, et l'en-tête "
+                    "`Authorization` à `Bearer JETON`. Utile pour savoir qu'un "
+                    "document est arrivé. Paperless refuse par défaut les "
+                    "adresses internes : prenez l'adresse publique.\n"
+                    "- **Jellyfin** : par l'extension officielle **Webhook** "
+                    "(Tableau de bord → Extensions), destination « Generic », "
+                    "vers la même adresse. Plus technique : le message est un "
+                    "modèle à écrire soi-même.\n\n"
+                    "**Les autres** (Nextcloud, Vaultwarden, Rallly…) ne savent "
+                    "pas parler à ntfy : elles envoient des e-mails, à lire dans "
+                    "[Mailpit](fiche:catalogue).\n\n"
+                    "### Deux limites à connaître\n\n"
+                    "- **Si le serveur tombe, ntfy tombe avec lui**, et Uptime "
+                    "Kuma aussi s'il tourne sur la même machine : personne ne "
+                    "vous préviendra. Pour cette panne-là, installez Kuma et ntfy "
+                    "sur votre second serveur, qui surveille le premier.\n"
+                    "- **Sur iPhone**, Apple bloque les connexions en arrière-"
+                    "plan : sans le relais décrit dans « Pour aller plus loin », "
+                    "une alerte peut mettre des heures à s'afficher.\n\n"
+                    "**Pourquoi on pourrait s'en passer — la contrepartie :** un "
+                    "conteneur très léger, mais **un service de plus publié sur "
+                    "Internet**, protégé par son seul mot de passe. Si un e-mail "
+                    "d'alerte vous suffit (Kuma vers votre messagerie, ou vers "
+                    "Mailpit), ntfy n'apporte que la rapidité.\n\n"
+                    "**Rien d'indispensable à sauvegarder :** les messages "
+                    "s'effacent après 12 heures. Le dossier `./data` contient les "
+                    "comptes et les jetons : sans lui, il faudrait recréer les "
+                    "jetons et les recopier dans chaque application."
+                ),
+                aller_plus_loin=(
+                    "### Le mot de passe du compte admin\n\n"
+                    "Généré à l'installation, il est rangé dans le fichier "
+                    "`admin.env` de la stack. Lisez-le depuis le terminal de "
+                    "l'appli :\n\n"
+                    "```bash\n"
+                    "cat __STACKS_DIR__/ntfy/admin.env\n"
+                    "```\n\n"
+                    "Ce fichier ne sert qu'à créer le compte : changer le mot de "
+                    "passe se fait ensuite dans l'interface web de ntfy (Compte), "
+                    "ou avec `docker exec -it ntfy ntfy user change-pass admin`. "
+                    "Pensez alors à corriger le fichier, qui ne se met pas à jour "
+                    "seul.\n\n"
+                    "### Un jeton par application\n\n"
+                    "Plutôt que de recopier le mot de passe `admin` partout, "
+                    "donnez à chaque application son **jeton d'accès** : il se "
+                    "retire seul, sans toucher aux autres. Depuis le terminal de "
+                    "l'appli :\n\n"
+                    "```bash\n"
+                    "docker exec ntfy ntfy token add --label=kuma admin\n"
+                    "```\n\n"
+                    "La réponse affiche `token tk_… created for user admin` : "
+                    "copiez la valeur `tk_…` dans l'application. "
+                    "`docker exec ntfy ntfy token list` les liste, "
+                    "`docker exec ntfy ntfy token remove admin tk_…` en retire "
+                    "un. L'interface web de ntfy propose les mêmes gestes (Compte "
+                    "→ Jetons d'accès). Un jeton ouvre tout le compte : gardez-le "
+                    "comme un mot de passe.\n\n"
+                    "### Envoyer un message de test\n\n"
+                    "Depuis le terminal de l'appli, en remplaçant `tk_…` par un "
+                    "jeton :\n\n"
+                    "```bash\n"
+                    "docker exec ntfy ntfy publish --token tk_… "
+                    "http://localhost/alertes \"Test depuis le serveur\"\n"
+                    "```\n\n"
+                    "Le message doit apparaître sur le téléphone abonné au sujet "
+                    "`alertes`. Rien n'arrive ? Le serveur fonctionne, c'est le "
+                    "chemin vers le téléphone qu'il faut regarder (adresse "
+                    "publique, WebSocket, abonnement sur le bon serveur).\n\n"
+                    "### iPhone : les alertes immédiates\n\n"
+                    "Sur iPhone, seul un serveur relié à Apple peut réveiller "
+                    "l'application. ntfy sait demander ce réveil au service "
+                    "public **ntfy.sh** : votre serveur ne lui envoie que le "
+                    "numéro du message, jamais son texte, et le téléphone vient "
+                    "ensuite lire le message chez vous. Pour l'activer, retirez "
+                    "le `#` devant `NTFY_UPSTREAM_BASE_URL` dans le `.env` de la "
+                    "stack **ntfy** (Dockge), puis **Deploy**. **Avant**, "
+                    "vérifiez que `NTFY_BASE_URL` est exactement l'adresse que "
+                    "le téléphone utilise (et ne finit pas par `exemple.fr`) : "
+                    "c'est elle que le réveil désigne, une adresse fausse et "
+                    "l'iPhone ne trouve jamais le message. "
+                    "Sans iPhone, laissez-le désactivé : rien ne sort alors du "
+                    "serveur."
+                ),
+                aide_echec=(
+                    "ntfy ne répond pas ? Vérifiez dans Dockge que le conteneur "
+                    "`ntfy` tourne et lisez ses journaux. Une erreur d'écriture au "
+                    "démarrage vient des droits du dossier `./data` (il doit "
+                    "appartenir à l'identifiant 1000). Si l'étape s'est arrêtée "
+                    "à la création du compte admin (conteneur qui redémarre en "
+                    "boucle), corrigez la cause puis **rejouez l'étape** : rien "
+                    "n'est réécrit, le compte est seulement créé s'il manque. "
+                    "Le téléphone ne reçoit "
+                    "rien : vérifiez l'adresse publique, le support WebSocket "
+                    "dans NPM, l'absence de page de connexion Authelia ou "
+                    "Pangolin devant ntfy, et que l'abonnement vise votre serveur "
+                    "et non ntfy.sh. Kuma échoue avec `http://ntfy` : Kuma n'est "
+                    "pas dans la famille `mail` (rejouez son installation)."
+                ),
+                bilan=(
+                    "ntfy est en ligne, sans port publié, compte `admin` "
+                    "(mot de passe : `cat __STACKS_DIR__/ntfy/admin.env` dans le "
+                    "terminal de l'appli). Il reste "
+                    "trois gestes à faire à la main : le publier en HTTPS par NPM ou "
+                    "Pangolin (sans Authelia ni authentification Pangolin devant), "
+                    "abonner votre téléphone au sujet `alertes`, et créer la "
+                    "notification ntfy dans Uptime Kuma (`http://ntfy`), puis la "
+                    "tester."
+                ),
+                check=stack_en_marche("ntfy", "ntfy"),
+                commandes=(
+                    Commande(
+                        "sudo mkdir -p __STACKS_DIR__/ntfy/data",
+                        legende="Crée le dossier dédié à la stack ntfy (avec son sous-dossier data).",
+                    ),
+                    Commande(
+                        "sudo chown -R 1000:1000 __STACKS_DIR__/ntfy/data",
+                        legende="Donne le dossier data au compte qui fait tourner ntfy (identifiant 1000), sinon il ne peut pas y écrire.",
+                    ),
+                    Commande(
+                        "docker network inspect mail >/dev/null 2>&1 "
+                        "|| docker network create mail",
+                        legende="Crée la famille de réseau « mail » si elle n'existe pas déjà (idempotent).",
+                    ),
+                    _ecrire(
+                        "__STACKS_DIR__/ntfy/compose.yaml", _COMPOSE_NTFY,
+                        legende="Écrit le compose.yaml de ntfy (aucun port publié, aucun accès sans compte).",
+                        ecraser=False,
+                    ),
+                    _ecrire(
+                        "__STACKS_DIR__/ntfy/.env", _ENV_NTFY,
+                        legende="Écrit le .env : l'adresse publique de ntfy, à corriger dans Dockge si besoin.",
+                        ecraser=False,
+                    ),
+                    _ecrire(
+                        "__STACKS_DIR__/ntfy/admin.env", _ADMIN_ENV_NTFY,
+                        legende="Écrit le mot de passe généré du compte admin, lisible seulement par root et le groupe docker.",
+                        ecraser=False,
+                    ),
+                    Commande(
+                        "docker compose -f __STACKS_DIR__/ntfy/compose.yaml up -d",
+                        timeout=600,
+                        legende="Télécharge l'image et démarre ntfy.",
+                    ),
+                    Commande(
+                        _COMPTE_ADMIN_NTFY,
+                        legende="Crée le compte admin de ntfy avec le mot de passe généré (rien ne change s'il existe déjà).",
+                    ),
+                ),
+                verification=_SANTE_NTFY,
+            ),
             Etape(
                 etape_id="jellyfin",
                 logiciel="jellyfin",
@@ -4686,6 +5070,8 @@ FAKE_ETAT = [
     (r"pgadmin/compose\.yaml up -d", "pgadmin_ok"),
     (r"adminer/compose\.yaml up -d", "adminer_ok"),
     (r"mailpit/compose\.yaml up -d", "mailpit_ok"),
+    # ntfy : la dernière commande est la création du compte admin, après le `up -d`.
+    (r"ntfy user add --ignore-exists", "ntfy_ok"),
     # AdGuard : la console (3000) est limitée au serveur ; la DERNIÈRE commande
     # est `ufw allow 53/udp` (le DNS, service du réseau local).
     (r"ufw allow 53/udp", "adguard_ok"),
@@ -4740,6 +5126,8 @@ FAKE_CHECKS = [
     (r"test -f \S+/pgadmin/compose\.yaml", "pgadmin_ok"),
     (r"test -f \S+/adminer/compose\.yaml", "adminer_ok"),
     (r"test -f \S+/mailpit/compose\.yaml", "mailpit_ok"),
+    (r"test -f \S+/ntfy/compose\.yaml", "ntfy_ok"),
+    (r"docker exec ntfy wget -q -O - http://localhost:80/v1/health", "ntfy_ok"),
     (r"test -f \S+/adguardhome/compose\.yaml", "adguard_ok"),
     (r"extname='pg_stat_statements'", "pgstats_ok"),
     (r"test -f \S+/nextcloud/compose\.yaml", "nextcloud_ok"),

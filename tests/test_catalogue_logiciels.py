@@ -75,8 +75,8 @@ def test_les_rayons_livres_ne_se_ressemblent_pas_trop():
 # ============================================================================
 #                          LES FICHES LIVRÉES
 # ============================================================================
-def test_trente_logiciels_et_cles_uniques():
-    assert len(LOGICIELS) == 30
+def test_trente_et_un_logiciels_et_cles_uniques():
+    assert len(LOGICIELS) == 31  # 31 depuis ntfy (28/12/2026)
     assert len({f.cle for f in FICHES}) == len(FICHES)
     assert len({f.logiciel.nom for f in FICHES}) == len(FICHES)
 
@@ -160,7 +160,7 @@ def test_filtre_installes_et_a_installer():
     a_installer = _trouves("", etats=etats, filtre=cl.A_INSTALLER)
     assert not installes & a_installer
     assert "SQLite" not in a_installer and "Redis" in a_installer
-    assert cl.compter(FICHES, etats) == (3, 30)
+    assert cl.compter(FICHES, etats) == (3, 31)
 
 
 def test_filtre_par_rayon_insensible_a_la_casse():
@@ -268,7 +268,7 @@ def test_une_seule_carte_a_la_place_des_trois():
 def test_resume_de_la_carte():
     resume = cl.resume_catalogue(FICHES, {"catalogue": {"jellyfin": Etat.DEJA_FAIT}})
     assert resume.avancement == INCONNU and resume.segments == ()
-    assert resume.mention == "30 logiciels · 1 installé"
+    assert resume.mention == "31 logiciels · 1 installé"
 
 
 def test_reprendre_rouvre_le_logiciel_pas_une_prochaine_etape():

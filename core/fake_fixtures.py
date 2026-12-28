@@ -558,6 +558,10 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r"cat > \S+/uploads\.ini", "", 0),                      # limites PHP de WordPress (catalogue)
     (r"cat > \S+/radicale/config", "", 0),                   # config ini Radicale (catalogue)
     (r"cat > \S+/mailpit/ui-auth", "", 0),                   # mot de passe de l'interface Mailpit (catalogue)
+    (r"cat > \S+/ntfy/admin\.env", "", 0),                   # mot de passe du compte admin ntfy (catalogue)
+    # Création du compte admin ntfy (catalogue) : sortie réelle de `ntfy user add`.
+    (r"docker exec --env-file \S+/ntfy/admin\.env ntfy ntfy user add",
+     "user admin added with role admin\n", 0),
     (r"cat > \S+/opencloud/config/proxy\.yaml", "", 0),      # routes caldav/carddav (catalogue)
     (r"cat > \S+/collecte\.py", "", 0),                      # script du collecteur (brique 75)
     # Lecture de l'historique du collecteur (brique 75, format ligne par ligne

@@ -25,7 +25,8 @@ FAMILLES: tuple[tuple[str, str], ...] = (
     ("medias", "Jellyfin, Navidrome"),
     ("web", "WordPress, site statique, GoToSocial, listmonk, Homepage"),
     ("coffre", "Vaultwarden, Authelia : ce qui garde des secrets"),
-    ("mail", "Mailpit, rejoint seulement par les applications qui envoient des mails"),
+    ("mail", "Mailpit et ntfy, rejoints seulement par les applications qui "
+              "envoient des mails ou des alertes"),
     ("supervision", "Glances, AutoKuma : la surveillance du serveur"),
 )
 

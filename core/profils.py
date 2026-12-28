@@ -511,8 +511,16 @@ def rattacher_cles_importees(profils: list[dict], cles_importees: list[str],
     seule clé importée porte le même nom. L'export suffixe `-2`, `-3`… deux
     clés homonymes venues de dossiers différents : on ne sait plus laquelle
     était laquelle, ces noms-là sont laissés tels quels (jamais de devinette
-    sur une clé de connexion).
+    sur une clé de connexion). Un nom en « -chiffres » qu'un profil cite tel
+    quel (`id_ed25519-2024`) est un vrai nom, pas un suffixe d'export : il ne
+    rend pas `id_ed25519` ambigu.
     """
+    # Noms que les profils citent réellement : seuls les autres « X-N » peuvent
+    # venir du suffixe ajouté par l'export.
+    cites = {
+        _nom_fichier(str(profil.get(champ) or ""))
+        for profil in profils or [] for champ in CHAMPS_CHEMIN_CLE
+    }
     par_nom: dict[str, list[str]] = {}
     racines: dict[str, int] = {}
     for chemin in cles_importees or []:
@@ -520,7 +528,7 @@ def rattacher_cles_importees(profils: list[dict], cles_importees: list[str],
         if not nom or nom.endswith(".pub"):
             continue
         par_nom.setdefault(nom, []).append(chemin)
-        doublon = _SUFFIXE_DOUBLON.match(nom)
+        doublon = None if nom in cites else _SUFFIXE_DOUBLON.match(nom)
         racine = (doublon.group("base") + (doublon.group("ext") or "")) if doublon else nom
         racines[racine] = racines.get(racine, 0) + 1
     corrections: dict[str, dict[str, str]] = {}

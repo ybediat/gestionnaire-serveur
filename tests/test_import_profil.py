@@ -95,3 +95,14 @@ def test_homonymes_desambiguises_par_l_export_restent_tels_quels():
 def test_aucune_cle_importee_rien_a_corriger():
     profils = [{"id": "p1", "key_path": r"C:\a\.ssh\id_ed25519"}]
     assert rattacher_cles_importees(profils, [], _absent) == {}
+
+
+def test_vrai_nom_en_chiffres_ne_rend_pas_l_autre_ambigu():
+    """id_ed25519-2024 est cité tel quel par un profil : ce n'est pas un
+    suffixe d'export, id_ed25519 reste rattaché."""
+    profils = [{"id": "p1", "key_path": r"C:\a\.ssh\id_ed25519"},
+               {"id": "p2", "key_path": r"C:\a\.ssh\id_ed25519-2024"}]
+    importees = ["/appli/cles/id_ed25519", "/appli/cles/id_ed25519-2024"]
+    assert rattacher_cles_importees(profils, importees, _absent) == {
+        "p1": {"key_path": "/appli/cles/id_ed25519"},
+        "p2": {"key_path": "/appli/cles/id_ed25519-2024"}}

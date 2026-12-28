@@ -3360,20 +3360,23 @@ class MainWindow(QMainWindow):
         if dialogue.redemarrer_demande():
             self._redemarrer_application()
 
-    def _redemarrer_application(self, raison: str = "le nouveau thème sera appliqué."):
+    def _redemarrer_application(self, raison: str = "le nouveau thème sera appliqué.",
+                                si_refus: str = ""):
         """Relance l'appli avec les mêmes options (--fake…), puis ferme celle-ci.
 
         La fenêtre est fermée D'ABORD (tunnels coupés, flux joints par
         `closeEvent`), la nouvelle instance n'est lancée qu'ensuite : jamais
         deux fenêtres qui pilotent le même serveur en même temps.
-        `raison` complète le message si la relance échoue.
+        `raison` complète le message si la relance échoue ; `si_refus` s'y
+        ajoute quand la fenêtre reste ouverte (opération en cours).
         """
         resultat = self._relancer()
         if resultat is None:
             # Fermeture refusée (opération en cours) : l'appli reste ouverte.
             QMessageBox.information(
                 self, "Redémarrage",
-                f"Fermez puis rouvrez l'application quand vous voudrez : {raison}",
+                f"Fermez puis rouvrez l'application quand vous voudrez : {raison}"
+                f"{si_refus}",
             )
         elif not resultat:
             QMessageBox.warning(
@@ -3411,7 +3414,14 @@ class MainWindow(QMainWindow):
             self._update_title()
             self._update_ssh_chip(self._ssh_state)
         if dialog.relance_demandee:
-            self._redemarrer_application("les serveurs importés apparaîtront.")
+            # Relecture PR 10, F1 : si la fermeture est refusée, le coffre reste
+            # refermé (il décrivait l'ancien vault.enc) jusqu'à la relance.
+            self._redemarrer_application(
+                "les serveurs importés apparaîtront.",
+                si_refus=" D'ici là, les mots de passe mémorisés ne sont plus "
+                "disponibles (le coffre est refermé) et les pages montrent encore "
+                "l'état d'avant l'import.",
+            )
             return
         if dialog.serveur_oublie:
             self._apres_oubli_serveur()

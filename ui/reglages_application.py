@@ -574,7 +574,11 @@ class OngletApplication(QWidget):
                        "Le contenu déchiffré n'est pas un export valide.")
             return
 
-        existants = {relatif for _, relatif in fichiers_locaux()}
+        # Dossier de la configuration EN COURS, pas `dossier_donnees()` : en
+        # `--fake` c'est `simulation/`, et l'import ne doit jamais écrire dans
+        # la vraie configuration pendant une démonstration (relecture PR 10, F3).
+        dossier = self._dossier_import()
+        existants = {relatif for _, relatif in fichiers_locaux(dossier)}
         ecrases = sorted(existants & set(noms))
         liste = "\n".join(noms)
         if ecrases:
@@ -587,18 +591,21 @@ class OngletApplication(QWidget):
             detail = "\n\nAucun fichier existant sur ce PC ne sera écrasé."
         description = (
             "Écrire le contenu de cet export directement dans le dossier de "
-            f"données de l'application :\n{liste}{detail}"
+            f"données de l'application :\n{liste}{detail}\n\n"
+            "Les Réglages se fermeront ensuite SANS enregistrer (les "
+            "modifications des autres onglets seront abandonnées), puis "
+            "l'application redémarrera."
         )
         if not confirm_action(self, "Importer un export", description,
                               "# action locale (sur ce PC) — aucune commande n'est "
                               "envoyée au serveur", danger=bool(ecrases)):
             return
         try:
-            ecrits = importer_zip(zip_bytes)
+            ecrits = importer_zip(zip_bytes, dossier)
         except (OSError, ValueError) as exc:
             show_error(self, "Import impossible", str(exc))
             return
-        proteger_existants()
+        proteger_existants(dossier)
         # 28/12/2026 — profil importé « vide » au lancement suivant : la fenêtre
         # en cours gardait en mémoire la configuration d'AVANT l'import, et le
         # moindre enregistrement (« Enregistrer » de ces Réglages, un thème…)
@@ -615,7 +622,7 @@ class OngletApplication(QWidget):
             journal.err(f"Relecture de la configuration importée impossible : {exc}")
         if self._vault is not None:
             self._vault.lock()
-        cles_corrigees = self._rattacher_cles(ecrits)
+        cles_corrigees = self._rattacher_cles(ecrits, dossier)
         journal.info(f"Import de {len(ecrits)} fichier(s) depuis {chemin}.")
         detail_cles = (
             f"\n\n{cles_corrigees} chemin(s) de clé SSH remis sur les clés "
@@ -638,11 +645,18 @@ class OngletApplication(QWidget):
         )
         self._relancer()
 
-    def _rattacher_cles(self, ecrits: list[str]) -> int:
+    def _dossier_import(self) -> str:
+        """Dossier où l'import écrit : celui du config.json en cours."""
+        try:
+            return os.path.dirname(os.path.abspath(self._config.path))
+        except (AttributeError, TypeError):
+            return dossier_donnees()
+
+    def _rattacher_cles(self, ecrits: list[str], dossier: str) -> int:
         """Clés privées arrivées par l'import : protégées, puis citées par les
         profils dont le chemin (celui de l'ancien PC) n'existe pas ici.
         Retourne le nombre de chemins corrigés. Jamais bloquant."""
-        racine = dossier_donnees()
+        racine = dossier
         cles = [os.path.join(racine, *relatif.split("/"))
                 for relatif in ecrits if relatif.startswith("cles/")]
         privees = [c for c in cles if not c.lower().endswith(".pub")]

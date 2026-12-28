@@ -689,6 +689,10 @@ class SettingsDialog(QDialog):
         # `serveur_oublie` lui dit de reconstruire les pages.
         self._oublier_serveur = oublier_serveur
         self.serveur_oublie = False
+        # Import d'un export (onglet Application) : le dialogue se ferme sans
+        # enregistrer (son formulaire décrit la configuration d'AVANT) et
+        # `MainWindow` relance l'application.
+        self.relance_demandee = False
         self._test_hook = None
         self._diag_dirs = ("", "")
         self.setWindowTitle("Réglages")
@@ -951,7 +955,8 @@ class SettingsDialog(QDialog):
 
         # --- Onglet « Application » (verrou / coffre / fichiers locaux) ---
         vault = getattr(self._services, "vault", None)
-        tabs.addTab(OngletApplication(config, vault), "Application")
+        tabs.addTab(OngletApplication(config, vault, relancer=self._relancer_apres_import),
+                    "Application")
 
         # Boutons Enregistrer / Annuler.
         buttons = QDialogButtonBox()
@@ -1049,6 +1054,11 @@ class SettingsDialog(QDialog):
     def _oublier_sudo(self):
         oublier_mot_de_passe_sudo()
         self._rafraichir_etat_sudo()
+
+    def _relancer_apres_import(self):
+        """Ferme les Réglages SANS enregistrer, puis `MainWindow` relance."""
+        self.relance_demandee = True
+        self.reject()
 
     def _save(self):
         stacks = self._stacks_dir.text().strip()
@@ -3350,18 +3360,25 @@ class MainWindow(QMainWindow):
         if dialogue.redemarrer_demande():
             self._redemarrer_application()
 
-    def _redemarrer_application(self):
+    def _redemarrer_application(self, raison: str = "le nouveau thème sera appliqué."):
         """Relance l'appli avec les mêmes options (--fake…), puis ferme celle-ci.
 
         La fenêtre est fermée D'ABORD (tunnels coupés, flux joints par
         `closeEvent`), la nouvelle instance n'est lancée qu'ensuite : jamais
         deux fenêtres qui pilotent le même serveur en même temps.
+        `raison` complète le message si la relance échoue.
         """
-        if not self._relancer():
+        resultat = self._relancer()
+        if resultat is None:
+            # Fermeture refusée (opération en cours) : l'appli reste ouverte.
+            QMessageBox.information(
+                self, "Redémarrage",
+                f"Fermez puis rouvrez l'application quand vous voudrez : {raison}",
+            )
+        elif not resultat:
             QMessageBox.warning(
                 None, "Redémarrage",
-                "L'application n'a pas pu se relancer seule. Rouvrez-la : "
-                "le nouveau thème sera appliqué.",
+                f"L'application n'a pas pu se relancer seule. Rouvrez-la : {raison}",
             )
 
     def _relancer(self, options: list[str] | None = None) -> bool | None:
@@ -3393,6 +3410,9 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.Accepted:
             self._update_title()
             self._update_ssh_chip(self._ssh_state)
+        if dialog.relance_demandee:
+            self._redemarrer_application("les serveurs importés apparaîtront.")
+            return
         if dialog.serveur_oublie:
             self._apres_oubli_serveur()
 

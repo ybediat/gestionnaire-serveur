@@ -432,6 +432,7 @@ def _terminer_dialogue(exterieur, sur_validation, sur_annulation,
     boutons.button(QDialogButtonBox.Ok).setText(libelle)
     boutons.accepted.connect(sur_validation)
     if annulable:
+        boutons.button(QDialogButtonBox.Cancel).setText("Annuler")
         boutons.rejected.connect(sur_annulation)
     ligne = QHBoxLayout()
     ligne.setContentsMargins(16, 8, 16, 16)
@@ -2274,8 +2275,8 @@ class PostgresPage(QWidget):
             "PostgreSQL (page **Installation & guides**), et non par un port "
             "5432 ouvert sur la box.\n\n"
             "**À ne pas oublier :** déclarer cette base dans **Sauvegardes → "
-            "Sources**. Tant qu'elle n'y est pas, elle n'est sauvegardée par "
-            "rien — l'onglet « Couverture » le signalera."
+            "Mes applications**. Tant qu'elle n'y est pas, elle n'est sauvegardée par "
+            "rien."
         )
         motif = (
             "Le compte sera ajouté à la page Sauvegardes, et son mot de passe "

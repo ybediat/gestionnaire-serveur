@@ -220,6 +220,7 @@ class DialogueElement(QDialog):
         boutons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
         self._b_valider = boutons.button(QDialogButtonBox.Ok)
         self._b_valider.setText("Valider")
+        boutons.button(QDialogButtonBox.Cancel).setText("Annuler")
         boutons.accepted.connect(self._valider)
         boutons.rejected.connect(self.reject)
         disposition.addWidget(boutons)

@@ -882,7 +882,7 @@ def test_checklist_fin_reconstruction_rappelle_lautomatisation():
     lignes = "\n".join(checklist_fin_reconstruction([
         {"id": "nextcloud", "libelle": "Nextcloud", "ok": True, "date_sauvegarde": "24/08/2026"},
     ]))
-    assert "Automatisation" in lignes
+    assert "Planning" in lignes
     assert "24/08/2026" in lignes
 
 

@@ -99,7 +99,7 @@ from core.backup_storage import (
     noms_disque_sauvegarde,
 )
 from custom_widgets import SegmentedSwitch
-from core import backup_sources, montages, pg_accounts
+from core import backup_sources, coffre_restic, montages, pg_accounts
 from core.edition_fichier import (
     ErreurEdition,
     analyser_lecture,
@@ -864,6 +864,7 @@ class TransportPicker(QDialog):
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("Utiliser ce support")
+        buttons.button(QDialogButtonBox.Cancel).setText("Annuler")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -947,11 +948,9 @@ class DisquePage(QWidget):
         layout = scroll.nouveau_contenu(marges=(20, 8, 20, 16), espacement=10)
 
         aide = QLabel(
-            "Dédie un disque du serveur — externe (USB) ou interne (SATA/NVMe "
-            "secondaire) — à l'écriture des sauvegardes. « Préparer » formate un "
-            "disque DÉDIÉ (il sera entièrement effacé), chiffré ou en clair selon "
-            "ce qui convient à ce serveur. Le disque système est protégé et ne "
-            "peut pas être sélectionné."
+            "Une sauvegarde gardée sur le même disque que vos applications disparaît "
+            "avec lui. Choisissez donc un autre disque, et si possible une copie sur un "
+            "second serveur, qui protège aussi du vol et de l'incendie."
         )
         aide.setWordWrap(True)
         aide.setStyleSheet(
@@ -962,8 +961,8 @@ class DisquePage(QWidget):
 
         # Destination active (bascule + bandeau).
         dest_row = QHBoxLayout()
-        dest_row.addWidget(QLabel("Destination des sauvegardes :"))
-        self._dest_switch = SegmentedSwitch(["Interne", "Disque externe"])
+        dest_row.addWidget(QLabel("Écrire les sauvegardes sur :"))
+        self._dest_switch = SegmentedSwitch(["Le disque du serveur", "Un disque dédié"])
         self._dest_switch.changed.connect(self._on_dest_changed)
         dest_row.addWidget(self._dest_switch)
         dest_row.addStretch(1)
@@ -1007,8 +1006,19 @@ class DisquePage(QWidget):
         # ci-dessus, dans la zone qui défile — voir la note sur la hauteur
         # plafonnée un peu plus haut.
         corps.addWidget(self._build_section_hors_site())
+        corps.addWidget(self._build_renvoi_coffre())
 
         # Liste des disques.
+        titre_disques = QLabel("Disques du serveur")
+        titre_disques.setStyleSheet("font-weight:600;")
+        corps.addWidget(titre_disques)
+        aide_disques = QLabel(
+            "« Préparer… » efface entièrement le disque choisi et le réserve aux "
+            "sauvegardes. Le disque du système est protégé : il ne peut pas être choisi."
+        )
+        aide_disques.setWordWrap(True)
+        aide_disques.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        corps.addWidget(aide_disques)
         scan_row = QHBoxLayout()
         self._scan_btn = QPushButton("Scanner les disques")
         apply_button_style_to_widget(self._scan_btn, "reload")
@@ -1438,7 +1448,7 @@ class DisquePage(QWidget):
         if reprise.point and self._config.get("auto_backup_enabled"):
             planif = (
                 "\n\nLes sauvegardes automatiques étant actives, réinstallez "
-                "ensuite la planification : onglet « Automatisation & rotation » → "
+                "ensuite la planification : onglet « Planning » → "
                 "« Installer / mettre à jour la planification »."
             )
         reponse = QMessageBox.question(
@@ -1780,6 +1790,35 @@ class DisquePage(QWidget):
         if callable(evenement):
             evenement("sauvegardes", titre, niveau)
 
+    def _build_renvoi_coffre(self) -> QWidget:
+        """L'autre façon d'envoyer ses copies sur le second serveur. Le coffre
+        garde sa propre page (choix de Yannis, 19/12/2026) : ici, un renvoi."""
+        cadre = carte("Coffre hors-site")
+        cadre.layout().addWidget(texte_carte(
+            "Le coffre envoie chaque nuit, chiffré, seulement ce qui a changé : à préférer "
+            "pour les applications volumineuses. La copie simple ci-dessus renvoie des "
+            "sauvegardes entières, lisibles sans outil particulier. Les deux peuvent "
+            "servir ensemble.", secondaire=True))
+        bouton = QPushButton("Ouvrir ou installer le coffre")
+        apply_button_style_to_widget(bouton, "secondary")
+        bouton.clicked.connect(self._ouvrir_coffre)
+        cadre.layout().addWidget(bouton, 0, Qt.AlignLeft)
+        return cadre
+
+    def _ouvrir_coffre(self):
+        """La page du coffre s'il est installé, sinon son parcours d'installation."""
+        if not self._ssh.is_connected():
+            show_error(self, "Non connecté", "Connectez-vous d'abord au serveur.")
+            return
+
+        def suite(result):
+            if result.exit_code == 0 and self._services.page_exists("coffre"):
+                self._services.open_page("coffre")
+            else:
+                self._services.open_page("installation", parcours_id="coffre_hors_site")
+
+        self._ssh.run_async(coffre_restic.build_coffre_installe_cmd(), suite)
+
     # ---------------------------------------- copie hors-site (briques 59/62)
     def _build_section_hors_site(self) -> QWidget:
         """Carte « Copie hors-site » : état de la réplication, push manuel (59),
@@ -1852,8 +1891,8 @@ class DisquePage(QWidget):
         elif not self._dossiers_hors_site():
             self._lbl_hors_site.setText(
                 f"Configurée vers {cible.user}@{cible.host}:{cible.dir}, mais aucune "
-                "source n'est cochée « Répliquer aussi vers le second serveur » "
-                "(page Sauvegardes → Sources). La récupération, elle, reste possible."
+                "application n'est cochée « Copier aussi sur le second serveur » "
+                "(onglet Mes applications). La récupération, elle, reste possible."
             )
             self._btn_pousser.setEnabled(False)
         else:
@@ -1867,8 +1906,8 @@ class DisquePage(QWidget):
             if locales:
                 texte += f"\nGardées seulement en local : {', '.join(locales)}."
             texte += (
-                "\nPour changer : page Sauvegardes → Sources, case « Répliquer "
-                "aussi vers le second serveur » de chaque source."
+                "\nPour changer : onglet Mes applications, ouvrez l'application, puis "
+                "« Modifier les réglages… »."
             )
             self._lbl_hors_site.setText(texte)
             self._btn_pousser.setEnabled(True)
@@ -1919,7 +1958,7 @@ class DisquePage(QWidget):
             if a_jour is False:
                 self._lbl_hors_site.setText(
                     f"{complet}\nLa copie de nuit n'applique pas encore ces "
-                    "réglages : page Sauvegardes auto → « Installer / mettre à "
+                    "réglages : onglet Planning → « Installer / mettre à "
                     "jour la planification »."
                 )
 
@@ -2662,7 +2701,7 @@ class DisquePage(QWidget):
         """Libellé du geste qu'une fermeture couperait (contre-relecture du lot 4,
         N2) : une série d'étapes sur le disque de sauvegarde, pas une lecture."""
         if getattr(self, "_geste_actif", False):
-            return "une opération sur le disque de sauvegarde (Sauvegardes → Destination)"
+            return "une opération sur le disque de sauvegarde (Sauvegardes → Où vont les copies)"
         return ""
 
     def _begin(self):

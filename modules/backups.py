@@ -51,7 +51,6 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QListWidget,
     QProgressDialog,
     QPushButton,
     QScrollArea,
@@ -61,9 +60,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from common_styles import COLORS, apply_button_style_to_widget, get_table_style
+from common_styles import (
+    COLORS, FONT_PT_SECTION, GAP, GAP_SM, apply_button_style_to_widget, get_table_style,
+)
 from core import backup_config, backup_manifest, backup_sources, paquet_app, pg_accounts
 from core import coffre_etat, fraicheur_sauvegarde
+from core import etat_applications as ea
+from core import programme_serveur
+from core.backup_distant import build_lire_etat_envoi_cmd, cible_distante, lire_etat_envoi
 from core.coffre_rapatriement import DOSSIER_RAPATRIE
 from core.backup_storage import ELAGUER_LOST_FOUND, destination_sauvegarde
 from core.fraicheur_sauvegarde import age_days, format_age  # noqa: F401 — réexport
@@ -95,10 +99,18 @@ from ui.helpers import (
     ZoneDefilante,
     adapter_dialogue_ecran,
     confirm_action,
+    franciser_boutons,
     preparer_sudo,
     show_error,
 )
 from ui.recharge_differee import RechargeDiffereeMixin
+from couverture_sauvegarde import (
+    _conteneur_reel,
+    calculer_couverture,
+    sources_orphelines,
+    specs_connues,
+)
+from modules.mes_applications import DialogueProteger, ListeApplications
 
 # La case « maintenance pendant l'archive » n'existe que si la brique 03 est là.
 try:
@@ -1078,20 +1090,17 @@ class _Op:
 # La restauration se fait uniquement depuis la page Restauration (intégrité,
 # sauvegarde de sécurité, double confirmation). Cette page n'y renvoie que par
 # un lien : plus aucune commande de restauration à recopier à la main.
-_RESTORE_TEXT = (
-    "Pour remettre une sauvegarde en place, passez par la page Restauration : "
-    "elle vérifie l'archive, garde une copie de l'état actuel et vous demande "
-    "confirmation avant d'écrire quoi que ce soit."
-)
-
 _COL_CAT, _COL_FILE, _COL_TYPE, _COL_DATE, _COL_SIZE = range(5)
-_HEADERS = ["Sélection / source", "Sauvegarde", "Type", "Date", "Taille"]
+_HEADERS = ["Sélection", "Sauvegarde", "Type", "Date", "Taille"]
 _ROLE_PATH = Qt.UserRole
 _ROLE_CATEGORY = Qt.UserRole + 1
 
 
 class BackupsPage(RechargeDiffereeMixin, QWidget):
-    """Page Sauvegardes : historique, dumps Postgres, archive Nextcloud, ménage."""
+    """Onglet « Mes applications » : la liste, la fiche d'une application et ses
+    versions, puis les outils avancés. Une seule vue à la fois (28/12/2026)."""
+
+    VUE_LISTE, VUE_FICHE, VUE_OUTILS = range(3)
 
     def __init__(self, services):
         super().__init__()
@@ -1125,6 +1134,20 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         # illisible) ; le verdict n'est publié qu'après une vraie lecture.
         self._etat_coffre = None
         self._verdict_possible = False
+
+        # Vue « Mes applications » : conteneurs présents (`None` = pas lus) et
+        # dernier envoi de la copie vers le second serveur (`None` = non réglée).
+        self._conteneurs: list | None = None
+        self._copie: tuple | None = None
+        self._inventaire: ea.Inventaire | None = None
+        self._ident_courant: str | None = None      # `None` = tous les fichiers
+        self._file_sauvegardes: list[tuple[list, str]] = []
+        self._conteneurs_recus = False
+        self._listing_incomplet = False
+        # Branchés par `modules/sauvegardes.py` (page autonome : sans effet).
+        # `planning` : page de l'onglet Planning ; `annoncer(inventaire)`.
+        self.planning = None
+        self.annoncer = None
 
         # État de la séquence d'opérations en cours (voir _run_ops).
         self._ops: list[_Op] = []
@@ -1167,20 +1190,121 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         outer.addWidget(scroll)
         layout = scroll.nouveau_contenu(marges=(20, 8, 20, 16), espacement=10)
 
-        # Rafraîchir. L'ancienneté des dernières sauvegardes n'est plus rappelée
-        # ici : depuis la brique 37, elle vit dans le bandeau partagé de la page
-        # Sauvegardes (« Dernier exemplaire ? »), alimenté par le chip `backups`
-        # que cette page continue de pousser (voir `_update_ages_and_chip`).
-        self._reload_btn = QPushButton("Rafraîchir")
-        apply_button_style_to_widget(self._reload_btn, "reload")
-        self._reload_btn.clicked.connect(self.refresh)
-
         # Bandeau permanent : destination = disque externe non chiffré (brique 10).
         self._dest_banner = QLabel()
         self._dest_banner.setWordWrap(True)
         self._dest_banner.setVisible(False)
         layout.addWidget(self._dest_banner)
 
+        self._scroll = scroll
+        # Pas de pile Qt : sa hauteur serait celle de la plus grande des vues.
+        self._vues = [self._build_vue_liste(), self._build_vue_fiche(),
+                      self._build_vue_outils()]
+        for vue in self._vues:
+            layout.addWidget(vue)
+        for vue in self._vues[1:]:
+            vue.setVisible(False)
+
+        # Console des opérations : seulement quand quelque chose a tourné.
+        self._console = StreamConsole()
+        self._console.stop_requested.connect(self._request_cancel)
+        self._console.setMinimumHeight(200)
+        layout.addWidget(self._console)
+        self._console.setVisible(False)
+        layout.addStretch(1)
+
+        self._update_file_actions()
+        self._refresh_sources_ui()
+
+    def _build_vue_liste(self) -> QWidget:
+        vue = QWidget()
+        v = QVBoxLayout(vue)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(GAP)
+        actions = FlowLayout(espacement=GAP_SM)
+        self._proteger_btn = QPushButton("Protéger mes applications…")
+        apply_button_style_to_widget(self._proteger_btn, "primary")
+        self._proteger_btn.clicked.connect(self._proteger_tout)
+        actions.addWidget(self._proteger_btn)
+        self._proteger_btn.setVisible(False)
+        self._reload_btn = QPushButton("Rafraîchir")
+        apply_button_style_to_widget(self._reload_btn, "reload")
+        self._reload_btn.clicked.connect(self.refresh)
+        actions.addWidget(self._reload_btn)
+        self._outils_btn = QPushButton("Outils avancés")
+        apply_button_style_to_widget(self._outils_btn, "subtle")
+        self._outils_btn.setToolTip(
+            "Sauvegarder une seule base, ajouter une application à la main, voir tous "
+            "les fichiers de sauvegarde.")
+        self._outils_btn.clicked.connect(lambda: self._aller(self.VUE_OUTILS))
+        actions.addWidget(self._outils_btn)
+        v.addLayout(actions)
+        self._liste = ListeApplications()
+        self._liste.geste.connect(self._geste_application)
+        v.addWidget(self._liste)
+        return vue
+
+    def _build_retour(self) -> QPushButton:
+        bouton = QPushButton("←  Toutes les applications")
+        apply_button_style_to_widget(bouton, "subtle")
+        bouton.clicked.connect(lambda: self._aller(self.VUE_LISTE))
+        return bouton
+
+    def _build_vue_fiche(self) -> QWidget:
+        """Une application : son état, ses gestes, ses versions."""
+        vue = QWidget()
+        layout = QVBoxLayout(vue)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(GAP)
+        layout.addWidget(self._build_retour(), 0, Qt.AlignLeft)
+        self._fiche_titre = QLabel()
+        self._fiche_titre.setStyleSheet(f"font-size:{FONT_PT_SECTION}px; font-weight:600;")
+        self._fiche_titre.setWordWrap(True)
+        layout.addWidget(self._fiche_titre)
+        self._fiche_etat = QLabel()
+        self._fiche_etat.setWordWrap(True)
+        self._fiche_etat.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._fiche_etat.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        layout.addWidget(self._fiche_etat)
+
+        self._fiche_gestes = QWidget()
+        gestes = FlowLayout(self._fiche_gestes, marge=0, espacement=GAP_SM)
+        self._source_backup_btn = QPushButton("Sauvegarder maintenant")
+        apply_button_style_to_widget(self._source_backup_btn, "primary")
+        self._source_backup_btn.clicked.connect(self._backup_source)
+        gestes.addWidget(self._source_backup_btn)
+        self._restore_btn = QPushButton("Restaurer…")
+        apply_button_style_to_widget(self._restore_btn, "secondary")
+        self._restore_btn.setToolTip(
+            "Ouvre la page Restauration sur cette application. Rien n'est restauré "
+            "sans aperçu ni confirmation.")
+        self._restore_btn.clicked.connect(lambda: self._restaurer(self._ident_courant))
+        gestes.addWidget(self._restore_btn)
+        self._source_edit_btn = QPushButton("Modifier les réglages…")
+        apply_button_style_to_widget(self._source_edit_btn, "secondary")
+        self._source_edit_btn.clicked.connect(self._source_modifier)
+        gestes.addWidget(self._source_edit_btn)
+        # Brique 74 : la même séquence, vers un SUPPORT amovible, avec de quoi
+        # remonter l'application ailleurs (fichiers de la stack + manifeste).
+        self._source_emporter_btn = QPushButton("Emporter cette application…")
+        apply_button_style_to_widget(self._source_emporter_btn, "secondary")
+        self._source_emporter_btn.setToolTip(
+            "Écrit un paquet complet (données, base, compose et .env, carte "
+            "d'identité) dans un dossier de votre choix, une clé USB branchée au "
+            "serveur par exemple, pour remonter cette application sur une autre "
+            "machine."
+        )
+        self._source_emporter_btn.clicked.connect(self._emporter_source)
+        gestes.addWidget(self._source_emporter_btn)
+        self._source_del_btn = QPushButton("Ne plus protéger")
+        apply_button_style_to_widget(self._source_del_btn, "danger")
+        self._source_del_btn.clicked.connect(self._source_supprimer)
+        gestes.addWidget(self._source_del_btn)
+        layout.addWidget(self._fiche_gestes)
+
+        versions = QLabel("Versions sauvegardées sur ce serveur")
+        versions.setStyleSheet("font-weight:600;")
+        layout.addWidget(versions)
         # Historique + actions sur le fichier sélectionné.
         self._tree = QTreeWidget()
         self._tree.setColumnCount(len(_HEADERS))
@@ -1209,7 +1333,6 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         # Une seule rangée qui passe à la ligne : « Rafraîchir » n'a plus la
         # sienne (elle coûtait une ligne entière de hauteur sur petit écran).
         file_actions = FlowLayout(espacement=8)
-        file_actions.addWidget(self._reload_btn)
         self._download_btn = QPushButton("Télécharger…")
         apply_button_style_to_widget(self._download_btn, "secondary")
         self._download_btn.setToolTip(
@@ -1236,87 +1359,262 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._extract_btn.clicked.connect(self._extract_member)
         file_actions.addWidget(self._extract_btn)
         layout.addLayout(file_actions)
-        layout.addWidget(self._tree, 2)
+        self._tree.setMinimumHeight(220)
+        layout.addWidget(self._tree)
+        return vue
 
-        # Panneaux : Sources (brique 17) · outils Postgres · dump « autre base »
-        # (brique 56 : MariaDB/MongoDB/Redis/InfluxDB derrière UN panneau).
-        # La rotation vit désormais sur la page Sauvegardes auto (brique 36) : plus
-        # de panneau « ménage » ici. Hauteur minimale pour ne pas être écrasés
-        # dans un onglet court (la zone défile alors, cf. `_build`).
-        panels_holder = ColonnesAdaptatives(espacement=10, hauteur_min=240)
-        panels_holder.ajouter(self._build_sources_panel(), 2)
-        panels_holder.ajouter(self._build_postgres_panel(), 1)
-        panels_holder.ajouter(self._build_autre_base_panel(), 1)
-        layout.addWidget(panels_holder)
-
-        # Console des opérations.
-        self._console = StreamConsole()
-        self._console.stop_requested.connect(self._request_cancel)
-        self._console.setMinimumHeight(120)
-        layout.addWidget(self._console, 1)
-
-        # Panneau repliable « Comment restaurer ».
-        layout.addWidget(self._build_restore_panel())
-
-        self._update_file_actions()
-        self._refresh_sources_ui()
-
-    def _build_sources_panel(self) -> QWidget:
-        box = QGroupBox("Sources de sauvegarde")
-        v = QVBoxLayout(box)
-        v.setSpacing(6)
-
+    def _build_vue_outils(self) -> QWidget:
+        """Gestes rares, hors du chemin principal."""
+        vue = QWidget()
+        v = QVBoxLayout(vue)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(GAP)
+        v.addWidget(self._build_retour(), 0, Qt.AlignLeft)
         aide = QLabel(
-            "Une source = une application (archive de fichiers et/ou base "
-            "Postgres). Chaque source a son sous-dossier ; la page « Sauvegardes "
-            "auto » coche celles à planifier et règle leur rotation."
+            "Pour l'usage courant, la liste des applications suffit. Une copie de base "
+            "faite ici ne contient pas les fichiers de l'application."
         )
         aide.setWordWrap(True)
         aide.setStyleSheet(f"color:{COLORS['text_secondary']};")
         v.addWidget(aide)
+        gestes = FlowLayout(espacement=GAP_SM)
+        self._source_add_btn = QPushButton("Ajouter une application à la main…")
+        apply_button_style_to_widget(self._source_add_btn, "secondary")
+        self._source_add_btn.clicked.connect(lambda: self._source_ajouter())
+        gestes.addWidget(self._source_add_btn)
+        self._tous_fichiers_btn = QPushButton("Voir tous les fichiers de sauvegarde")
+        apply_button_style_to_widget(self._tous_fichiers_btn, "secondary")
+        self._tous_fichiers_btn.clicked.connect(lambda: self._ouvrir_fiche(None))
+        gestes.addWidget(self._tous_fichiers_btn)
+        v.addLayout(gestes)
+        panneaux = ColonnesAdaptatives(espacement=GAP, hauteur_min=240)
+        panneaux.ajouter(self._build_postgres_panel(), 1)
+        panneaux.ajouter(self._build_autre_base_panel(), 1)
+        v.addWidget(panneaux)
+        return vue
 
-        self._sources_list = QListWidget()
-        self._sources_list.setMinimumHeight(80)
-        self._sources_list.itemSelectionChanged.connect(self._update_source_actions)
-        v.addWidget(self._sources_list, 1)
+    # ------------------------------------------------- navigation entre les vues
+    def _aller(self, vue: int):
+        for numero, widget in enumerate(self._vues):
+            widget.setVisible(numero == vue)
+        if not self._busy:
+            self._console.setVisible(False)
+        self._scroll.verticalScrollBar().setValue(0)
 
-        row = QHBoxLayout()
-        self._source_add_btn = QPushButton("Ajouter")
-        apply_button_style_to_widget(self._source_add_btn, "success")
-        self._source_add_btn.clicked.connect(self._source_ajouter)
-        row.addWidget(self._source_add_btn)
-        self._source_edit_btn = QPushButton("Modifier")
-        apply_button_style_to_widget(self._source_edit_btn, "secondary")
-        self._source_edit_btn.clicked.connect(self._source_modifier)
-        row.addWidget(self._source_edit_btn)
-        self._source_del_btn = QPushButton("Supprimer")
-        apply_button_style_to_widget(self._source_del_btn, "danger")
-        self._source_del_btn.clicked.connect(self._source_supprimer)
-        row.addWidget(self._source_del_btn)
-        row.addStretch(1)
-        v.addLayout(row)
+    def ouvrir_application(self, ident: str | None = None):
+        """Fiche d'une application (liens venus d'autres pages), sinon la liste."""
+        if ident and any(s.id == ident for s in self._sources):
+            self._ouvrir_fiche(ident)
+        else:
+            self._aller(self.VUE_LISTE)
 
-        self._source_backup_btn = QPushButton("Sauvegarder cette source")
-        apply_button_style_to_widget(self._source_backup_btn, "primary")
-        self._source_backup_btn.clicked.connect(self._backup_source)
-        v.addWidget(self._source_backup_btn)
+    def _ouvrir_fiche(self, ident: str | None):
+        self._ident_courant = ident
+        self._tree.clear()          # les cases cochées ne passent pas d'une fiche à l'autre
+        self._rebuild_tree()
+        self._rendre_fiche()
+        self._update_source_actions()
+        self._aller(self.VUE_FICHE)
 
-        # Brique 74 : la même séquence, vers un SUPPORT amovible, avec de quoi
-        # remonter l'application ailleurs (fichiers de la stack + manifeste).
-        self._source_emporter_btn = QPushButton("Emporter cette application…")
-        apply_button_style_to_widget(self._source_emporter_btn, "secondary")
-        self._source_emporter_btn.setToolTip(
-            "Écrit un paquet complet (données, base, compose et .env, carte "
-            "d'identité) dans un dossier de votre choix — une clé USB montée sur "
-            "le serveur, par exemple — pour remonter cette application sur une "
-            "autre machine."
+    def _montrer_console(self):
+        self._console.setVisible(True)
+        QTimer.singleShot(0, self, lambda: self._scroll.ensureWidgetVisible(self._console))
+
+    def _application(self, ident: str | None) -> ea.Application | None:
+        """La ligne `ident`, désignée par sa clé ou par son identifiant. Une
+        application déclarée passe avant un conteneur inconnu du même nom."""
+        applications = self._inventaire.applications if self._inventaire else []
+        trouvees = [a for a in applications if ident in (a.cle, a.ident)]
+        trouvees.sort(key=lambda a: a.genre in (ea.A_PROTEGER, ea.INCONNUE))
+        return trouvees[0] if trouvees else None
+
+    def _rendre_fiche(self):
+        source = self._selected_source()
+        app = self._application(self._ident_courant)
+        self._fiche_gestes.setVisible(source is not None)
+        if self._ident_courant is None:
+            self._fiche_titre.setText("Tous les fichiers de sauvegarde")
+            self._fiche_etat.setText("")
+            self._fiche_etat.setVisible(False)
+            return
+        nom = (source.libelle or source.id) if source else (
+            app.libelle if app else self._ident_courant)
+        self._fiche_titre.setText(nom)
+        lignes = []
+        if app is not None:
+            if app.avertissement:
+                lignes.append(app.avertissement)
+            lignes.append(f"Sur ce serveur : {app.local[0]}. "
+                          f"Second serveur : {app.distant[0]}.")
+        if source is not None:
+            lignes.append(programme_serveur.detail_contenu(source))
+        else:
+            lignes.append("Cette application n'est plus déclarée : ses fichiers restent "
+                          "disponibles, aucun nouveau n'est ajouté.")
+        self._fiche_etat.setText("\n".join(l for l in lignes if l))
+        self._fiche_etat.setVisible(True)
+
+    # ------------------------------------------------- gestes de la liste
+    def _geste_application(self, geste: str, cle: str):
+        app = self._application(cle)
+        ident = app.ident if app is not None else cle
+        if geste == "ouvrir":
+            self._ouvrir_fiche(ident)
+        elif geste == "restaurer":
+            self._restaurer(ident)
+        elif geste == "coffre":
+            if self._services.page_exists("coffre"):
+                self._services.open_page("coffre")
+        elif self._busy:
+            return
+        elif geste == "sauvegarder":
+            source = backup_sources.trouver(self._sources, ident)
+            if source is not None:
+                self._sauvegarder([source])
+        elif geste == "proteger":
+            if app is not None:
+                self._proteger([app])
+        elif geste == "preciser":
+            self._preciser(cle)
+        elif geste == "rattacher":
+            source = backup_sources.trouver(self._sources, ident)
+            if source is not None and app is not None:
+                self._modifier(source, app.source)
+        elif geste == "ignorer":
+            ignorees = list(self._config.get(ea.CLE_IGNOREES) or [])
+            self._config.set(ea.CLE_IGNOREES, sorted({*ignorees, ident}))
+            self._recalculer_inventaire()
+        elif geste == "reafficher":
+            self._config.set(ea.CLE_IGNOREES, [])
+            self._recalculer_inventaire()
+
+    def _restaurer(self, ident: str | None):
+        if self._services.page_exists("restauration"):
+            self._services.open_page("restauration", application=ident)
+
+    def _preciser(self, ident: str):
+        """Application que l'appli ne connaît pas : l'utilisateur dit quoi copier."""
+        app = self._application(ident)
+        if app is None:
+            return
+        images = {c.nom: c.image_courte for c in self._conteneurs or []}
+        ebauche = app.source or ebauche_source(app, images)
+        source = self._source_ajouter(ebauche)
+        if source is not None:
+            self._proteger([ea.Application(
+                source.id, ea.INCONNUE, source.libelle,
+                programme_serveur.decrire_contenu(source), source=source)])
+
+    def _proteger_tout(self):
+        connues = [a for a in (self._inventaire.a_proteger if self._inventaire else [])
+                   if a.genre == ea.A_PROTEGER]
+        if connues:
+            self._proteger(connues)
+
+    def _proteger(self, applications: list):
+        """Déclarer, programmer, première sauvegarde : un seul geste."""
+        if self._busy or not self._require_connected():
+            return
+        planning = self.planning
+        if planning is not None and planning.occupe:
+            show_error(self, "Planning occupé",
+                       "Une opération est en cours dans l'onglet Planning : attendez "
+                       "sa fin, puis recommencez.")
+            return
+        horaire = planning.horaire_lisible() if planning is not None else ""
+        dialogue = DialogueProteger(self, applications, horaire,
+                                    bool(self._config.get("backup_remote_enabled")))
+        if dialogue.exec() != QDialog.Accepted:
+            return
+        choix = dialogue.choix()
+        sources = []
+        for spec in choix.sources:
+            # `auto` ne devient vrai qu'une fois le planning écrit sur le serveur.
+            source = replace(spec, copie_distante=choix.second_serveur, auto=False)
+            existante = backup_sources.trouver(self._sources, spec.id)
+            if existante is None:
+                self._sources.append(source)
+            else:
+                # Déjà déclarée : son planning et ses versions gardées restent.
+                source = replace(source, auto=existante.auto,
+                                 retention_archive=existante.retention_archive,
+                                 retention_base=existante.retention_base)
+                self._sources[self._sources.index(existante)] = source
+            sources.append(source)
+        if not self._persist_sources():
+            # Rien n'a été écrit : on reprend la liste du disque.
+            self._sources = backup_sources.charger_pour_config(self._config, self._accounts)
+            return
+        self._refresh_sources_ui()
+        self._recalculer_inventaire()
+
+        def suite(installe: bool = True):
+            self._occuper(False)
+            self._sources = backup_sources.charger_pour_config(self._config, self._accounts)
+            self._refresh_sources_ui()
+            self._recalculer_inventaire()
+            if not installe:
+                noms = ", ".join(s.libelle or s.id for s in sources)
+                show_error(
+                    self, "Pas encore dans le planning",
+                    f"{noms} : ajoutées à vos applications, mais pas à la sauvegarde "
+                    "automatique. L'onglet Planning dit pourquoi et permet de réessayer.")
+            if choix.maintenant:
+                self._sauvegarder([s for s in self._sources
+                                   if s.id in {x.id for x in sources}])
+
+        if choix.planifier and planning is not None:
+            self._occuper(True)     # un second « Protéger… » attendrait pour rien
+            planning.installer({s.id for s in sources}, suite)
+        else:
+            suite()
+
+    # ------------------------------------------------- inventaire
+    def _recalculer_inventaire(self):
+        """Refait la liste à partir des dernières lectures (aucun réseau)."""
+        if not self._verdict_possible or not self._conteneurs_recus:
+            return
+        self._inventaire = ea.construire(
+            sources=self._sources, entrees=self._entries, conteneurs=self._conteneurs,
+            etat_coffre=self._etat_coffre, copie=self._copie,
+            ignorees=self._config.get(ea.CLE_IGNOREES) or (),
+            maintenant=time.time(), rappel_jours=int(self._config.get("backup_warn_days")),
+            jours_programmes=fraicheur_sauvegarde.jours_programmes(self._config),
+            derniere_complete=derniere_sauvegarde_complete,
+            calculer_couverture=calculer_couverture, sources_orphelines=sources_orphelines,
+            conteneur_reel=_conteneur_reel, specs=specs_connues(),
         )
-        self._source_emporter_btn.clicked.connect(self._emporter_source)
-        v.addWidget(self._source_emporter_btn)
-        return box
+        message = ""
+        if not self._inventaire.conteneurs_lus:
+            message = ("La liste des applications installées n'a pas pu être lue : seules "
+                       "celles déjà déclarées sont affichées.")
+        if self._listing_incomplet:
+            message = ("Un dossier de sauvegarde n'a pas pu être lu (voir le journal) : "
+                       "les dates affichées peuvent être fausses.")
+        self._liste.montrer(self._inventaire, message)
+        self._liste.activer(not self._busy)
+        n = sum(a.genre == ea.A_PROTEGER for a in self._inventaire.a_proteger)
+        self._proteger_btn.setText(
+            f"Protéger les {n} applications reconnues…" if n > 1
+            else "Protéger l'application reconnue…")
+        self._proteger_btn.setVisible(n > 1)
+        self._rendre_fiche()
+        if self.annoncer is not None:
+            self.annoncer(self._inventaire)
+
+    def _on_conteneurs(self, result):
+        self._conteneurs_recus = True
+        self._conteneurs = (ea.lire_conteneurs(result.stdout)
+                            if result.exit_code == 0 else None)
+        self._recalculer_inventaire()
+
+    def _on_copie(self, result):
+        etat = lire_etat_envoi(result.stdout) if result.exit_code == 0 else None
+        self._copie = etat or ()
+        self._recalculer_inventaire()
 
     def _build_postgres_panel(self) -> QWidget:
-        box = QGroupBox("Outils Postgres")
+        box = QGroupBox("Copier des bases PostgreSQL")
         v = QVBoxLayout(box)
         v.setSpacing(6)
 
@@ -1349,7 +1647,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._dump_sel_btn.clicked.connect(self._dump_selection)
         v.addWidget(self._dump_sel_btn)
 
-        self._dumpall_btn = QPushButton("Tout sauvegarder (pg_dumpall)")
+        self._dumpall_btn = QPushButton("Toutes les bases de ce conteneur")
         apply_button_style_to_widget(self._dumpall_btn, "secondary")
         self._dumpall_btn.clicked.connect(self._dump_all)
         v.addWidget(self._dumpall_btn)
@@ -1365,13 +1663,13 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         # base_maria/base_mongo/base_redis/base_influx (page Sources) ;
         # `composante_autre_base` la retrouve, `build_autre_base_dump_cmd` la
         # dumpe — toujours l'instance ENTIÈRE, quel que soit le moteur.
-        box = QGroupBox("Dump — autre base")
+        box = QGroupBox("Copier une autre base")
         v = QVBoxLayout(box)
         v.setSpacing(6)
 
         aide = QLabel(
-            "Dump complet (MariaDB, MongoDB, Redis ou InfluxDB) du conteneur "
-            "d'une source déclarée (cadre « Sources de sauvegarde »)."
+            "Copie complète de la base MariaDB, MongoDB, Redis ou InfluxDB d'une "
+            "application déjà protégée."
         )
         aide.setStyleSheet(f"color:{COLORS['text_secondary']};")
         aide.setWordWrap(True)
@@ -1383,7 +1681,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         source_row.addWidget(self._autre_source_combo, 1)
         v.addLayout(source_row)
 
-        self._dump_autre_btn = QPushButton("Dumper cette base")
+        self._dump_autre_btn = QPushButton("Copier cette base")
         apply_button_style_to_widget(self._dump_autre_btn, "success")
         self._dump_autre_btn.clicked.connect(self._dump_autre_base)
         v.addWidget(self._dump_autre_btn)
@@ -1391,29 +1689,12 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         v.addStretch(1)
         return box
 
-    def _build_restore_panel(self) -> QWidget:
-        """Renvoi vers la page Restauration (seul endroit où l'on restaure)."""
-        holder = QWidget()
-        v = QHBoxLayout(holder)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(8)
-        texte = QLabel(_RESTORE_TEXT)
-        texte.setWordWrap(True)
-        texte.setStyleSheet(f"color:{COLORS['text_secondary']};")
-        v.addWidget(texte, 1)
-        self._restore_btn = QPushButton("Ouvrir la page Restauration →")
-        apply_button_style_to_widget(self._restore_btn, "secondary")
-        self._restore_btn.clicked.connect(
-            lambda: self._services.open_page("restauration"))
-        v.addWidget(self._restore_btn, 0, Qt.AlignVCenter)
-        return holder
-
     # ------------------------------------------------- cycle de vie de la page
     def showEvent(self, event):
         super().showEvent(event)
         # Le DISQUE fait foi à chaque affichage (brique 72). Une source peut
         # avoir été déclarée AILLEURS depuis la construction de cette page :
-        # onglet « Couverture » juste à côté (53), étape satellite d'un parcours
+        # onglet « Mes applications » juste à côté (53), étape satellite d'un parcours
         # d'installation (47), autre profil. Cette page-ci gardait la liste
         # chargée à sa construction — la source n'apparaissait donc qu'au
         # prochain lancement de l'appli (signalé par Yannis le 06/09/2026 :
@@ -1430,6 +1711,16 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
     def _on_ssh_state(self, state: str):
         if state == "connecté":
             self.refresh()
+            return
+        # Un autre serveur peut suivre : rien de l'ancien ne doit rester affiché.
+        self._verdict_possible = self._conteneurs_recus = False
+        self._conteneurs = self._copie = self._inventaire = self._etat_coffre = None
+        self._entries = []
+        self._rebuild_tree()
+        self._liste.montrer(None, "Connectez-vous au serveur pour voir vos applications.")
+        self._proteger_btn.setVisible(False)
+        if self.annoncer is not None:
+            self.annoncer(None)
 
     def recharger_donnees_locales(self):
         """Relit les données du profil gardées en mémoire (état du serveur
@@ -1487,6 +1778,12 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
             return
         destination = self._destination()
         backup_dir = destination.dir
+        self._ssh.run_async(ea.CMD_CONTENEURS, self._on_conteneurs)
+        cible = cible_distante(self._config)
+        if cible is None:
+            self._copie = None
+        else:
+            self._ssh.run_async(build_lire_etat_envoi_cmd(cible.key_path), self._on_copie)
 
         def lister(_result=None):
             self._ssh.run_async(
@@ -1516,6 +1813,11 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._verdict_possible = False
         self._entries = []
         self._rebuild_tree()
+        self._liste.montrer(None, "Le disque de sauvegarde n'est pas monté : impossible de "
+                                  "dire ce qui est sauvegardé. Ouvrez « Où vont les copies ».")
+        self._proteger_btn.setVisible(False)
+        if self.annoncer is not None:
+            self.annoncer(None)
         self._services.set_status_chip(
             "backups",
             "Sauvegardes — disque de sauvegarde non monté : historique indisponible",
@@ -1564,7 +1866,9 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         }
         self._tree.blockSignals(True)
         self._tree.clear()
-        for category, entries in group_entries_by_category(self._entries):
+        seul = self._ident_courant
+        for category, entries in group_entries_by_category(
+                [e for e in self._entries if seul is None or e.category == seul]):
             parent = QTreeWidgetItem(self._tree)
             parent.setFlags(parent.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
             parent.setCheckState(_COL_CAT, Qt.Unchecked)
@@ -1582,7 +1886,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
                 font = parent.font(column)
                 font.setBold(True)
                 parent.setFont(column, font)
-            parent.setExpanded(category in expanded)
+            parent.setExpanded(seul is not None or category in expanded)
 
             for entry in entries:
                 item = QTreeWidgetItem(parent)
@@ -1616,6 +1920,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         return ordered
 
     def _update_ages_and_chip(self):
+        self._recalculer_inventaire()
         # L'ancienneté par catégorie n'a plus d'affichage propre ici (brique 37) :
         # elle est portée par le chip `backups`, que le bandeau partagé de la page
         # Sauvegardes rend sur sa ligne « Dernier exemplaire ? ».
@@ -1819,10 +2124,9 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
 
     # ------------------------------------------------- sources (brique 17)
     def _refresh_sources_ui(self):
-        """Reconstruit la liste des sources et le sélecteur des outils Postgres."""
-        self._sources_list.clear()
-        for source in self._sources:
-            self._sources_list.addItem(self._source_resume(source))
+        """Reconstruit la fiche affichée et les sélecteurs des outils avancés."""
+        if self._ident_courant is not None:
+            self._rendre_fiche()
         # Sélecteur des outils Postgres : seules les sources AVEC une base.
         current = str(self._pg_source_combo.currentData() or "")
         self._pg_source_combo.blockSignals(True)
@@ -1853,41 +2157,21 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._autre_source_combo.blockSignals(False)
         self._update_source_actions()
 
-    def _source_resume(self, source) -> str:
-        """Ligne de liste : libellé, composantes en résumé, chip 🔑/$VAR du compte."""
-        parts: list[str] = []
-        if source.archive is not None:
-            parts.append(f"archive ({source.archive.conteneur})")
-        if source.archive_hote is not None:
-            parts.append(
-                f"configuration ({len(source.archive_hote.chemins)} chemins, ⚠ secrets)"
-            )
-        if source.base is not None:
-            compte = pg_accounts.trouver(self._accounts, source.base.compte)
-            if compte is None:
-                chip = "défaut du conteneur" if not source.base.compte else "compte ?"
-            elif compte.mdp_env:
-                chip = f"🔑 ${compte.mdp_env}"
-            elif compte.requiert_mdp:
-                chip = "🔑 coffre/saisie"
-            else:
-                chip = compte.libelle or compte.id
-            parts.append(f"base ({source.base.conteneur}, {chip})")
-        maint = " · maintenance occ" if source.maintenance == "nextcloud_occ" else ""
-        return f"{source.libelle or source.id}  —  {' + '.join(parts)}{maint}"
-
     def _selected_source(self):
-        row = self._sources_list.currentRow()
-        if 0 <= row < len(self._sources):
-            return self._sources[row]
-        return None
+        """L'application dont la fiche est ouverte."""
+        if self._ident_courant is None:
+            return None
+        return backup_sources.trouver(self._sources, self._ident_courant)
 
     def _update_source_actions(self):
         a_selection = self._selected_source() is not None and not self._busy
         self._source_edit_btn.setEnabled(a_selection)
         self._source_del_btn.setEnabled(a_selection)
         self._source_backup_btn.setEnabled(a_selection)
-        self._source_emporter_btn.setEnabled(a_selection)
+        source = self._selected_source()
+        self._source_emporter_btn.setEnabled(
+            a_selection and bool(backup_sources.conteneurs_requis(source)))
+        self._restore_btn.setEnabled(a_selection)
 
     def _persist_sources(self) -> bool:
         erreurs = backup_sources.valider(self._sources, self._accounts)
@@ -1899,24 +2183,31 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         )
         return True
 
-    def _source_ajouter(self):
-        form = _SourceForm(self, self._accounts, config=self._config, ssh=self._ssh)
+    def _source_ajouter(self, ebauche=None):
+        """Ajoute une application, `ebauche` pré-remplissant le formulaire.
+        Retourne la source ajoutée, `None` si rien ne l'a été."""
+        form = _SourceForm(self, self._accounts, ebauche, config=self._config, ssh=self._ssh)
         if form.exec() != QDialog.Accepted:
-            return
+            return None
         source = form.source()
         source.id = pg_accounts.slug_depuis(source.libelle, [s.id for s in self._sources])
         self._sources.append(source)
         if not self._persist_sources():
             self._sources.pop()
-            return
+            return None
         self._refresh_sources_ui()
-        self.refresh()
+        self._recalculer_inventaire()
+        return source
 
     def _source_modifier(self):
         source = self._selected_source()
-        if source is None:
-            return
-        form = _SourceForm(self, self._accounts, source, config=self._config, ssh=self._ssh)
+        if source is not None:
+            self._modifier(source, source)
+
+    def _modifier(self, source, proposition):
+        """Formulaire d'une application déclarée, rempli avec `proposition`."""
+        form = _SourceForm(self, self._accounts, proposition, config=self._config,
+                           ssh=self._ssh)
         if form.exec() != QDialog.Accepted:
             return
         modifiee = form.source()
@@ -1930,15 +2221,20 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
             self._sources[idx] = source
             return
         self._refresh_sources_ui()
+        self._recalculer_inventaire()
+        if self.planning is not None:
+            self.planning.recharger_donnees_locales()   # écarts avec le serveur
 
     def _source_supprimer(self):
         source = self._selected_source()
         if source is None:
             return
         if not confirm_action(
-            self, "Supprimer la source",
-            f"Supprimer la source « {source.libelle or source.id} » ? Les fichiers "
-            f"déjà sauvegardés dans « {source.id}/ » restent en place sur le serveur.",
+            self, "Ne plus protéger",
+            f"Ne plus sauvegarder « {source.libelle or source.id} » ? Les versions déjà "
+            f"faites restent sur le serveur, dans « {source.id}/ »."
+            + (" Le planning du serveur la sauvegardera encore jusqu'à sa prochaine "
+               "mise à jour (onglet Planning)." if source.auto else ""),
             f"backup_sources.json — {source.id}", danger=True,
         ):
             return
@@ -1949,16 +2245,55 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
             self._sources.insert(idx, source)
             return
         self._refresh_sources_ui()
+        self._recalculer_inventaire()
+        if self.planning is not None:
+            self.planning.recharger_donnees_locales()
+        self._aller(self.VUE_LISTE)
 
     def _backup_source(self):
-        """Exécute la séquence de la source sélectionnée : maintenance ON →
-        archive → dump global → maintenance OFF (mêmes ops, progression et
-        confirmation que les sauvegardes historiques)."""
-        if self._busy or not self._require_connected():
-            return
+        """Sauvegarde l'application dont la fiche est ouverte."""
         source = self._selected_source()
-        if source is None:
+        if source is not None:
+            self._sauvegarder([source])
+
+    def _sauvegarder(self, sources: list):
+        """Sauvegarde ces applications l'une après l'autre, après UNE seule
+        confirmation montrant toutes les commandes. Chacune garde sa propre
+        séquence : l'échec de l'une n'empêche pas les suivantes."""
+        if self._busy or not sources or not self._require_connected():
             return
+        destination = self._destination()
+        lots = []
+        for source in sources:
+            ops = self._ops_sauvegarde(source)
+            if ops is None:
+                return
+            lots.append((source.libelle or source.id, ops))
+        # ⚠ archive de configuration hors disque chiffré : dit UNE fois, ici,
+        # sans être répété ailleurs (règle de ton du projet).
+        prefixe = self._dest_prefix(destination)
+        if (any(s.archive_hote is not None for s in sources)
+                and destination.kind != "externe_chiffre"):
+            prefixe += backup_config.AVERTISSEMENT_SECRETS + "\n\n"
+        noms = ", ".join(f"« {nom} »" for nom, _ops in lots)
+        if not confirm_action(
+            self, "Sauvegarder maintenant",
+            prefixe + f"Sauvegarder {noms} maintenant ?",
+            "\n\n".join(f"# {nom}\n" + "\n".join(op.cmd for op in ops) for nom, ops in lots),
+        ):
+            return
+        file = []
+        for nom, ops in lots:
+            ops = self._appliquer_sudo(ops)
+            if ops is None:
+                return
+            file.append((self._precondition_ops(destination) + ops, f"Sauvegarde « {nom} »"))
+        self._file_sauvegardes = file[1:]
+        self._run_ops(*file[0])
+
+    def _ops_sauvegarde(self, source) -> list[_Op] | None:
+        """Séquence d'une application : maintenance ON → archive → base →
+        maintenance OFF. `None` si la saisie d'un mot de passe est annulée."""
         destination = self._destination()
         backup_dir = destination.dir
         dossier = posixpath.join(backup_dir, source.id)
@@ -2082,22 +2417,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
                 is_check=False,
             ))
 
-        apercu = "\n".join(op.cmd for op in ops)
-        # ⚠ archive de configuration hors disque chiffré : dit UNE fois, ici,
-        # sans être répété ailleurs (règle de ton du projet).
-        prefixe = self._dest_prefix(destination)
-        if source.archive_hote is not None and destination.kind != "externe_chiffre":
-            prefixe += backup_config.AVERTISSEMENT_SECRETS + "\n\n"
-        if not confirm_action(
-            self, f"Sauvegarder « {nom} »",
-            prefixe + f"Sauvegarder la source « {nom} » maintenant ?",
-            apercu,
-        ):
-            return
-        ops = self._appliquer_sudo(ops)
-        if ops is None:
-            return
-        self._run_ops(self._precondition_ops(destination) + ops, f"Sauvegarde « {nom} »")
+        return ops
 
     # ------------------------------------ emporter une application (brique 74)
     def _emporter_source(self):
@@ -2499,9 +2819,8 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         )
         if source is None or source.base is None:
             show_error(
-                self, "Aucune source Postgres",
-                "Déclare d'abord une source avec une composante « base Postgres » "
-                "(panneau Sources de sauvegarde).",
+                self, "Aucune base PostgreSQL",
+                "Protégez d'abord une application qui a une base PostgreSQL.",
             )
             return None
         return source
@@ -2527,6 +2846,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         )
 
     def _on_tar_listing(self, result, entry):
+        self._montrer_console()
         self._console.clear()
         self._console.append_line(f"== Contenu de {entry.filename} ==")
         if result.exit_code != 0:
@@ -2585,6 +2905,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         # Le journal ne mentionne que les NOMS (jamais le contenu, qui peut
         # porter des secrets).
         self._services.journal.ok(f"Fichier extrait de l'archive : {membre} → {local}")
+        self._montrer_console()
         self._console.clear()
         self._console.append_line(f"✔ « {membre} » extrait vers {local}")
         self._console.append_line("")
@@ -2703,7 +3024,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         )
         if not confirm_action(
             self,
-            "Tout sauvegarder",
+            "Toutes les bases de ce conteneur",
             self._dest_prefix(destination) + "Sauvegarder TOUTES les bases (pg_dumpall) ?",
             "\n".join(op.cmd for op in ops),
         ):
@@ -2727,8 +3048,8 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         moteur, spec = composante_autre_base(source) if source else (None, None)
         if moteur is None:
             show_error(self, "Aucune source",
-                       "Déclare d'abord une source avec une base MariaDB, MongoDB, "
-                       "Redis ou InfluxDB (cadre « Sources de sauvegarde »).")
+                       "Protégez d'abord une application qui a une base MariaDB, "
+                       "MongoDB, Redis ou InfluxDB.")
             return
         libelle_moteur = _MOTEUR_PAR_CLE[moteur].libelle
         destination = self._destination()
@@ -2744,9 +3065,9 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
               "fichier": posixpath.basename(dest)}], [dest],
         )
         if not confirm_action(
-            self, f"Dumper {libelle_moteur}",
+            self, f"Copier la base {libelle_moteur}",
             self._dest_prefix(destination)
-            + f"Dumper toute l'instance {libelle_moteur} de « {source.libelle} » ?",
+            + f"Copier toute la base {libelle_moteur} de « {source.libelle} » ?",
             "\n".join(op.cmd for op in ops),
         ):
             return
@@ -2760,7 +3081,8 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         )
 
     # ============================================ séquence d'opérations
-    def _run_ops(self, ops: list[_Op], titre: str):
+    def _run_ops(self, ops: list[_Op], titre: str, suite: bool = False):
+        """`suite` : sauvegarde enchaînée, la console garde les précédentes."""
         self._ops = ops
         self._ops_i = 0
         self._ops_failed = False
@@ -2772,7 +3094,11 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         # Historique (brique 24) : de quoi rédiger « 2,3 Go en 4 min » à la fin.
         self._ops_debut = time.monotonic()
         self._ops_octets = 0
-        self._console.clear()
+        self._montrer_console()
+        if suite:
+            self._console.append_line("")
+        else:
+            self._console.clear()
         self._console.append_line(f"== {titre} ==")
         self._begin_op()
         self._run_next_op()
@@ -2947,6 +3273,8 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
             )
         for dest in failed_files:
             self._offer_delete_failed(dest)
+        if self._file_sauvegardes and not self._busy:
+            self._run_ops(*self._file_sauvegardes.pop(0), suite=True)
 
     def _tracer_evenement(self, echec: bool):
         """Historique (brique 24) : une ligne au moment où le résultat est connu.
@@ -3061,6 +3389,7 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         """Bouton Stop : tue l'op longue en cours si possible, sinon stoppe la suite."""
         if not self._busy:
             return
+        self._file_sauvegardes = []     # « Stop » vaut aussi pour les suivantes
         if self._current_stream is not None:
             self._abort_stream("— arrêt demandé : sauvegarde en cours interrompue —")
         else:
@@ -3258,6 +3587,11 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._ssh.run_async(cmd, lambda r, nom=entry.filename: self._apres_rm(r, nom))
 
     # ------------------------------------------------- état commun
+    def _occuper(self, occupe: bool):
+        """Bloque les gestes de la page, sans opération dans SA console."""
+        self._busy = occupe
+        self._set_controls_enabled(not occupe)
+
     def _begin_op(self):
         self._busy = True
         self._console.set_running(True)
@@ -3281,6 +3615,8 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._dump_autre_btn.setEnabled(enabled)
         self._pg_source_combo.setEnabled(enabled)
         self._autre_source_combo.setEnabled(enabled)
+        self._proteger_btn.setEnabled(enabled)
+        self._liste.activer(enabled)
         self._update_file_actions()
         self._update_source_actions()
 
@@ -3326,6 +3662,7 @@ class _PgPasswordPrompt(QDialog):
             v.addWidget(note)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        franciser_boutons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         v.addWidget(buttons)
@@ -3352,7 +3689,7 @@ class _PgAccountForm(QDialog):
         form = QFormLayout(self)
 
         self._libelle = QLineEdit(compte.libelle if compte else "")
-        form.addRow("Libellé", self._libelle)
+        form.addRow("Nom", self._libelle)
 
         self._user = QLineEdit(compte.user if compte else "")
         self._user.setPlaceholderText("rôle Postgres (ex. backup)")
@@ -3392,6 +3729,7 @@ class _PgAccountForm(QDialog):
         form.addRow("Mot de passe via variable", self._env)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        franciser_boutons(buttons)
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
@@ -3403,7 +3741,7 @@ class _PgAccountForm(QDialog):
 
     def _on_accept(self):
         if not self._libelle.text().strip():
-            show_error(self, "Libellé manquant", "Donne un libellé au compte.")
+            show_error(self, "Nom manquant", "Donne un libellé au compte.")
             return
         if not self._user.text().strip():
             show_error(self, "Rôle manquant", "Indique le nom d'utilisateur (rôle) Postgres.")
@@ -3459,6 +3797,7 @@ class _MemberPicker(QDialog):
         v.addWidget(rappel)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        franciser_boutons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         v.addWidget(buttons)
@@ -3510,6 +3849,7 @@ class _MountPicker(QDialog):
         v.addWidget(self._apercu)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        franciser_boutons(buttons)
         self._btn_ok = buttons.button(QDialogButtonBox.Ok)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -3554,6 +3894,31 @@ def _backup_remote_actif(config) -> bool:
         return False
 
 
+def ebauche_source(app, images: dict[str, str]) -> backup_sources.SourceSauvegarde:
+    """Formulaire pré-rempli d'une application inconnue : son conteneur principal
+    pour les fichiers, et la base trouvée à côté (`images` : nom → image courte)."""
+    source = backup_sources.SourceSauvegarde(
+        id="", libelle=app.libelle,
+        archive=backup_sources.ArchiveSpec(app.conteneurs[0], "", "/", mode="arret"),
+    )
+    for nom in app.conteneurs:
+        image = images.get(nom, "")
+        if image in ("postgres", "postgis", "pgvector", "timescaledb", "pgautoupgrade"):
+            source.base = backup_sources.BaseSpec(nom, "")
+        elif image in ("mariadb", "mysql"):
+            source.base_maria = backup_sources.BaseMariaSpec(
+                nom, "root", "MARIADB_ROOT_PASSWORD" if image == "mariadb"
+                else "MYSQL_ROOT_PASSWORD")
+        elif image == "mongo":
+            source.base_mongo = backup_sources.BaseMongoSpec(nom)
+        else:
+            continue
+        break
+    if images.get(app.conteneurs[0], "") in ea._BASES:
+        source.archive = None       # une base seule : son contenu, pas ses fichiers bruts
+    return source
+
+
 class _SourceForm(QDialog):
     """Formulaire d'une source de sauvegarde (brique 17).
 
@@ -3565,16 +3930,16 @@ class _SourceForm(QDialog):
     conteneur choisi (`deviner_moteur_base`, simple suggestion, jamais imposée).
     L'identifiant n'est PAS saisi : il est dérivé du libellé à la création et
     ne change jamais ensuite (il porte le sous-dossier des sauvegardes).
-    Case « Répliquer aussi vers le second serveur » (brique 60) : visible
+    Case « Copier aussi sur le second serveur » (brique 60) : visible
     seulement si `config.get("backup_remote_enabled")` (brique 59) est actif.
     """
 
     def __init__(self, parent, comptes, source=None, config=None, ssh=None):
         super().__init__(parent)
-        self.setWindowTitle("Source de sauvegarde")
+        self.setWindowTitle("Application à sauvegarder")
         adapter_dialogue_ecran(self, 640, 720, largeur_min=360, hauteur_min=320)
         # Les rétentions ne se règlent plus ici (brique 36) : un seul lieu, la
-        # page Sauvegardes auto. On mémorise les valeurs existantes pour les
+        # page Sauvegardes → Planning. On mémorise les valeurs existantes pour les
         # restituer telles quelles (elles vivent toujours dans backup_sources.json).
         self._source = source
         # `ssh` : optionnel (brique 44) — sert UNIQUEMENT à peupler les combos
@@ -3592,7 +3957,7 @@ class _SourceForm(QDialog):
 
         form = QFormLayout()
         self._libelle = QLineEdit(source.libelle if source else "")
-        form.addRow("Libellé", self._libelle)
+        form.addRow("Nom", self._libelle)
 
         self._maint = SafeComboBox()
         self._maint.addItem("Aucune", "")
@@ -3624,7 +3989,7 @@ class _SourceForm(QDialog):
             v.addWidget(note)
 
         # --- Composante archive (optionnelle) ---
-        self._arc_check = QCheckBox("Archiver des fichiers (tar dans un conteneur)")
+        self._arc_check = QCheckBox("Sauvegarder les fichiers d'un conteneur")
         self._arc_check.toggled.connect(self._sync_enabled)
         v.addWidget(self._arc_check)
         arc_form = QFormLayout()
@@ -3644,28 +4009,29 @@ class _SourceForm(QDialog):
         self._arc_base.setToolTip(
             "Dossier `tar -C` DANS le conteneur : les chemins ci-dessous lui "
             "sont relatifs. /var/www/html convient à un conteneur de type "
-            "Nextcloud. Le bouton « Depuis les montages… » remplit ce champ "
+            "Nextcloud. Le bouton « Choisir les dossiers… » remplit ce champ "
             "tout seul — inutile de le régler à la main avant de cliquer dessus."
         )
-        arc_form.addRow("Base (dans le conteneur)", self._arc_base)
+        arc_form.addRow("Dossier de départ", self._arc_base)
         arc_chemins_row = QHBoxLayout()
         self._arc_chemins = QLineEdit(
             source.archive.chemins if source and source.archive else "config data"
         )
+        self._arc_chemins.setPlaceholderText("cliquez sur « Choisir les dossiers… »")
         self._arc_chemins.setToolTip(
             "Chemins à archiver dans le conteneur, séparés par des espaces, "
-            "relatifs à la Base ci-dessus."
+            "relatifs au dossier de départ ci-dessus."
         )
         arc_chemins_row.addWidget(self._arc_chemins, 1)
-        self._arc_chemins_btn = QPushButton("Depuis les montages…")
+        self._arc_chemins_btn = QPushButton("Choisir les dossiers…")
         self._arc_chemins_btn.setToolTip(
             "Lit les montages du conteneur ci-dessus (docker inspect) et propose "
-            "de cocher ceux à archiver. Remplit Base ET Chemins tout seul, à "
+            "de cocher ceux à archiver. Remplit les deux champs tout seul, à "
             "partir de ce qui est coché — rien à régler avant de cliquer."
         )
         self._arc_chemins_btn.clicked.connect(self._choisir_chemins)
         arc_chemins_row.addWidget(self._arc_chemins_btn)
-        arc_form.addRow("Chemins", arc_chemins_row)
+        arc_form.addRow("Dossiers à copier", arc_chemins_row)
         self._arc_a_froid = QCheckBox("Arrêter le conteneur pendant l'archive (copie à froid)")
         self._arc_a_froid.setChecked(bool(source and source.archive
                                           and source.archive.mode == "arret"))
@@ -3679,7 +4045,7 @@ class _SourceForm(QDialog):
         v.addLayout(arc_form)
 
         # --- Composante base (optionnelle) ---
-        self._base_check = QCheckBox("Dumper un cluster Postgres (pg_dumpall)")
+        self._base_check = QCheckBox("Sauvegarder une base PostgreSQL")
         self._base_check.toggled.connect(self._sync_enabled)
         v.addWidget(self._base_check)
         base_form = QFormLayout()
@@ -3712,7 +4078,7 @@ class _SourceForm(QDialog):
         self._autre_moteur_initial = moteur_defaut
         self._autre_spec_existante = spec_existante
 
-        self._autre_check = QCheckBox("Dumper une autre base (MariaDB / MongoDB / Redis / InfluxDB)")
+        self._autre_check = QCheckBox("Sauvegarder une autre base (MariaDB, MongoDB, Redis, InfluxDB)")
         self._autre_check.toggled.connect(self._sync_enabled)
         v.addWidget(self._autre_check)
 
@@ -3754,20 +4120,20 @@ class _SourceForm(QDialog):
         # Visible seulement si le réglage global (brique 59) est actif : sinon
         # la case n'aurait aucun effet — le réglage global reste le seul
         # interrupteur général, ceci n'est qu'un filtre en dessous.
-        self._copie_distante = QCheckBox("Répliquer aussi vers le second serveur")
+        self._copie_distante = QCheckBox("Copier aussi sur le second serveur")
         self._copie_distante.setChecked(bool(source and source.copie_distante))
         self._copie_distante.setVisible(_backup_remote_actif(config))
         v.addWidget(self._copie_distante)
 
         rotation_note = QLabel(
-            "La rotation (nombre d'exemplaires gardés) se règle sur la page "
-            "« Sauvegardes auto »."
+            "Le nombre de versions gardées se règle dans l'onglet « Planning »."
         )
         rotation_note.setWordWrap(True)
         rotation_note.setStyleSheet(f"color:{COLORS['text_secondary']};")
         v.addWidget(rotation_note)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        franciser_boutons(buttons)
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         v.addWidget(buttons)
@@ -3872,7 +4238,7 @@ class _SourceForm(QDialog):
         conteneur = self._arc_conteneur.currentText().strip()
         if not conteneur:
             show_error(self, "Conteneur manquant",
-                       "Indique d'abord le conteneur dont lire les montages.")
+                       "Indiquez d'abord le conteneur dont lire les dossiers.")
             return
         if self._ssh is None or not self._ssh.is_connected():
             show_error(self, "Non connecté",
@@ -3899,30 +4265,34 @@ class _SourceForm(QDialog):
 
     def _on_accept(self):
         if not self._libelle.text().strip():
-            show_error(self, "Libellé manquant", "Donne un libellé à la source.")
+            show_error(self, "Nom manquant", "Donnez un nom à cette application.")
             return
         if (not self._arc_check.isChecked() and not self._base_check.isChecked()
                 and not self._autre_check.isChecked() and self._archive_hote is None):
-            show_error(self, "Aucune composante",
-                       "Cochez au moins une composante (archive, base Postgres, "
-                       "ou autre base — MariaDB/MongoDB/Redis/InfluxDB).")
+            show_error(self, "Rien à sauvegarder",
+                       "Cochez au moins une chose à sauvegarder : fichiers ou base.")
             return
         if self._arc_check.isChecked() and not self._arc_conteneur.currentText().strip():
             show_error(self, "Conteneur manquant",
-                       "Indique le conteneur dont archiver les fichiers.")
+                       "Indiquez le conteneur dont sauvegarder les fichiers.")
             return
         if self._arc_check.isChecked() and not self._arc_base.text().strip().startswith("/"):
-            show_error(self, "Base invalide",
-                       "La base dans le conteneur doit être un chemin absolu "
+            show_error(self, "Dossier de départ invalide",
+                       "Le dossier de départ dans le conteneur doit être un chemin absolu "
                        "(ex. /var/www/html).")
+            return
+        if self._arc_check.isChecked() and not self._arc_chemins.text().strip():
+            show_error(self, "Dossiers manquants",
+                       "Dites quels dossiers copier : « Choisir les dossiers… » lit ceux "
+                       "de l'application.")
             return
         if self._base_check.isChecked() and not self._base_conteneur.currentText().strip():
             show_error(self, "Conteneur manquant",
-                       "Indique le conteneur Postgres à dumper.")
+                       "Indiquez le conteneur PostgreSQL à sauvegarder.")
             return
         if self._autre_check.isChecked() and not self._autre_conteneur.currentText().strip():
             show_error(self, "Conteneur manquant",
-                       "Indique le conteneur à dumper.")
+                       "Indiquez le conteneur à sauvegarder.")
             return
         self.accept()
 

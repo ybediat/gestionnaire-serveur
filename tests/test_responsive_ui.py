@@ -132,8 +132,8 @@ def test_zone_defilante_signale_un_contenu_trop_large(qapp):
 
 
 def test_segmented_switch_garde_l_esperluette_des_libelles(qapp):
-    switch = SegmentedSwitch(["Sauvegarder & historique", "Couverture"])
-    assert switch._buttons[0].text() == "Sauvegarder && historique"   # affiché « & »
+    switch = SegmentedSwitch(["Copier & restaurer", "Planning"])
+    assert switch._buttons[0].text() == "Copier && restaurer"   # affiché « & »
 
 
 def _defauts_petit_ecran(racine: QWidget) -> list[str]:

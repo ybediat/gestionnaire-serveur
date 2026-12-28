@@ -1,0 +1,8 @@
+dockge|dockge|louislam/dockge:1
+npm-app-1|npm|jc21/nginx-proxy-manager:latest
+nextcloud-app-1|nextcloud|nextcloud:29-apache
+nextcloud-cron-1|nextcloud|nextcloud:29-apache
+postgres-db-1|postgres|postgres:17
+glance|glance|glanceapp/glance:latest
+listmonk-app-1|listmonk|listmonk/listmonk:latest
+watchtower||containrrr/watchtower:latest

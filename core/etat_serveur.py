@@ -84,6 +84,8 @@ CLES_SERVEUR: tuple[str, ...] = (
     "backup_target", "backup_target_chiffre", "backup_target_source",
     "crypt_mount", "crypt_mapper", "crypt_luks_uuid",
     "disques_donnees_chiffres",
+    # Applications écartées de la page Sauvegardes (« Pas besoin »).
+    "sauvegarde_ignorees",
     # Médiathèque, et déplacement en cours (un autre PC doit le savoir).
     "mediatheque_dir", "mediatheque_deplacement",
     # Horaire voulu des sauvegardes automatiques (la crontab dit s'il est posé).
@@ -101,7 +103,7 @@ CLES_SERVEUR: tuple[str, ...] = (
 
 # Relues dans la réalité du serveur, jamais stockées :
 # - backup_remote_enabled : clé d'envoi + known_hosts dédiés présents (ici) ;
-# - auto_backup_enabled : crontab (page Sauvegardes auto, déjà en place) ;
+# - auto_backup_enabled : crontab (page Sauvegardes → Planning, déjà en place) ;
 # - dropbear_port : config de dropbear-initramfs (Tableau de bord, déjà en place).
 CLES_DEDUITES: tuple[str, ...] = (
     "backup_remote_enabled", "auto_backup_enabled", "dropbear_port",

@@ -1,0 +1,213 @@
+#!/bin/sh
+# ==============================================================
+#  Sauvegarde automatique — Gestionnaire Serveur
+#  Fichier GÉNÉRÉ AUTOMATIQUEMENT — NE PAS ÉDITER À LA MAIN.
+#  (Réinstaller la planification depuis l'appli remplace ce fichier.)
+#  Version du programme : 1
+#  Sources : Configuration du serveur (archive).
+#  Postgres/MariaDB : compte en confiance locale ou mot de passe résolu DANS
+#  le conteneur ($VAR) — aucune valeur de secret n'est écrite dans ce fichier.
+# ==============================================================
+set -u
+
+DEST=/srv/backups
+BASE="$HOME/.local/share/gestionnaire-serveur"
+STATUT="$BASE/derniere.json"
+LOGF="$BASE/sauvegarde.log"
+TS="$(date +%Y%m%d-%H%M%S)"   # même format que format_timestamp
+CODE=0
+MAINT_ON=0
+
+log() { echo "[$(date '+%d/%m/%Y %H:%M:%S')] $*"; }
+
+# Remet Nextcloud hors maintenance (seulement si on l'y a mis).
+maintenance_off() {
+    if [ "$MAINT_ON" = 1 ]; then
+        MAINT_ON=0
+        if docker exec -u www-data nextcloud php occ maintenance:mode --off; then
+            log "Nextcloud : maintenance OFF"
+        else
+            log "ERREUR : Nextcloud reste en maintenance"
+            CODE=1
+        fi
+    fi
+}
+
+# Exécuté à la sortie (normale, échec OU signal) : maintenance rétablie
+# et statut écrit dans tous les cas.
+finish() {
+    ec=$?
+    maintenance_off
+    printf '{"date": "%s", "code": %s}\n' "$(date '+%d/%m/%Y %H:%M')" "$ec" > "$STATUT" 2>/dev/null || true
+}
+
+mkdir -p "$BASE" 2>/dev/null || true
+
+# --- Verrou anti-chevauchement (cron × « Lancer maintenant ») ---
+# Avant le trap : un abandon ici ne doit PAS écraser derniere.json.
+exec 9> "$BASE/sauvegarde.lock"
+if ! flock -n 9; then
+    log "Une sauvegarde est déjà en cours — abandon."
+    exit 0
+fi
+
+# --- Rotation du journal (cron écrit en append, jamais purgé sinon) ---
+if [ -f "$LOGF" ] && [ "$(wc -c < "$LOGF")" -gt 1048576 ]; then
+    cp -f "$LOGF" "$LOGF.old" 2>/dev/null || true
+    : > "$LOGF" 2>/dev/null || true
+fi
+
+trap finish EXIT
+trap 'exit 130' INT TERM HUP
+
+log "== Démarrage de la sauvegarde automatique =="
+
+# --- Pas en même temps que l'envoi au coffre hors-site (mêmes applications) ---
+mkdir -p "$HOME/.local/share/gestionnaire-serveur" 2>/dev/null || true
+exec 8> "$HOME/.local/share/gestionnaire-serveur/applications.lock"
+if ! flock -n 8; then
+    log "Envoi au coffre hors-site en cours : attente de sa fin."
+    if ! flock -w 7200 8; then
+        log "ERREUR : l'envoi au coffre occupe encore les applications. Rien n'est sauvegardé." ; exit 1
+    fi
+fi
+
+# --- Contrôle du montage de la destination (refus si absente) ---
+if ! mkdir -p /srv/backups && test -w /srv/backups; then
+    log "ERREUR : destination « $DEST » non montée ou non accessible en écriture. Rien n'est écrit."
+    exit 1
+fi
+
+# --- Rétention : garder les N fichiers les plus récents, par ---
+# --- composante, et SEULEMENT si sa sauvegarde vient de réussir ---
+# Restreinte au sous-dossier de la source ET au motif de nommage.
+retention() {
+    d="$1"; motif="$2"; keep="$3"
+    ls -1t "$d"/$motif 2>/dev/null | tail -n +$((keep + 1)) | while IFS= read -r f; do
+        [ -f "$f" ] && rm -f -- "$f" && log "Rétention : suppression $(basename "$f")"
+    done
+}
+
+# --- Restauration inachevée : la source est sautée ---
+debut_docker() {
+    P=$(pidof dockerd 2>/dev/null | cut -d' ' -f1)
+    E=""
+    [ -n "$P" ] && E=$(ps -o etimes= -p "$P" 2>/dev/null | tr -d ' ')
+    [ -n "$E" ] || E=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+    case "$E" in ""|*[!0-9]*) E=0 ;; esac
+    echo $(( $(date +%s) - E ))
+}
+restauration_inachevee() {
+    for c in "$@"; do
+        m="$HOME"/.local/share/gestionnaire-serveur/restauration-inachevee/"$c"
+        [ -e "$m" ] || continue
+        D=$(docker inspect -f '{{.State.StartedAt}}' "$c" 2>/dev/null) || return 0
+        [ -n "$D" ] || return 0
+        D=$(date -d "$D" +%s 2>/dev/null) || return 0
+        M=$(stat -c %Y "$m" 2>/dev/null) || return 0
+        if [ "$D" -gt "$M" ] && [ "$D" -gt $(( $(debut_docker) + 300 )) ]; then
+            rm -f -- "$m"; continue
+        fi
+        return 0
+    done
+    return 1
+}
+
+# ==============================================================
+#  Source « Configuration du serveur » (id configuration)
+# ==============================================================
+DIR_1="$DEST/configuration"
+NOM_1='Configuration du serveur'
+mkdir -p "$DIR_1"
+# --- Archive « Configuration du serveur » (chemins hôte — contient des secrets) ---
+# Lancée par cron, donc sans sudo : les fichiers lisibles par root
+# seul (sshd_config, jail.local, .env en 0600) ne seront PAS dedans.
+# Pour une archive complète, lancer la source depuis la page Sauvegardes.
+ARC_DEST_1="$DIR_1/configuration_${TS}.tar.gz"
+CODE_ARC_1=1
+log "Archive $NOM_1 → $ARC_DEST_1"
+# gzip -t : une archive tronquée ne doit jamais passer pour bonne
+# ni pousser une bonne archive hors de la rétention.
+if ( umask 077; cd /; INV=$(mktemp -d) || exit 1; { echo "== Inventaire du serveur =="; date; echo; echo "== uname -a =="; uname -a; echo; echo "== docker ps -a =="; docker ps -a; echo; echo "== docker images =="; docker images; echo; echo "== df -h =="; df -h; } > "$INV/inventaire.txt" 2>&1 || true; ufw status numbered > "$INV/ufw-status.txt" 2>&1 || true; crontab -l > "$INV/crontab-l.txt" 2>&1 || true; apt-mark showmanual > "$INV/paquets-apt.txt" 2>&1 || true; C=; for p in etc/ssh/sshd_config etc/ssh/sshd_config.d etc/fail2ban/jail.local etc/docker/daemon.json etc/fstab etc/hosts etc/crontab etc/apt/sources.list.d; do [ -e "/$p" ] && C="$C $p"; done; find opt/stacks -maxdepth 2 -type f \( -name compose.yaml -o -name compose.yml -o -name docker-compose.yml -o -name docker-compose.yaml -o -name .env -o -name '*.env' \) -print0 > "$INV/stack-configs.list" 2>/dev/null; tar czf "$ARC_DEST_1" --warning=no-file-changed --ignore-failed-read --exclude='*/db' --exclude='*/html' --exclude='*/data' --exclude='*/uploads' --exclude='*/media' --exclude='*.log' -C / $C --null -T "$INV/stack-configs.list" -C "$INV" inventaire.txt ufw-status.txt crontab-l.txt paquets-apt.txt; RC=$?; rm -f -- "$INV/stack-configs.list"; rm -f -- "$INV/inventaire.txt"; rm -f -- "$INV/ufw-status.txt"; rm -f -- "$INV/crontab-l.txt"; rm -f -- "$INV/paquets-apt.txt"; rmdir -- "$INV" 2>/dev/null; exit $RC ) && gzip -t "$ARC_DEST_1" 2>/dev/null; then
+    log "Archive $NOM_1 : OK"
+    CODE_ARC_1=0
+else
+    log "ERREUR : archive $NOM_1 (fichier partiel supprimé)"
+    rm -f -- "$ARC_DEST_1"
+    CODE=1
+fi
+# Manifeste portable : publié seulement si tout le jeu est valide.
+SHA_NAME_1="configuration_${TS}.sha256"
+MANIFEST_NAME_1="configuration_${TS}.backup.json"
+BUNDLE_NAME_1="configuration_${TS}.gsbackup"
+if [ "$CODE_ARC_1" = 0 ]; then
+    if (cd "$DIR_1" && umask 077 && sha256sum -- "configuration_${TS}.tar.gz" > ".$SHA_NAME_1.part" && mv -- ".$SHA_NAME_1.part" "$SHA_NAME_1" && printf %s '{
+  "artefacts": [
+    {
+      "fichier": "configuration___GS_TS__.tar.gz",
+      "format": "tar.gz",
+      "role": "configuration-serveur"
+    }
+  ],
+  "backup_id": "configuration-__GS_TS__",
+  "empreintes": "configuration___GS_TS__.sha256",
+  "format": "gestionnaire-backup",
+  "horodatage": "__GS_TS__",
+  "serveur_origine": "serveur-demo",
+  "source": {
+    "archive_hote": {
+      "chemins": [
+        "/etc/ssh/sshd_config",
+        "/etc/ssh/sshd_config.d",
+        "/etc/fail2ban/jail.local",
+        "/etc/docker/daemon.json",
+        "/etc/fstab",
+        "/etc/hosts",
+        "/etc/crontab",
+        "/etc/apt/sources.list.d"
+      ],
+      "exclusions": [
+        "*/db",
+        "*/html",
+        "*/data",
+        "*/uploads",
+        "*/media",
+        "*.log"
+      ],
+      "inventaire": true,
+      "stacks_dir": "/opt/stacks"
+    },
+    "auto": true,
+    "copie_distante": false,
+    "id": "configuration",
+    "libelle": "Configuration du serveur",
+    "maintenance": "",
+    "retention_archive": 10,
+    "retention_base": 10
+  },
+  "version": 1
+}
+' | sed "s/__GS_TS__/$TS/g" > ".$MANIFEST_NAME_1.part" && mv -- ".$MANIFEST_NAME_1.part" "$MANIFEST_NAME_1"); then
+        log "Manifeste $NOM_1 : OK"
+        if (cd "$DIR_1" && tar -cf ".$BUNDLE_NAME_1.part" -- "configuration_${TS}.tar.gz" "$SHA_NAME_1" "$MANIFEST_NAME_1" && tar -tf ".$BUNDLE_NAME_1.part" > /dev/null && mv -- ".$BUNDLE_NAME_1.part" "$BUNDLE_NAME_1" && { rm -f -- "configuration_${TS}.tar.gz" "$SHA_NAME_1" "$MANIFEST_NAME_1" || true; }); then
+            log "Paquet unique $NOM_1 : OK"
+            retention "$DIR_1" "configuration_????????-??????.gsbackup" 10
+        else
+            log "ERREUR : paquet unique $NOM_1"
+            rm -f -- "$DIR_1/.$BUNDLE_NAME_1.part"
+            CODE=1
+        fi
+    else
+        log "ERREUR : manifeste $NOM_1"
+        rm -f -- "$DIR_1/.$SHA_NAME_1.part" "$DIR_1/.$MANIFEST_NAME_1.part"
+        CODE=1
+    fi
+fi
+# Morceaux d'un jeu incomplet restés hors paquet : même rétention.
+retention "$DIR_1" "configuration_*.tar.gz" 10
+
+# --- Applications sauvegardées : l'envoi au coffre peut commencer ---
+exec 8>&-
+
+log "== Fin (code $CODE) =="
+exit $CODE

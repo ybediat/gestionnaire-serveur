@@ -890,7 +890,7 @@ def test_couverture_sauvegardes_manque_signale():
     resultat = _juger("couverture_sauvegardes", [_sortie("docker ps", texte=_ligne_ps("dockge"))])
     assert resultat.verdict == diagnostic.PROBLEME
     assert "Dockge" in resultat.detail
-    assert "Couverture" in resultat.detail
+    assert "Mes applications" in resultat.detail
     regle = ra.regle("couverture_sauvegardes")
     assert regle.geste_id == ""
 
@@ -921,7 +921,7 @@ def test_couverture_sauvegardes_orpheline_seule_est_a_ameliorer():
     )
     assert resultat.verdict == diagnostic.A_AMELIORER
     assert "Jellyfin" in resultat.detail
-    assert "Couverture" in resultat.detail
+    assert "Mes applications" in resultat.detail
 
 
 def test_couverture_sauvegardes_manque_reste_prioritaire_sur_orpheline():

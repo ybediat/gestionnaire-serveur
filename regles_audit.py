@@ -1044,9 +1044,9 @@ def _juger_sauvegardes_recentes(sorties, contexte) -> ResultatRegle:
         return ResultatRegle(
             diagnostic.NON_APPLICABLE,
             "aucune source de sauvegarde déclarée",
-            "Déclarez vos applications dans la page « Sauvegardes », section "
-            "« Sources de sauvegarde » : c'est ce registre que cette règle "
-            "relit pour savoir quoi vérifier.",
+            "Protégez vos applications dans la page « Sauvegardes », onglet "
+            "« Mes applications » : c'est cette liste que la règle relit pour "
+            "savoir quoi vérifier.",
         )
     sortie = _premiere(sorties)
     if sortie is None or not sortie.abouti:
@@ -1105,7 +1105,7 @@ def _juger_sauvegardes_recentes(sorties, contexte) -> ResultatRegle:
         manquantes = verdicts.count(diagnostic.PROBLEME)
         detail += "" if not retard_local else (
             "\n\nPour une source sans aucune archive : ouvrez la page "
-            "« Sauvegardes », onglet « Automatisation & rotation », et vérifiez que sa sauvegarde automatique est "
+            "« Sauvegardes », onglet « Planning », et vérifiez que sa sauvegarde automatique est "
             "bien activée pour ce serveur — un script qui échoue en silence "
             "depuis des semaines est la cause la plus fréquente. Lancez "
             "ensuite une sauvegarde manuelle depuis la page « Sauvegardes » : "
@@ -1116,7 +1116,7 @@ def _juger_sauvegardes_recentes(sorties, contexte) -> ResultatRegle:
     if diagnostic.A_AMELIORER in verdicts:
         detail += "" if not retard_local else (
             "\n\nSi l'écart se creuse au fil des audits, vérifiez d'abord la "
-            "page « Sauvegardes », onglet « Automatisation & rotation » : une sauvegarde automatique désactivée ou "
+            "page « Sauvegardes », onglet « Planning » : une sauvegarde automatique désactivée ou "
             "en échec silencieux laisse l'ancienne archive en place, ce qui "
             "peut passer pour un simple retard."
         )
@@ -1159,7 +1159,7 @@ def _juger_couverture_sauvegardes(sorties, contexte) -> ResultatRegle:
             f"plus aucun conteneur sur ce serveur :\n{noms}\n\nChaque exécution de "
             "la sauvegarde échoue sur elles, et la règle « sauvegardes récentes » "
             "les comptera indéfiniment comme périmées. Si ces applications ont été "
-            "retirées volontairement, l'onglet « Couverture » propose de retirer "
+            "retirées volontairement, l'onglet « Mes applications » propose de retirer "
             "leur déclaration."
         )
     if manques:
@@ -1170,9 +1170,8 @@ def _juger_couverture_sauvegardes(sorties, contexte) -> ResultatRegle:
             f"{lignes}\n\nCes applications tournent sur le serveur mais n'ont "
             "aucune source déclarée : la sauvegarde automatique, même activée, ne "
             "les couvre pas. Ouvrez la page « Sauvegardes » → onglet "
-            "« Couverture » : elle propose, pour chacune, de la configurer à la "
-            "main ou de la déclarer automatiquement avec la recette déjà connue "
-            "du catalogue." + detail_orphelines,
+            "« Mes applications » : le bouton « Protéger… » les ajoute avec les "
+            "réglages déjà connus du catalogue." + detail_orphelines,
         )
     if orphelines:
         # Pas un trou de sauvegarde (rien n'est en danger), mais une sauvegarde

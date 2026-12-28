@@ -207,7 +207,7 @@ AIDES_BOUTONS = {
     "Abandonner": "Arrête là : tout reprend comme avant le transfert, et les "
                   "applications sont relancées. La copie déjà faite n'est pas "
                   "supprimée.",
-    "Régler dans Sauvegardes → Destination": "Ce disque se gère depuis la page "
+    "Régler dans Sauvegardes → Où vont les copies": "Ce disque se gère depuis la page "
                                              "Sauvegardes.",
 }
 
@@ -717,7 +717,7 @@ class SectionDisques(QWidget):
                 ))
             else:
                 boite.addWidget(texte_carte(
-                    "Géré par la page Sauvegardes → Destination (chiffrement, "
+                    "Géré par la page Sauvegardes → Où vont les copies (chiffrement, "
                     "montage, démontage, retour au démarrage).", secondaire=True,
                 ))
                 # Reviendra-t-il seul après un redémarrage ? (révision du
@@ -738,7 +738,7 @@ class SectionDisques(QWidget):
             actions = FlowLayout(actions_widget, marge=0, espacement=8)
             if role == montages.ROLE_SAUVEGARDE and self._services.page_exists("sauvegardes"):
                 actions.addWidget(self._bouton(
-                    "Régler dans Sauvegardes → Destination", "secondary",
+                    "Régler dans Sauvegardes → Où vont les copies", "secondary",
                     lambda: self._services.open_page("sauvegardes", onglet="destination"),
                     lecture_seule=True,
                 ))
@@ -3007,7 +3007,7 @@ class SectionDisques(QWidget):
                 pass
         self._evenement(
             "Disque de sauvegarde reformaté : destination des sauvegardes à refaire "
-            "(Sauvegardes → Destination)", "probleme")
+            "(Sauvegardes → Où vont les copies)", "probleme")
 
     # --------------------------------------- disque de données chiffré
     def _bloc_chiffre(self, boite, disque):

@@ -245,10 +245,10 @@ _CHIP_DESTINATIONS = {
     # pour la même information.
     "firmware": ("updates", {"cadre": "firmware"}),
     "apt": ("updates", {"cadre": "systeme"}),
-    "backups": ("sauvegardes", {"onglet": "historique"}),
-    "auto_backup": ("sauvegardes", {"onglet": "automatisation"}),
+    "backups": ("sauvegardes", {"onglet": "applications"}),
+    "auto_backup": ("sauvegardes", {"onglet": "planning"}),
     # Disque de sauvegarde configuré mais non monté (révision du 27/09/2026).
-    "destination": ("sauvegardes", {"onglet": "destination"}),
+    "destination": ("sauvegardes", {"onglet": "copies"}),
 }
 
 # Couleurs des trois niveaux d'événement (brique 24). `success_log` et non

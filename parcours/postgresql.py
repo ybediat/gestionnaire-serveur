@@ -445,7 +445,7 @@ def get_parcours() -> Parcours:
                 requiert=("deployer_postgres",),
                 essentiel=(
                     "On ajoute PostgreSQL à la liste de ce qu'il faut sauvegarder (page "
-                    "**Sauvegardes**, cadre « Sources de sauvegarde »). Ainsi, la sauvegarde "
+                    "**Sauvegardes**, onglet **Mes applications**). Ainsi, la sauvegarde "
                     "automatique le couvrira dès que vous l'activerez. Rien n'est exécuté "
                     "sur le serveur."
                 ),
@@ -456,7 +456,7 @@ def get_parcours() -> Parcours:
                     "déjà une copie du primaire, le sauvegarder reviendrait à sauvegarder "
                     "une sauvegarde.\n\n"
                     "Rien ne se sauvegarde tout seul tant que vous n'avez pas activé la "
-                    "sauvegarde automatique (page **Sauvegardes**, onglet **Automatisation & rotation**) ou lancé "
+                    "sauvegarde automatique (page **Sauvegardes**, onglet **Planning**) ou lancé "
                     "une sauvegarde manuelle. Ajustez ou retirez cette source à tout moment "
                     "depuis la page **Sauvegardes**."
                 ),

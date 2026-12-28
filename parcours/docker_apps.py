@@ -849,7 +849,7 @@ def _etape_declarer_backup(
         requiert=(requiert,),
         essentiel=(
             f"On ajoute {titre_app} à la liste de ce qu'il faut sauvegarder "
-            "(page **Sauvegardes**, onglet **Sauvegarder & historique**, cadre « Sources de sauvegarde »). Ainsi, la "
+            "(page **Sauvegardes**, onglet **Mes applications**). Ainsi, la "
             "sauvegarde automatique le couvrira dès que vous l'activerez. Rien "
             "n'est exécuté sur le serveur."
         ),
@@ -857,7 +857,7 @@ def _etape_declarer_backup(
             f"### Ce qui est couvert\n\n{quoi}\n\n"
             "Cette déclaration se contente d'ajouter l'entrée : rien ne se "
             "sauvegarde tout seul tant que vous n'avez pas activé la "
-            "sauvegarde automatique (page **Sauvegardes**, onglet **Automatisation & rotation**), "
+            "sauvegarde automatique (page **Sauvegardes**, onglet **Planning**), "
             "ou lancé une sauvegarde manuelle. Ajustez ou retirez cette "
             "source à tout moment depuis la page **Sauvegardes**."
         ),
@@ -2371,7 +2371,7 @@ def get_parcours() -> Parcours:
                     "Uptime Kuma sur leur réseau (parcours « Automatiser le "
                     "téléchargement ») ;\n"
                     "- la sauvegarde automatique, si elle est réglée (page "
-                    "**Sauvegardes → Automatisation & rotation**) : par un "
+                    "**Sauvegardes → Planning**) : par un "
                     "« battement de cœur » qu'elle envoie à chaque passage.\n\n"
                     "### Ce qui ne l'est pas\n\n"
                     "Un conteneur sans port (une application du Catalogue cachée "

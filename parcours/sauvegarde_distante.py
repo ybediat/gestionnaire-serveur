@@ -152,7 +152,7 @@ def get_parcours() -> Parcours:
                 ),
                 explication=(
                     "Cette durée est **indépendante** de la rétention locale (page "
-                    "Sauvegardes → Destination) : un petit conteneur sauvegardé "
+                    "Sauvegardes → Où vont les copies) : un petit conteneur sauvegardé "
                     "quotidiennement peut vite devenir ingérable à 30 jours si chaque "
                     "sauvegarde pèse plusieurs gigaoctets. Réduisez-la si besoin.\n\n"
                     "Les **3 sauvegardes les plus récentes** de chaque service sont "
@@ -342,13 +342,13 @@ def get_parcours() -> Parcours:
                     "- chaque sauvegarde locale réussie est ensuite envoyée au second serveur ;\n"
                     "- si cet envoi échoue, la sauvegarde locale reste valide et l'erreur "
                     "est inscrite dans l'historique ;\n"
-                    "- la page **Sauvegardes → Destination** affiche l'état de la copie "
+                    "- la page **Sauvegardes → Où vont les copies** affiche l'état de la copie "
                     "distante, le résultat du dernier envoi automatique et propose le "
                     "bouton « Pousser maintenant » ;\n"
                     "- un envoi en échec passe le moniteur Uptime Kuma de la sauvegarde "
                     "en panne, s'il est configuré.\n\n"
                     "**À faire ensuite** : la sauvegarde automatique n'envoie sa copie "
-                    "qu'une fois sa planification réinstallée (page **Sauvegardes auto** "
+                    "qu'une fois sa planification réinstallée (page **Sauvegardes → Planning** "
                     "→ « Installer / mettre à jour la planification »). Son bandeau le "
                     "rappelle tant que ce n'est pas fait.\n\n"
                     "Vous pourrez désactiver la copie distante depuis cette page sans "
@@ -356,7 +356,7 @@ def get_parcours() -> Parcours:
                 ),
                 bilan=(
                     "La copie vers le second serveur est active. Mettez à jour la "
-                    "planification (page Sauvegardes auto) pour que la sauvegarde "
+                    "planification (page Sauvegardes → Planning) pour que la sauvegarde "
                     "automatique l'envoie aussi, ou utilisez « Pousser maintenant »."
                 ),
             ),

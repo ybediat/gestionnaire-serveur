@@ -835,7 +835,7 @@ def declarer_source(config, comptes, spec: SourceSauvegarde) -> bool:
 def retirer_source(config, comptes, source_id: str) -> bool:
     """Retire la source `source_id` du registre du profil actif (brique 65).
 
-    Symétrique de `declarer_source`, pour l'onglet « Couverture » quand une
+    Symétrique de `declarer_source`, pour l'onglet « Mes applications » quand une
     source est devenue orpheline (son application n'existe plus). Comme elle :
     effet 100 % local, aucune commande serveur, idempotente — un id absent
     rend Faux sans rien écrire. Retourne Vrai si une source a été retirée.

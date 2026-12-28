@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QProgressDialog,
+    QMenu,
     QPushButton,
     QScrollArea,
     QTreeWidget,
@@ -1248,7 +1249,7 @@ def checklist_fin_reconstruction(resultats: list[dict]) -> list[str]:
         lignes.append(f"✖ {r.get('libelle') or r.get('id')} : NON restauré — {erreur}")
     lignes.append(
         "• Recrée l'automatisation des sauvegardes (page Sauvegardes → "
-        "Automatisation & rotation) — elle a disparu avec l'ancien serveur, "
+        "Planning) — elle a disparu avec l'ancien serveur, "
         "comme le reste de sa configuration système."
     )
     lignes.append(
@@ -1441,11 +1442,16 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         self._recon_btn = QPushButton("Reconstruire automatiquement (serveur neuf)…")
         apply_button_style_to_widget(self._recon_btn, "warning")
         self._recon_btn.clicked.connect(self._ouvrir_panneau_reconstruction)
-        recon_row.addWidget(self._recon_btn)
+        # Une sauvegarde rangée ailleurs que sur ce serveur : un seul bouton,
+        # quatre provenances (28/12/2026 ; cinq boutons côte à côte avant).
+        self._ailleurs_btn = QPushButton("Elle est ailleurs (coffre, ce PC, clé USB)…")
+        apply_button_style_to_widget(self._ailleurs_btn, "secondary")
+        menu = QMenu(self._ailleurs_btn)
+        menu.setToolTipsVisible(True)
+        self._ailleurs_btn.setMenu(menu)
         # Brique 74 : le pendant d'« Emporter cette application… » (page
         # Sauvegardes), pour une application qui arrive d'un AUTRE serveur.
-        self._import_btn = QPushButton("Importer une application depuis un support…")
-        apply_button_style_to_widget(self._import_btn, "secondary")
+        self._import_btn = menu.addAction("Importer une application depuis un support…")
         self._import_btn.setToolTip(
             "Lit un paquet d'application écrit par « Emporter cette application… » "
             "sur une clé USB branchée au serveur. L'application détecte et monte "
@@ -1453,49 +1459,51 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             "destination de sauvegarde, déclare la source ici, et remet en place "
             "compose et .env d'origine."
         )
-        self._import_btn.clicked.connect(self._importer_paquet)
-        recon_row.addWidget(self._import_btn)
+        self._import_btn.triggered.connect(lambda _c=False: self._importer_paquet())
         # Versions rapatriées avant le format `.gsbackup` (un dossier par
         # version) : elles seules ont encore besoin d'un import.
-        self._import_coffre_btn = QPushButton("Importer une ancienne version rapatriée…")
-        apply_button_style_to_widget(self._import_coffre_btn, "secondary")
+        self._import_coffre_btn = menu.addAction("Importer une ancienne version rapatriée…")
         self._import_coffre_btn.setToolTip(
             "Seulement pour une version rapatriée du coffre avant le 21/12/2026. Les "
             "nouvelles sont directement dans la liste ci-dessous. Copie ses fichiers dans "
             "la destination de sauvegarde et déclare la source ici ; rien n'est restauré."
         )
-        self._import_coffre_btn.clicked.connect(self._importer_depuis_coffre)
-        recon_row.addWidget(self._import_coffre_btn)
+        self._import_coffre_btn.triggered.connect(
+            lambda _c=False: self._importer_depuis_coffre())
         # Sans copie intermédiaire, et seul chemin pour un serveur remis à zéro.
-        self._coffre_direct_btn = QPushButton("Restaurer directement depuis le coffre…")
-        apply_button_style_to_widget(self._coffre_direct_btn, "danger")
+        self._coffre_direct_btn = menu.addAction("Restaurer directement depuis le coffre…")
         self._coffre_direct_btn.setToolTip(
             "Ramène une application à une version du coffre hors-site sans copie "
             "intermédiaire : il faut beaucoup moins de place. Sur un serveur remis à "
             "zéro, remet aussi son compose et son .env. Une application à la fois, "
             "après aperçu et confirmations."
         )
-        self._coffre_direct_btn.clicked.connect(lambda: restauration_coffre.ouvrir(self))
-        recon_row.addWidget(self._coffre_direct_btn)
-        self._import_pc_btn = QPushButton("Importer une sauvegarde depuis ce PC…")
-        apply_button_style_to_widget(self._import_pc_btn, "primary")
+        self._coffre_direct_btn.triggered.connect(
+            lambda _c=False: restauration_coffre.ouvrir(self))
+        self._import_pc_btn = menu.addAction("Importer une sauvegarde depuis ce PC…")
         self._import_pc_btn.setToolTip(
             "Choisissez le fichier .gsbackup : il contient la recette, les "
             "empreintes et toutes les composantes de la source."
         )
-        self._import_pc_btn.clicked.connect(self._importer_depuis_pc)
-        recon_row.addWidget(self._import_pc_btn)
-        layout.addWidget(recon_box)
+        self._import_pc_btn.triggered.connect(lambda _c=False: self._importer_depuis_pc())
+        # Du plus courant au plus rare.
+        for action in (self._coffre_direct_btn, self._import_pc_btn, self._import_btn,
+                       self._import_coffre_btn):
+            menu.removeAction(action)
+            menu.addAction(action)
+        recon_row.addWidget(self._ailleurs_btn)
+        recon_row.addWidget(self._recon_btn)
 
         # Liste des sauvegardes.
         top = QHBoxLayout()
-        top.addWidget(QLabel("Choisissez une sauvegarde :"))
+        top.addWidget(QLabel("Choisissez une sauvegarde de ce serveur :"))
         top.addStretch(1)
         self._reload_btn = QPushButton("Rafraîchir")
         apply_button_style_to_widget(self._reload_btn, "reload")
         self._reload_btn.clicked.connect(self.refresh)
         top.addWidget(self._reload_btn)
         layout.addLayout(top)
+        layout.addWidget(recon_box)
 
         self._tree = QTreeWidget()
         self._tree.setColumnCount(4)
@@ -1816,8 +1824,28 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 item.setData(_COL_FILE, Qt.UserRole, entry.path)
         if selected is not None:
             self._reselect(selected)
+        self._deplier_application()
         self._maj_hint_distant()
         self._update_buttons()
+
+    def set_params(self, application=None, **_ignore):
+        """Venu de « Restaurer… » (page Sauvegardes) : montre les sauvegardes de
+        cette application. Rien n'est choisi ni lancé."""
+        self._application_demandee = application
+        self._deplier_application()
+
+    def _deplier_application(self):
+        demandee = getattr(self, "_application_demandee", None)
+        if not demandee:
+            return
+        for i in range(self._tree.topLevelItemCount()):
+            parent = self._tree.topLevelItem(i)
+            if parent.data(_COL_FILE, _ROLE_CATEGORY) == demandee:
+                # Une seule fois : ensuite, l'utilisateur replie ce qu'il veut.
+                self._application_demandee = None
+                parent.setExpanded(True)
+                self._tree.scrollToItem(parent, QAbstractItemView.PositionAtTop)
+                return
 
     def _taille_connue(self, entry) -> bool:
         """Faux pour un fichier sorti d'un paquet, dont la taille n'est pas lue.
@@ -1902,7 +1930,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             self._hint_distant.setText(
                 "Aucune sauvegarde trouvée localement. Une copie existe "
                 "peut-être sur le second serveur : page Sauvegardes → onglet "
-                "Destination → « Récupérer depuis le second serveur », puis "
+                "Où vont les copies → « Récupérer depuis le second serveur », puis "
                 "revenez ici."
             )
         self._hint_distant.setVisible(montre)
@@ -1941,6 +1969,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         self._test_btn.setEnabled(testable and not self._busy)
         self._restore_btn.setEnabled(restaurable and not self._busy)
         self._recon_btn.setEnabled(not self._busy)
+        self._ailleurs_btn.setEnabled(not self._busy)
         self._import_btn.setEnabled(not self._busy)
         self._import_coffre_btn.setEnabled(not self._busy)
         self._coffre_direct_btn.setEnabled(not self._busy)
@@ -2036,8 +2065,8 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             if getattr(source, composante) is None:
                 return (None, f"Ce fichier est rangé dans « {id_dossier}/ », mais la "
                               f"source « {source.libelle or source.id} » n'a pas de "
-                              f"base {moteur} déclarée. Complète cette source (page "
-                              "Sauvegardes → Sources) : on ne restaure pas un dump "
+                              f"base {moteur} déclarée. Complétez cette application (page "
+                              "Sauvegardes → Mes applications) : on ne restaure pas un dump "
                               "dans le conteneur d'une AUTRE application.")
             return (source, None)
         source = backup_sources.trouver(
@@ -2295,7 +2324,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                 "Sauvegarde non reconnue",
                 "Le nom de ce fichier ne correspond à aucune sauvegarde connue. "
                 "Pour une archive applicative, déclarez d’abord sa source dans "
-                "Sauvegardes → Sources, sans renommer le fichier téléchargé.",
+                "Sauvegardes → Mes applications, sans renommer le fichier téléchargé.",
             )
             return
         self._ensure_home(

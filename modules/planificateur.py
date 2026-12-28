@@ -1029,6 +1029,10 @@ def comparer_programme(script_installe, config, destination, sources, comptes):
     """(verdict, écarts) de `programme_serveur.comparer`, ou `None`."""
     if not str(script_installe or "").strip():
         return None
+    # Même ordre que sur le serveur : l'ordre des applications ne change rien à
+    # ce qui est sauvegardé, il ne doit pas passer pour un écart.
+    rangs = programme_serveur.ordre_du_script(script_installe)
+    sources = sorted(sources, key=lambda s: rangs.get(s.id, len(rangs)))
     try:
         attendu = generer_script(config, destination, sources, comptes)
     except (ValueError, KeyError, AttributeError, TypeError):
@@ -1934,6 +1938,34 @@ class PlanificateurPage(QWidget):
         self._console.append_html(
             f"<span style='color:{COLORS['success_log']};'>✔ Droits OK</span>"
         )
+        # Relu à l'instant : l'autre PC a pu réinstaller depuis l'affichage.
+        self._ssh.run_async(
+            build_lire_script_cmd(),
+            lambda r: self._on_script_avant_install(r, home, destination),
+        )
+
+    def _on_script_avant_install(self, result, home, destination):
+        """Un PC en retard ne remet pas son ancien programme sans le dire."""
+        if result.exit_code != 0:
+            self._fail_install("lecture du programme déjà installé", result)
+            return
+        if (programme_serveur.version_script(result.stdout)
+                > programme_serveur.VERSION_PROGRAMME) and not confirm_action(
+            self,
+            "Programme plus récent sur le serveur",
+            "La sauvegarde du serveur a été programmée par une version plus récente de "
+            "l'application. Continuer remettrait l'ancien programme et perdrait ses "
+            "corrections.\n\nIl vaut mieux annuler, puis mettre à jour l'application sur "
+            "ce PC. Remettre quand même l'ancien programme ?",
+            "# Programme du serveur : version "
+            f"{programme_serveur.version_script(result.stdout)}\n"
+            f"# Programme de ce PC : version {programme_serveur.VERSION_PROGRAMME}",
+            danger=True,
+        ):
+            self._console.append_line(
+                "— annulé : mettez d'abord l'application à jour sur ce PC —")
+            self._fin_installation(False)
+            return
         self._finalize_install(home, destination)
 
     def _finalize_install(self, home, destination):

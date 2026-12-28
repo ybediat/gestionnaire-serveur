@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 
 from core import backup_sources
 from core.backup_sources import SourceSauvegarde
+from core.backup_storage import build_dossier_interne_check_cmd
 
 # Verdicts de `comparer`.
 IDENTIQUE = "identique"      # même programme
@@ -37,6 +38,10 @@ LIGNE_VERSION = f"#  Version du programme : {VERSION_PROGRAMME}"
 
 ECART_GARDE = ("Avant de copier, le serveur ne vérifie pas la destination comme prévu ici : "
                "disque absent, la copie pourrait s'écrire sur le disque système.")
+# Sens inverse, sans danger pour le disque système.
+ECART_DISQUE_ATTENDU = ("Le serveur attend encore un disque de sauvegarde, alors qu'ici la "
+                        "destination est un simple dossier : sans ce disque, il ne "
+                        "sauvegarde rien.")
 ECART_PROGRAMME = ("Le programme du serveur n'est plus celui que cette application écrirait "
                    "(compte de base de données, conteneur Nextcloud ou correction de "
                    "l'application) : il est à réinstaller.")
@@ -103,6 +108,18 @@ def _decoder(cite: str) -> dict | None:
     return donnees if isinstance(donnees, dict) else None
 
 
+def version_script(texte) -> int:
+    """`VERSION_PROGRAMME` de l'appli qui a écrit ce script, 0 si non précisée."""
+    version = _RE_VERSION.search(_normaliser(texte))
+    return int(version.group(1)) if version else 0
+
+
+def ordre_du_script(texte) -> dict[str, int]:
+    """Rang de chaque application dans le script installé."""
+    return {ident: rang for rang, (_n, ident)
+            in enumerate(_RE_BLOC.findall(_normaliser(texte)))}
+
+
 def lire_script(texte) -> Programme | None:
     """Fiche tirée du script, `None` s'il est absent ou n'est pas le nôtre."""
     script = _normaliser(texte)
@@ -144,7 +161,6 @@ def lire_script(texte) -> Programme | None:
     commande = _RE_COMMANDE_COPIE.search(script)
     kuma = _RE_KUMA.search(script)
     garde = _RE_GARDE.search(script)
-    version = _RE_VERSION.search(script)
     return Programme(
         destination=destination,
         sources=sources,
@@ -153,7 +169,7 @@ def lire_script(texte) -> Programme | None:
         commande_copie=commande.group(1) if copie and commande else "",
         alerte_kuma=kuma.group(0) if kuma else "",
         garde=garde.group(1).strip() if garde else "",
-        version=int(version.group(1)) if version else 0,
+        version=version_script(script),
     )
 
 
@@ -261,7 +277,8 @@ def comparer(installe, attendu) -> tuple[str, list[str]] | None:
         ecarts.append(f"Le serveur écrit dans {serveur.destination}, "
                       f"alors qu'ici la destination est {ici.destination}.")
     elif ici.garde != serveur.garde:
-        ecarts.append(ECART_GARDE)
+        simple_dossier = ici.garde == build_dossier_interne_check_cmd(ici.destination)
+        ecarts.append(ECART_DISQUE_ATTENDU if simple_dossier else ECART_GARDE)
     if ((ici.copie_vers, set(ici.copie_de), ici.commande_copie)
             != (serveur.copie_vers, set(serveur.copie_de), serveur.commande_copie)):
         ecarts.append("La copie vers le second serveur n'est pas réglée de la même façon.")

@@ -13,6 +13,7 @@ from core import backup_sources as bs
 from core import programme_serveur as ps
 from core.backup_storage import build_mounted_source_check_cmd
 from core.pg_accounts import PgAccount
+from modules import planificateur
 from modules.fiche_programme import texte_fiche
 from modules.planificateur import (
     MARQUEUR,
@@ -145,13 +146,93 @@ def test_compte_postgres_ou_conteneur_nextcloud_change_est_une_alerte():
     assert comparer_programme(installe, ici, DEST, nextcloud, [])[0] == ps.DIFFERENT
 
 
+def _programme_de_reference():
+    """Tout ce que le générateur sait écrire : chaque base, la configuration du
+    serveur, Nextcloud, la copie distante, Kuma, disque et simple dossier."""
+    compte = PgAccount(id="admin", libelle="Admin", user="admin", requiert_mdp=True,
+                       mdp_env="POSTGRES_PASSWORD")
+    config = {**COPIE, "kuma_push_url": "https://k.example/api/push/abc123"}
+    toutes = [
+        replace(_sources()[0], maintenance="nextcloud_occ"), _sources()[1],
+        bs.SourceSauvegarde(id="pg", libelle="Pg", auto=True,
+                            base=bs.BaseSpec("postgres", "admin")),
+        bs.SourceSauvegarde(id="mongo", libelle="Mongo", auto=True,
+                            base_mongo=bs.BaseMongoSpec("mongo")),
+        bs.SourceSauvegarde(id="redis", libelle="Redis", auto=True,
+                            base_redis=bs.BaseRedisSpec("redis")),
+        bs.SourceSauvegarde(id="influx", libelle="Influx", auto=True,
+                            base_influx=bs.BaseInfluxSpec("influx")),
+        bs.SourceSauvegarde(id="configuration", libelle="Configuration", auto=True,
+                            archive_hote=bs.ArchiveHoteSpec(["/etc/fstab"], "/opt/stacks")),
+    ]
+    interne = SimpleNamespace(dir="/srv/x", kind="interne", check_cmd="")
+    return (generer_script(config, DEST, toutes, [compte])
+            + generer_script(BASE, interne, _sources()[1:], []))
+
+
+# Une ligne par version, JAMAIS modifiée une fois publiée : c'est ce qui permet à
+# un PC en retard de savoir qu'il l'est.
+EMPREINTES = {
+    1: "0d4e8820c2884bc2",
+}
+
+
 def test_changer_le_generateur_impose_de_changer_sa_version():
-    """Empreinte du programme de référence. Si ce test échoue après une
-    modification voulue de `generer_script` : augmenter `VERSION_PROGRAMME`,
-    puis recopier ici le couple affiché."""
-    script = generer_script(COPIE, DEST, _sources(), [])
+    script = _programme_de_reference()
+    for outil in ("pg_dumpall", "mariadb-dump", "mongodump", "redis-cli", "influx backup",
+                  "maintenance:mode", "/etc/fstab", "rsync", "api/push", "test -w"):
+        assert outil in script, outil
     empreinte = hashlib.sha256(ps._neutraliser(script).encode()).hexdigest()[:16]
-    assert (ps.VERSION_PROGRAMME, empreinte) == (1, "339c2f7f882b00ad")
+    assert EMPREINTES.get(ps.VERSION_PROGRAMME) == empreinte, (
+        "generer_script a changé : augmentez VERSION_PROGRAMME (core/programme_serveur.py) "
+        f"et AJOUTEZ sa ligne {empreinte!r} dans EMPREINTES, sans toucher aux précédentes.")
+    assert max(EMPREINTES) == ps.VERSION_PROGRAMME
+    assert len(set(EMPREINTES.values())) == len(EMPREINTES)
+
+
+def test_disque_encore_attendu_alors_qu_un_dossier_suffit():
+    """Contre-relecture (N3) : ce sens-là ne menace pas le disque système."""
+    interne = SimpleNamespace(dir=DEST.dir, kind="interne", check_cmd="")
+    installe = generer_script(BASE, DEST, _sources(), [])
+    assert comparer_programme(installe, BASE, interne, _sources(), []) == (
+        ps.DIFFERENT, [ps.ECART_DISQUE_ATTENDU])
+
+
+@pytest.mark.parametrize("config", [BASE, COPIE])
+def test_l_ordre_des_applications_n_est_pas_un_ecart(config):
+    copiees = [replace(s, copie_distante=True) for s in _sources()]
+    installe = generer_script(config, DEST, copiees, [])
+    assert comparer_programme(installe, config, DEST, copiees[::-1], []) == (ps.IDENTIQUE, [])
+
+
+@pytest.mark.parametrize("version, accepte, installe", [
+    (ps.VERSION_PROGRAMME, None, True),          # rien à demander
+    (ps.VERSION_PROGRAMME + 1, False, False),
+    (ps.VERSION_PROGRAMME + 1, True, True),
+])
+def test_un_pc_en_retard_ne_remet_pas_l_ancien_programme_sans_accord(
+        monkeypatch, version, accepte, installe):
+    """Contre-relecture (N1) : « Installer » comme « Protéger… » passent par là."""
+    questions, suites = [], []
+    monkeypatch.setattr(planificateur, "confirm_action",
+                        lambda *a, **k: questions.append(k.get("danger")) or accepte)
+    page = SimpleNamespace(
+        _console=SimpleNamespace(append_line=lambda _t: None),
+        _fin_installation=lambda ok: suites.append(("fin", ok)),
+        _finalize_install=lambda *_a: suites.append(("ecrit", True)))
+    script = _corrige(generer_script(BASE, DEST, _sources(), []), version)
+    planificateur.PlanificateurPage._on_script_avant_install(
+        page, SimpleNamespace(exit_code=0, stdout=script), "/home/x", DEST)
+    assert questions == ([] if accepte is None else [True])
+    assert suites == ([("ecrit", True)] if installe else [("fin", False)])
+
+
+def test_la_fiche_ne_conseille_pas_de_reinstaller_un_programme_plus_recent():
+    cron = bloc_texte("0 3 * * 1,4 /bin/sh /home/admin/x.sh", MARQUEUR)
+    script = _corrige(generer_script(BASE, DEST, _sources(), []), ps.VERSION_PROGRAMME + 1)
+    ecarts = texte_fiche(cron, script, None, None, None, ["x"], ps.DIFFERENT)[1]
+    assert "Mettez à jour l'application sur ce PC" in ecarts
+    assert "Pour appliquer les réglages" not in ecarts
 
 
 @pytest.mark.parametrize("config, dest, change, attendu", [

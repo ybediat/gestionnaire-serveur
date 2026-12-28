@@ -1,3 +1,9 @@
 # Crontab de l'utilisateur (lignes existantes, à préserver)
 0 5 1 * * /home/admin/scripts/menage.sh
 @reboot /home/admin/scripts/demarrage.sh
+# >>> gestionnaire-serveur : sauvegarde auto (ne pas éditer) >>>
+0 3 * * 1,4 /home/admin/.local/share/gestionnaire-serveur/sauvegarde.sh >> /home/admin/.local/share/gestionnaire-serveur/sauvegarde.log 2>&1
+# <<< gestionnaire-serveur : sauvegarde auto (ne pas éditer) <<<
+# >>> gestionnaire-serveur : coffre hors-site (ne pas éditer) >>>
+30 4 * * * /home/admin/.coffre-hors-site/envoi-nuit.sh >> /home/admin/.coffre-hors-site/envoi-nuit.log 2>&1
+# <<< gestionnaire-serveur : coffre hors-site (ne pas éditer) <<<

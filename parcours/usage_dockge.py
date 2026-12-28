@@ -356,7 +356,7 @@ def get_parcours() -> Parcours:
                     "un service que vous avez retiré vous-même ;\n"
                     "- la **source de sauvegarde déclarée** dans cette appli : sans "
                     "quoi la sauvegarde échoue chaque nuit sur un conteneur disparu. "
-                    "L'onglet « Sauvegardes → Couverture » la signale et propose de "
+                    "L'onglet « Sauvegardes → Mes applications » la signale et propose de "
                     "retirer la déclaration ;\n"
                     "- l'entrée que vous aviez peut-être créée dans l'onglet « Mes services » de la page « App' ».\n\n"
 
@@ -402,7 +402,7 @@ def get_parcours() -> Parcours:
                     "- une alerte tombe toutes les cinq minutes → le moniteur Uptime "
                     "Kuma n'a pas été supprimé ;\n"
                     "- la sauvegarde signale une erreur chaque nuit → la source est "
-                    "toujours déclarée (« Sauvegardes → Couverture ») ;\n"
+                    "toujours déclarée (« Sauvegardes → Mes applications ») ;\n"
                     "- le disque n'a pas récupéré de place → c'est normal : les "
                     "volumes et l'image sont encore là."
                 ),

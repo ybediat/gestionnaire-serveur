@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QBoxLayout,
     QCheckBox,
     QDialog,
+    QDialogButtonBox,
     QFrame,
     QGraphicsDropShadowEffect,
     QGridLayout,
@@ -91,6 +92,13 @@ SUDO_RE = re.compile(r"^(\s*sudo)\b")
 # Début de balise HTML, pour refuser du texte riche là où il ne serait pas rendu.
 # Volontairement étroit : un titre peut contenir « < 7 jours » sans être du HTML.
 _BALISE_RE = re.compile(r"<[a-zA-Z/]")
+
+
+def franciser_boutons(boutons) -> None:
+    """« Cancel » → « Annuler » : aucun traducteur Qt n'est chargé par l'appli."""
+    annuler = boutons.button(QDialogButtonBox.Cancel)
+    if annuler is not None:
+        annuler.setText("Annuler")
 
 
 def adapter_dialogue_ecran(
@@ -1384,7 +1392,7 @@ class DynamicTabWidget(QTabWidget):
         if w is None:
             return super().minimumSizeHint()
         # minimumSizeHint (pas sizeHint) de la barre d'onglets : avec plusieurs
-        # onglets à libellé long (« Automatisation & rotation »…), la largeur
+        # onglets à libellé long (« Planning »…), la largeur
         # PLEINE de la barre dépassait 800 px. Sa largeur minimale, elle,
         # respecte les boutons de défilement ◀▶ que Qt affiche déjà tout seul
         # quand la barre ne tient pas — c'est ce qu'on veut ici.

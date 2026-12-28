@@ -19,7 +19,7 @@ AVERTISSEMENT_DISQUE_CLAIR = (
 
 
 # Fragment `find` qui écarte le dossier `lost+found` (05/12/2026).
-# Un disque formaté en ext4 par l'appli (page Sauvegardes → Destination, onglet
+# Un disque formaté en ext4 par l'appli (page Sauvegardes → Où vont les copies, onglet
 # Disques) porte à sa racine un `lost+found` appartenant à root, en droits 700.
 # Un `find` lancé par le compte SSH s'y voit refuser l'entrée et rend le code 1 :
 # toutes les listes « sans pipe » (qui gardent volontairement le code de `find`

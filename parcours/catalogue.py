@@ -1527,7 +1527,7 @@ def _etape_declarer_backup(
         requiert=(requiert,),
         essentiel=(
             f"On ajoute {titre_app} à la liste de ce qu'il faut sauvegarder "
-            "(page **Sauvegardes**, onglet **Sauvegarder & historique**, cadre « Sources de sauvegarde »). Ainsi, la "
+            "(page **Sauvegardes**, onglet **Mes applications**). Ainsi, la "
             "sauvegarde automatique le couvrira dès que vous l'activerez. Rien "
             "n'est exécuté sur le serveur."
         ),
@@ -1539,7 +1539,7 @@ def _etape_declarer_backup(
             "liste des sources, sur ce PC : aucune commande, aucun risque.\n\n"
             "Seule contrepartie : rien ne se sauvegarde tout seul tant que vous "
             "n'avez pas activé la "
-            "sauvegarde automatique (page **Sauvegardes**, onglet **Automatisation & rotation**) ou "
+            "sauvegarde automatique (page **Sauvegardes**, onglet **Planning**) ou "
             "lancé une sauvegarde manuelle. Vous pouvez ajuster ou retirer la "
             "source à tout moment depuis la même page."
         ),
@@ -2882,7 +2882,7 @@ def get_parcours() -> Parcours:
                     "### Contrepartie\n\n"
                     "Deux conteneurs à tenir à jour plutôt qu'un, et un mot de "
                     "passe de base à garder dans vos sauvegardes : la page "
-                    "**Sauvegardes → Couverture** propose sa déclaration une "
+                    "**Sauvegardes → Mes applications** propose sa déclaration une "
                     "fois listmonk détecté en ligne."
                 ),
                 aide_echec=(
@@ -3720,7 +3720,7 @@ def get_parcours() -> Parcours:
 
                     "**Données importantes :** les réglages vivent dans `./data`, les "
                     "fichiers que vous gardez sur le serveur dans `./storage`. "
-                    "La page **Sauvegardes**, onglet **Couverture**, vous proposera "
+                    "La page **Sauvegardes**, onglet **Mes applications**, vous proposera "
                     "de les sauvegarder.\n\n"
 
                     "**Sans compte, par choix :** le compose coupe la connexion "
@@ -4148,7 +4148,7 @@ def get_parcours() -> Parcours:
                     "hôte proxy NPM ou une ressource Pangolin visant "
                     "`etherpad:9001`, WebSocket activé, puis créez votre premier "
                     "pad depuis `/admin` avec le compte `admin`. La page "
-                    "**Sauvegardes → Couverture** proposera sa base dès "
+                    "**Sauvegardes → Mes applications** proposera sa base dès "
                     "qu'Etherpad sera détecté."
                 ),
                 check=stack_en_marche("etherpad", "etherpad-db", "etherpad"),
@@ -4280,7 +4280,7 @@ def get_parcours() -> Parcours:
                     "La recette Rallly est prête dans Dockge, **pas encore "
                     "déployée**. Complétez son `.env` (adresse, SMTP), cliquez sur "
                     "**Deploy**, puis publiez `rallly:3000` via NPM ou Pangolin. "
-                    "La page **Sauvegardes → Couverture** proposera sa base dès "
+                    "La page **Sauvegardes → Mes applications** proposera sa base dès "
                     "que Rallly sera détecté."
                 ),
                 check="test -f __STACKS_DIR__/rallly/compose.yaml",
@@ -4643,7 +4643,7 @@ def get_parcours() -> Parcours:
                     "l'application sans retirer sa déclaration coûte une sauvegarde "
                     "qui échoue chaque nuit sur un conteneur disparu, et une règle "
                     "d'audit rouge que plus rien ne peut satisfaire.\n\n"
-                    "L'appli sait le voir : « Sauvegardes » → onglet « Couverture » "
+                    "L'appli sait le voir : « Sauvegardes » → onglet « Mes applications » "
                     "signale ces **sources orphelines** et propose de retirer la "
                     "déclaration. C'est le seul point du ménage qu'elle peut faire "
                     "pour vous, parce que c'est le seul qui vit sur ce PC.\n\n"
@@ -4658,7 +4658,7 @@ def get_parcours() -> Parcours:
                     "Le catalogue n'a pas de bouton « désinstaller », et vous savez "
                     "maintenant pourquoi. Deux réflexes suffisent : la fiche "
                     "[Utilisation de Dockge](fiche:usage_dockge) pour la méthode, et "
-                    "l'onglet « Couverture » pour la déclaration de sauvegarde qu'on "
+                    "l'onglet « Mes applications » pour la déclaration de sauvegarde qu'on "
                     "oublie toujours."
                 ),
             ),

@@ -278,7 +278,7 @@ def _cfg(config, cle: str, defaut=""):
 
 
 def disques_sauvegarde(config, devices: list["Device"]) -> set[str]:
-    """Disques gérés par la page Sauvegardes → Destination (brique 10).
+    """Disques gérés par la page Sauvegardes → Où vont les copies (brique 10).
 
     Reconnus par le point de montage de la destination, sa source déclarée,
     le mapper LUKS ou l'UUID LUKS retenus — et tout disque chiffré : l'appli ne
@@ -1869,12 +1869,12 @@ def etat_demarrage_sauvegarde(
         if crypttab is None:
             return EtatDemarrage(
                 "info",
-                "Disque chiffré : état au démarrage inconnu (voir Sauvegardes → Destination).",
+                "Disque chiffré : état au démarrage inconnu (voir Sauvegardes → Où vont les copies).",
             )
         return EtatDemarrage(
             "warning",
             "Aucune ouverture automatique déclarée : à déverrouiller après chaque "
-            "redémarrage (réglable dans Sauvegardes → Destination).",
+            "redémarrage (réglable dans Sauvegardes → Où vont les copies).",
         )
     disque = next(d for d in devices if d.name == nom)
     conseil = "" if disque.is_external else (

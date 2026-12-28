@@ -90,6 +90,8 @@ PROFIL_DEFAULTS: dict[str, Any] = {
     # LUKS, pour ne pas les confondre avec le disque de sauvegarde chiffré.
     # Aucun secret : un UUID ne déverrouille rien.
     "disques_donnees_chiffres": [],
+    # Applications que l'utilisateur a choisi de ne pas sauvegarder.
+    "sauvegarde_ignorees": [],
     # Médiathèque déplacée par la page Stockage (26/11/2026) : son chemin, que
     # les parcours d'installation suivants reprennent ; et le déplacement en
     # cours (source, arrivée, conteneurs arrêtés), pour reprendre la suite
@@ -262,6 +264,7 @@ CHAMPS_OUBLIES = (
     "crypt_luks_uuid",
     # Disques de données chiffrés : des disques physiques de l'ancienne machine.
     "disques_donnees_chiffres",
+    "sauvegarde_ignorees",
     # Chemins de la médiathèque de l'ancienne machine.
     "mediatheque_dir",
     "mediatheque_deplacement",

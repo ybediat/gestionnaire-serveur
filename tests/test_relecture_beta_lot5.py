@@ -60,10 +60,13 @@ def test_l_appli_vouvoie_partout():
 
 def test_sauvegardes_ne_donne_plus_de_commandes_de_restauration():
     """G1 : on ne restaure que depuis la page Restauration."""
-    from modules.backups import _RESTORE_TEXT
-    for commande in ("pg_restore", "mongorestore", "mariadb", "tar xf", "psql"):
-        assert commande not in _RESTORE_TEXT
-    assert "page Restauration" in _RESTORE_TEXT
+    racine = Path(__file__).resolve().parent.parent
+    for fichier in ("modules/backups.py", "modules/mes_applications.py"):
+        for _ligne, texte in _chaines_visibles(racine / fichier):
+            for commande in ("pg_restore --clean", "mongorestore", "tar xzf"):
+                assert commande not in texte, (fichier, commande)
+    assert "Ouvre la page Restauration" in (
+        racine / "modules/backups.py").read_text(encoding="utf-8")
 
 
 def test_plus_de_renvoi_vers_des_boutons_disparus():

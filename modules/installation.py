@@ -5546,8 +5546,7 @@ class InstallationPage(QWidget):
         if ajoutee:
             engine.emettre_sortie(
                 etape.etape_id,
-                f"Source « {spec.libelle} » déclarée : page Sauvegardes → "
-                "Sources de sauvegarde.",
+                f"« {spec.libelle} » ajoutée : page Sauvegardes → Mes applications.",
             )
         else:
             engine.emettre_sortie(
@@ -6129,7 +6128,7 @@ class InstallationPage(QWidget):
             "Durée de conservation sur le second serveur",
             "Nombre de jours de sauvegardes à garder sur le second serveur avant "
             "suppression automatique.\nIndépendant de la rétention locale (page "
-            "Sauvegardes → Destination) : un petit conteneur sauvegardé "
+            "Sauvegardes → Où vont les copies) : un petit conteneur sauvegardé "
             "quotidiennement peut se contenter de quelques jours ici.",
             actuel,
             1,
@@ -6501,7 +6500,7 @@ class InstallationPage(QWidget):
         engine.emettre_sortie(
             etape.etape_id,
             "Pour que la sauvegarde automatique envoie aussi sa copie, ouvrez la "
-            "page Sauvegardes auto et cliquez sur « Installer / mettre à jour la "
+            "page Sauvegardes → Planning et cliquez sur « Installer / mettre à jour la "
             "planification ».",
         )
         engine.marquer_reussie(etape.etape_id)
@@ -7328,7 +7327,7 @@ class InstallationPage(QWidget):
                     "droit sur uptime-kuma) pour les voir apparaître."
                     + (
                         " Battement de cœur de la sauvegarde automatique réglé (page "
-                        "Sauvegardes → Automatisation & rotation)."
+                        "Sauvegardes → Planning)."
                         if premiere_generation
                         else ""
                     ),

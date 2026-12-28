@@ -187,7 +187,7 @@ def test_usage_dockge_explique_le_retrait_complet():
     assert etape.commandes == (), "l'appli ne joue jamais une désinstallation"
     texte = " ".join([etape.essentiel, etape.explication, etape.bilan])
     for trace in ("volume", "image", "NPM", "pare-feu", "DNS", "Uptime Kuma",
-                  "sauvegarde", "Couverture"):
+                  "sauvegarde", "Mes applications"):
         assert trace in texte, f"trace absente de la checklist : {trace}"
 
 

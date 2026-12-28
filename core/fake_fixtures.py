@@ -352,6 +352,7 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r"^tar --occurrence=1 -xOf \S*/coffre-rapatrie/", "", 0),
     (r"sha256sum -c -- ", "", 0),                                  # vérifie les empreintes
     (r"sha256sum -- .* > \S+\.part && mv", "", 0),                 # écrit les empreintes
+    (r"^test -s \S+\.(sha256|json)$", "", 0),                      # empreintes / manifeste non vides
     (r"cat > \S+\.backup\.json\.part && mv", "", 0),               # écrit le manifeste
     (r"tar -cf \S+\.part -- .* && tar -tf", "", 0),                # assemble + vérifie le paquet
     (r"tar -xOf ", "fichier:gsbackup_manifest_demo.json", 0),      # lit le manifeste embarqué
@@ -680,6 +681,8 @@ FIXTURES: list[tuple[str, object, int]] = [
     # pour ne jamais capter la variante SANS `-a` des checks de parcours
     # (`docker ps --format '{{.Names}}' | grep -qx dockge`), qui passe par
     # `FAKE_CHECKS`, pas par cette table.
+    # « Mes applications » : nom, projet Compose et image (`etat_applications`).
+    (r"^docker ps -a --format '\{\{\.Names\}\}\|\{\{\.Label", "fichier:docker_ps_projets.txt", 0),
     (r"docker ps -a --format '\{\{\.Names\}\}'", "fichier:docker_ps_noms.txt", 0),
     (r"PermitRootLogin", "fichier:sshd_config.txt", 0),
     # ── Santé des conteneurs — état applicatif (brique 41) ──
@@ -988,9 +991,9 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r"^chmod ", "", 0),                                     # chmod 700 du script
     (r"tail -n .* .*sauvegarde\.log", "fichier:auto_log.txt", 0),  # « Voir le journal »
     (r"cat .*derniere\.json", "fichier:derniere.json", 0),  # statut de la dernière exécution
-    # Lecture du script installé (bandeau « planification à mettre à jour »,
-    # 11/12/2026) : vide = rien à affirmer. AVANT le motif d'exécution ci-dessous.
-    (r'^cat "\$HOME"/\S*sauvegarde\.sh 2>/dev/null', "", 0),
+    # Script installé, relu par la fiche « Ce qui est programmé sur le serveur » :
+    # un vrai texte de `generer_script`. AVANT le motif d'exécution ci-dessous.
+    (r'^cat "\$HOME"/\S*sauvegarde\.sh 2>/dev/null', "fichier:script_sauvegarde_auto.txt", 0),
     (r"sauvegarde\.sh", "fichier:run_auto.txt", 0),         # exécution du script (« Lancer maintenant »)
     # Assistant d'installation — parcours « Base saine » (brique 13). Serveur
     # simulé : Kubuntu neuf, utilisateur `yannis` non-root (sudo → `sudo -S -p ''`,

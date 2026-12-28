@@ -1,4 +1,4 @@
-"""modules/planificateur.py — page « Sauvegardes auto » (brique 15).
+"""modules/planificateur.py — page « Sauvegardes », onglet « Planning » (brique 15).
 
 L'appli est une GUI, pas un démon : elle ne peut pas lancer les sauvegardes
 elle-même à intervalle régulier. L'automatisation vit donc SUR LE SERVEUR :
@@ -54,6 +54,7 @@ from collections import namedtuple
 from dataclasses import dataclass
 from datetime import datetime
 
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QGridLayout,
@@ -68,12 +69,17 @@ from PySide6.QtWidgets import (
 )
 
 from common_styles import COLORS, apply_button_style_to_widget
-from ui.helpers import FlowLayout, StreamConsole, ZoneDefilante, confirm_action, show_error
+from ui.helpers import (
+    FlowLayout, StreamConsole, ZoneDefilante, carte, confirm_action,
+    show_error, texte_carte,
+)
 
 # Constructeurs réutilisés de la brique 04 (dépendance dure de la brique 15),
 # comptes Postgres de la brique 11 et registre des sources de la brique 17.
 from core import backup_config, backup_manifest, backup_sources, kuma, pg_accounts
-from core import restauration_suivi
+from core import programme_serveur, restauration_suivi
+from modules import fiche_programme
+from core import fraicheur_sauvegarde
 from core.backup_config import build_verif_ecriture_cmd, message_droits
 from core.backup_distant import (
     build_push_cmd,
@@ -141,7 +147,7 @@ _ORDRE_SEMAINE = [1, 2, 3, 4, 5, 6, 0]
 # `core.backup_config.contient_avertissements_lecture`). Le script auto — que
 # ce soit via cron ou via « Lancer maintenant » sur CETTE page — tourne
 # TOUJOURS sans sudo (pas de terminal pour saisir un mot de passe) : ce
-# bandeau pointe donc vers l'autre page (Sauvegardes → Sources), seul endroit
+# bandeau pointe donc vers l'autre page (Sauvegardes → Mes applications), seul endroit
 # qui demande le mot de passe sudo pour cette archive.
 _BANDEAU_AVERTISSEMENT_LECTURE = (
     f"<span style='color:{COLORS['warning']};'>⚠ Les lignes « tar: … Permission "
@@ -150,9 +156,9 @@ _BANDEAU_AVERTISSEMENT_LECTURE = (
     "(.env des stacks, certificats NPM, clé WireGuard…) ne peuvent pas être lus — "
     "l'archive de configuration reste incomplète mais le résultat OK est correct. "
     "« Lancer maintenant » sur CETTE page rejoue ce même script sans sudo : pour une "
-    "archive complète, allez sur la page Sauvegardes, onglet Sources de sauvegarde, "
-    "sélectionnez « Configuration du serveur » puis cliquez « Sauvegarder cette "
-    "source » — cette action-là demande le mot de passe sudo.</span>"
+    "archive complète, allez sur la page Sauvegardes, onglet Mes applications, "
+    "ligne « Configuration du serveur », bouton « Sauvegarder » : cette action-là "
+    "demande le mot de passe sudo.</span>"
 )
 
 
@@ -1005,22 +1011,34 @@ def script_a_jour(script_installe: str | None, config, destination, sources, com
     """Le script installé correspond-il aux réglages ACTUELS ?
 
     Le script est figé à « Installer / mettre à jour la planification » :
-    activer la copie distante (parcours), cocher « Répliquer aussi » sur une
+    activer la copie distante (parcours), cocher « Copier aussi » sur une
     source ou un correctif de la commande d'envoi ne le réécrivent pas. Sans
     ce contrôle, la copie de nuit gardait silencieusement l'ancienne commande
     (cas réel du 11/12/2026 : identité du second serveur).
 
     `True`/`False`, ou `None` quand on ne peut rien affirmer (script absent
-    ou vide, réglages refusés par `generer_script`). Comparaison sur un
-    texte normalisé (fins de ligne Windows, blancs de fin)."""
-    installe = str(script_installe or "").replace("\r\n", "\n").strip()
-    if not installe:
+    ou vide, réglages refusés par `generer_script`). Un script qui fait la
+    même chose, mais écrit par un autre PC ou une autre version de l'appli,
+    est à jour (28/12/2026 : fausse alerte depuis un second PC)."""
+    verdict = comparer_programme(script_installe, config, destination, sources, comptes)
+    return None if verdict is None else verdict[0] != programme_serveur.DIFFERENT
+
+
+def comparer_programme(script_installe, config, destination, sources, comptes):
+    """(verdict, écarts) de `programme_serveur.comparer`, ou `None`."""
+    if not str(script_installe or "").strip():
         return None
     try:
         attendu = generer_script(config, destination, sources, comptes)
     except (ValueError, KeyError, AttributeError, TypeError):
         return None
-    return installe == attendu.replace("\r\n", "\n").strip()
+    return programme_serveur.comparer(script_installe, attendu)
+
+
+def horaire_fr(horaire) -> str:
+    """(minute, heure, jours) → « lun + jeu à 03:00 »."""
+    minute, heure, jours = horaire
+    return f"{format_jours_fr(jours)} à {heure:02d}:{minute:02d}"
 
 
 # ============================================================================
@@ -1036,6 +1054,15 @@ class PlanificateurPage(QWidget):
         self._config = services.config
         self._busy = False
         self._home: str | None = None
+        # Dernières lectures du serveur : la fiche et la comparaison se refont
+        # sans relire quand les réglages de ce PC changent.
+        self._crontab_lue: str | None = None
+        self._script_lu: str | None = None
+        self._coffre_lu = None
+        self._lu_a: datetime | None = None
+        self._ecarts: list[str] = []
+        self._planif_perimee = False
+        self._apres_installation = None    # rappel unique, voir `installer`
         self._current_stream = None
         self._pending_cron_line = ""
         self._pending_sources = []        # sources (auto à jour) pour l'installation en cours
@@ -1063,28 +1090,25 @@ class PlanificateurPage(QWidget):
         outer.addWidget(scroll)
         layout = scroll.nouveau_contenu(marges=(20, 8, 20, 16), espacement=10)
 
-        aide = QLabel(
-            "L'appli installe un script de sauvegarde SUR LE SERVEUR et programme "
-            "son exécution par cron. La sauvegarde tourne donc toute seule, même "
-            "appli fermée. Contenu : les SOURCES cochées ci-dessous (déclarées "
-            "dans la page Sauvegardes) — archives de fichiers et dumps Postgres, "
-            "via un compte sans mot de passe ou dont le mot de passe est lu dans "
-            "l'environnement du conteneur : aucun secret n'est jamais écrit sur "
-            "le serveur."
-        )
-        aide.setWordWrap(True)
-        aide.setStyleSheet(
-            f"background:{COLORS['bg_alt']}; color:{COLORS['text_secondary']}; "
-            f"border:1px solid {COLORS['border']}; border-radius:6px; padding:8px;"
-        )
-        layout.addWidget(aide)
-
         # Bandeau d'état.
         self._bandeau = QLabel("Chargement…")
         self._bandeau.setWordWrap(True)
         layout.addWidget(self._bandeau)
+        # L'en-tête de la page Sauvegardes affiche déjà cette phrase.
+        self._bandeau.setVisible(False)
+
+        # Ce que le serveur fait vraiment, lu sur lui (28/12/2026).
+        layout.addWidget(self._build_fiche_serveur())
 
         # Réglages.
+        aide = QLabel(
+            "Ci-dessous, ce que cette application prévoit. Rien ne change sur le serveur "
+            "tant que vous ne cliquez pas sur « Installer / mettre à jour la "
+            "planification ». La sauvegarde tourne ensuite toute seule, même ce PC éteint."
+        )
+        aide.setWordWrap(True)
+        aide.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        layout.addWidget(aide)
         layout.addWidget(self._build_settings_panel())
 
         # Rotation (brique 36) : un seul lieu pour voir et régler « combien on garde ».
@@ -1101,7 +1125,7 @@ class PlanificateurPage(QWidget):
         self._install_btn.clicked.connect(self._install)
         actions.addWidget(self._install_btn)
 
-        self._disable_btn = QPushButton("Désactiver")
+        self._disable_btn = QPushButton("Arrêter les sauvegardes automatiques")
         apply_button_style_to_widget(self._disable_btn, "danger")
         self._disable_btn.clicked.connect(self._disable)
         actions.addWidget(self._disable_btn)
@@ -1123,6 +1147,20 @@ class PlanificateurPage(QWidget):
         layout.addWidget(self._console, 1)
 
         self._load_settings_to_ui()
+
+    def _build_fiche_serveur(self) -> QWidget:
+        """Fiche en lecture seule : le programme lu SUR LE SERVEUR, jamais les
+        réglages de ce PC. C'est elle qui départage un doute entre deux PC."""
+        cadre = carte("Ce qui est programmé sur le serveur")
+        self._fiche_texte = texte_carte("Connectez-vous pour lire le serveur.")
+        self._fiche_texte.setTextFormat(Qt.RichText)
+        self._fiche_texte.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        cadre.layout().addWidget(self._fiche_texte)
+        self._fiche_ecarts = texte_carte("")
+        self._fiche_ecarts.setTextFormat(Qt.RichText)
+        cadre.layout().addWidget(self._fiche_ecarts)
+        self._fiche_ecarts.setVisible(False)
+        return cadre
 
     def _build_settings_panel(self) -> QWidget:
         box = QGroupBox("Réglages de la planification")
@@ -1154,7 +1192,7 @@ class PlanificateurPage(QWidget):
 
         # Contenu : les sources du registre (brique 17), une case par source.
         # Leur rotation se règle juste en dessous (panneau « Rotation », brique 36).
-        v.addWidget(QLabel("Sources à sauvegarder (déclarées dans l'onglet « Sauvegarder & historique ») :"))
+        v.addWidget(QLabel("Applications à sauvegarder :"))
         self._sources_holder = QWidget()
         self._sources_layout = QVBoxLayout(self._sources_holder)
         self._sources_layout.setContentsMargins(4, 0, 4, 0)
@@ -1164,14 +1202,14 @@ class PlanificateurPage(QWidget):
         return box
 
     def _build_rotation_panel(self) -> QWidget:
-        box = QGroupBox("Rotation des sauvegardes")
+        box = QGroupBox("Nombre de versions gardées")
         v = QVBoxLayout(box)
         v.setSpacing(6)
 
         texte = QLabel(
-            "La rotation garde les N sauvegardes les plus récentes par source, "
-            "séparément pour les archives et les dumps. Elle ne touche jamais ce "
-            "qui a été fait à la main ni les sauvegardes de sécurité."
+            "Pour chaque application, les versions les plus récentes sont gardées, les "
+            "plus anciennes supprimées après une sauvegarde réussie. Les copies faites "
+            "avant une restauration ne sont jamais supprimées."
         )
         texte.setWordWrap(True)
         texte.setStyleSheet(f"color:{COLORS['text_secondary']};")
@@ -1185,7 +1223,7 @@ class PlanificateurPage(QWidget):
         self._rotation_grid.setVerticalSpacing(4)
         v.addWidget(self._rotation_holder)
 
-        self._rotation_btn = QPushButton("Appliquer la rotation maintenant")
+        self._rotation_btn = QPushButton("Supprimer les versions en trop maintenant")
         apply_button_style_to_widget(self._rotation_btn, "danger")
         self._rotation_btn.clicked.connect(self._apply_rotation)
         v.addWidget(self._rotation_btn)
@@ -1240,13 +1278,13 @@ class PlanificateurPage(QWidget):
         comptes = pg_accounts.charger(pg_accounts.pg_accounts_json_path(self._config))
         sources = backup_sources.charger_pour_config(self._config, comptes)
         if not sources:
-            vide = QLabel("Aucune source déclarée — allez d'abord dans la page Sauvegardes.")
+            vide = QLabel("Aucune application déclarée : commencez par l'onglet « Mes applications ».")
             vide.setStyleSheet(f"color:{COLORS['text_secondary']};")
             self._rotation_grid.addWidget(vide, 0, 0, 1, 2)
             self._rotation_btn.setEnabled(False)
             return
         self._rotation_btn.setEnabled(not self._busy)
-        for col, titre in enumerate(("Source", "Sauvegardes .gsbackup à garder")):
+        for col, titre in enumerate(("Application", "Versions à garder")):
             entete = QLabel(titre)
             entete.setStyleSheet("font-weight:600;")
             self._rotation_grid.addWidget(entete, 0, col)
@@ -1439,6 +1477,9 @@ class PlanificateurPage(QWidget):
         # le $HOME mémorisé ne vaut plus (sinon script et statut seraient
         # cherchés chez l'ancien serveur).
         self._home = None
+        self._crontab_lue = self._script_lu = self._coffre_lu = self._lu_a = None
+        self._dernier_statut = None
+        self._reevaluer_programme()
         if state == "connecté":
             self.refresh()
 
@@ -1451,6 +1492,7 @@ class PlanificateurPage(QWidget):
         relu à la connexion, 14/12/2026) : sinon le prochain enregistrement
         de cette page réécrirait l'ancienne version. Aucune lecture réseau."""
         self._load_settings_to_ui()
+        self._reevaluer_programme()
 
     # ------------------------------------------------- réglages ⇄ config
     def _load_settings_to_ui(self):
@@ -1475,20 +1517,14 @@ class PlanificateurPage(QWidget):
                 widget.deleteLater()
         self._source_checks = {}
         if not sources:
-            vide = QLabel("Aucune source déclarée — allez d'abord dans la page Sauvegardes.")
+            vide = QLabel("Aucune application déclarée : commencez par l'onglet « Mes applications ».")
             vide.setStyleSheet(f"color:{COLORS['text_secondary']};")
             self._sources_layout.addWidget(vide)
             return
         for source in sources:
-            composantes = []
-            if source.archive is not None:
-                composantes.append("archive")
-            if source.archive_hote is not None:
-                composantes.append("archive de configuration")
-            if source.base is not None:
-                composantes.append("dump global")
-            composantes.extend(_resume_composante_autre(source))
-            chk = QCheckBox(f"{source.libelle or source.id} ({' + '.join(composantes)})")
+            contenu = programme_serveur.decrire_contenu(source)
+            chk = QCheckBox(f"{source.libelle or source.id} ({contenu})")
+            chk.setToolTip(programme_serveur.detail_contenu(source))
             chk.setChecked(source.auto)
             self._source_checks[source.id] = chk
             self._sources_layout.addWidget(chk)
@@ -1517,12 +1553,14 @@ class PlanificateurPage(QWidget):
         return _Dest(str(self._config.get("backup_dir")), "interne", None, None)
 
     # ------------------------------------------------- résolution de $HOME
-    def _ensure_home(self, then):
+    def _ensure_home(self, then, sinon=None):
         """Résout `$HOME` côté serveur (une fois, mis en cache) puis appelle `then(home)`."""
         if self._home:
             then(self._home)
             return
         if not self._require_connected():
+            if sinon is not None:
+                sinon()
             return
 
         def on_home(result):
@@ -1531,6 +1569,8 @@ class PlanificateurPage(QWidget):
             if self._home is None:
                 show_error(self, "Dossier serveur",
                            "Impossible de résoudre le dossier personnel ($HOME) sur le serveur.")
+                if sinon is not None:
+                    sinon()
                 return
             then(self._home)
 
@@ -1548,21 +1588,65 @@ class PlanificateurPage(QWidget):
             self._ssh.run_async(build_lire_script_cmd(), self._on_script_installe)
 
     def _on_script_installe(self, result):
-        """Compare le script installé aux réglages actuels (`script_a_jour`)."""
+        """Garde le script lu sur le serveur, puis le compare aux réglages."""
         if result.exit_code != 0:
+            return
+        self._script_lu = result.stdout
+        self._lu_a = datetime.now()
+        self._reevaluer_programme()
+
+    def _reevaluer_programme(self):
+        """Compare le script lu aux réglages ACTUELS de ce PC, sans relecture.
+
+        Refait quand les réglages changent : à la connexion, le script peut
+        arriver avant les réglages rangés sur le serveur, et le verdict rendu
+        sur les anciens restait affiché (28/12/2026)."""
+        self._ecarts = []
+        self._planif_perimee = False
+        self._verdict = None
+        if self._script_lu is None:
+            self._rendre_fiche()
             return
         comptes = pg_accounts.charger(pg_accounts.pg_accounts_json_path(self._config))
         sources = backup_sources.charger_pour_config(self._config, comptes)
-        self._planif_perimee = script_a_jour(
-            result.stdout, self._config, self._destination(), sources, comptes
-        ) is False
+        comparaison = comparer_programme(
+            self._script_lu, self._config, self._destination(), sources, comptes
+        )
+        if comparaison is not None:
+            self._verdict, self._ecarts = comparaison
+            self._planif_perimee = self._verdict == programme_serveur.DIFFERENT
         text, color = self._bandeau_texte(self._dernier_statut)
         self._set_bandeau(text, color)
+        self._rendre_fiche()
+
+    def _on_coffre_lu(self, result):
+        """Applications envoyées au coffre hors-site (planning à part)."""
+        self._coffre_lu = (
+            fiche_programme.lire_coffre(result.stdout) if result.exit_code == 0 else None
+        )
+        self._rendre_fiche()
+
+    def _rendre_fiche(self):
+        """Écrit la fiche à partir des seules lectures du serveur."""
+        texte, ecarts = fiche_programme.texte_fiche(
+            self._crontab_lue, self._script_lu, self._coffre_lu,
+            self._dernier_statut, self._lu_a, self._ecarts,
+            getattr(self, "_verdict", None),
+        )
+        self._fiche_texte.setText(texte)
+        self._fiche_ecarts.setText(ecarts)
+        self._fiche_ecarts.setVisible(bool(ecarts))
 
     def _on_crontab_etat(self, result):
         crontab = crontab_actuelle(result.exit_code, result.stdout, result.stderr)
         if crontab is None:
             return   # lecture ratée : on garde ce que la config sait, sans deviner
+        self._crontab_lue = crontab
+        if fiche_programme.coffre_programme(crontab):
+            self._ssh.run_async(
+                fraicheur_sauvegarde.build_lire_envois_cmd(), self._on_coffre_lu)
+        else:
+            self._coffre_lu = None
         present, horaire = lire_planification(crontab, MARQUEUR)
         self._config.set("auto_backup_enabled", present)
         if horaire is not None:
@@ -1580,6 +1664,7 @@ class PlanificateurPage(QWidget):
                     self._afficher_horaire()
         text, color = self._bandeau_texte(self._dernier_statut)
         self._set_bandeau(text, color)
+        self._rendre_fiche()
 
     def _afficher_horaire(self):
         """Recale jours/heure/minute sur la config (horaire lu sur le serveur)."""
@@ -1598,6 +1683,7 @@ class PlanificateurPage(QWidget):
         self._dernier_statut = statut
         text, color = self._bandeau_texte(statut)
         self._set_bandeau(text, color)
+        self._rendre_fiche()
         self._tracer_derniere_execution(statut)
 
     def _tracer_derniere_execution(self, statut: Statut):
@@ -1626,6 +1712,9 @@ class PlanificateurPage(QWidget):
     def _bandeau_texte(self, statut: Statut | None):
         """(texte, couleur GUSH) du bandeau + met à jour le chip d'accueil."""
         enabled = bool(self._config.get("auto_backup_enabled"))
+        # Rien à arrêter ni à lancer tant que rien n'est programmé.
+        self._disable_btn.setEnabled(enabled and not self._busy)
+        self._run_btn.setEnabled(enabled and not self._busy)
         jours = format_jours_fr(self._config.get("auto_backup_days"))
         h = int(self._config.get("auto_backup_hour"))
         m = int(self._config.get("auto_backup_minute"))
@@ -1633,19 +1722,19 @@ class PlanificateurPage(QWidget):
 
         if not enabled:
             self._services.set_status_chip(
-                "auto_backup", "Sauvegardes auto — désactivées", "warning"
+                "auto_backup", "Aucune sauvegarde automatique", "warning"
             )
-            return ("Sauvegardes auto : désactivées.", COLORS["text_secondary"])
+            return ("Aucune sauvegarde automatique n'est programmée.", COLORS["text_secondary"])
 
-        texte = f"Sauvegardes auto : activées — {horaire}"
+        texte = f"Sauvegarde automatique : {horaire}"
         couleur = COLORS["success"]
         niveau = "ok"
         if statut is not None and statut.date:
             retard = jours_de_retard(statut.date, self._config.get("auto_backup_days"))
             if statut.code == 0 and retard:
                 texte += (
-                    f" · dernière : {statut.date}, il y a {retard} jours — aucune "
-                    "sauvegarde depuis (serveur éteint ou planification arrêtée ?)"
+                    f" · aucune depuis {retard} jours (la dernière : {statut.date}), "
+                    "serveur éteint ou planning arrêté ?"
                 )
                 couleur = COLORS["warning"]
                 niveau = "warning"
@@ -1659,8 +1748,7 @@ class PlanificateurPage(QWidget):
             texte += " · aucune exécution encore"
         if getattr(self, "_planif_perimee", False):
             texte += (
-                " · réglages changés depuis l'installation : cliquez sur "
-                "« Installer / mettre à jour la planification »"
+                " · ne correspond pas aux réglages de ce PC (voir l'onglet Planning)"
             )
             if niveau == "ok":
                 couleur = COLORS["warning"]
@@ -1677,8 +1765,35 @@ class PlanificateurPage(QWidget):
         )
 
     # ------------------------------------------------- installation
+    def horaire_lisible(self) -> str:
+        """« lun + jeu à 03:00 », pour la fenêtre « Protéger »."""
+        return horaire_fr((int(self._config.get("auto_backup_minute")),
+                            int(self._config.get("auto_backup_hour")),
+                            self._config.get("auto_backup_days")))
+
+    def installer(self, idents: set[str], suite):
+        """Ajoute ces applications au planning, puis appelle `suite(installé ?)`
+        une seule fois, quelle que soit l'issue (refus, annulation, échec)."""
+        if self._busy or not self._ssh.is_connected():
+            suite(False)
+            return
+        self._apres_installation = suite
+        self._load_settings_to_ui()
+        for ident in idents:
+            case = self._source_checks.get(ident)
+            if case is not None:
+                case.setChecked(True)
+        self._install()
+
+    def _fin_installation(self, installe: bool):
+        suite, self._apres_installation = self._apres_installation, None
+        if suite is not None:
+            # Hors de la pile d'appels : `suite` peut ouvrir une fenêtre.
+            QTimer.singleShot(0, self, lambda: suite(installe))
+
     def _install(self):
         if self._busy or not self._require_connected():
+            self._fin_installation(False)
             return
         # Rien n'est enregistré ici : réglages et cases cochées ne deviennent
         # vrais (config + champ `auto` des sources) qu'à la réussite de
@@ -1694,9 +1809,10 @@ class PlanificateurPage(QWidget):
         if not actives:
             show_error(
                 self, "Rien à sauvegarder",
-                "Cochez au moins une source : la sauvegarde automatique n'a rien "
+                "Cochez au moins une application : la sauvegarde automatique n'a rien "
                 "à écrire pour l'instant.",
             )
+            self._fin_installation(False)
             return
         # Postgres sans surveillance = compte sans mot de passe ou mdp_env :
         # on refuse AVANT toute écriture, avec l'explication complète.
@@ -1708,13 +1824,14 @@ class PlanificateurPage(QWidget):
                     show_error(
                         self,
                         "Compte Postgres inutilisable en automatique",
-                        f"Source « {source.libelle or source.id} » — {refus}",
+                        f"« {source.libelle or source.id} » : {refus}",
                     )
+                    self._fin_installation(False)
                     return
         self._pending_sources = sources
         self._pending_comptes = comptes
         self._pending_reglages = reglages
-        self._ensure_home(self._do_install)
+        self._ensure_home(self._do_install, lambda: self._fin_installation(False))
 
     def _do_install(self, home):
         # Contrôle préalable des droits SUR LA DESTINATION : inutile de programmer
@@ -1745,6 +1862,7 @@ class PlanificateurPage(QWidget):
             self._console.append_line(
                 message_droits(destination.dir, str(self._config.get("user")), result.stderr)
             )
+            self._fin_installation(False)
             return
         self._console.append_html(
             f"<span style='color:{COLORS['success_log']};'>✔ Droits OK</span>"
@@ -1776,6 +1894,7 @@ class PlanificateurPage(QWidget):
             "son exécution automatique par cron ?",
             apercu,
         ):
+            self._fin_installation(False)
             return
         self._begin()
         self._console.append_line("▶ Création du dossier applicatif")
@@ -1836,6 +1955,7 @@ class PlanificateurPage(QWidget):
             f"<span style='color:{COLORS['success_log']};'>✔ Planification installée</span>"
         )
         self._refresh_state()
+        self._fin_installation(True)
 
     def _enregistrer_cases_auto(self, sources_installees):
         """Reporte le champ `auto` des sources installées dans le registre.
@@ -1862,6 +1982,7 @@ class PlanificateurPage(QWidget):
         )
         show_error(self, "Installation interrompue",
                    f"« {etape} » a échoué (voir la console et le journal).")
+        self._fin_installation(False)
 
     # ------------------------------------------------- désactivation
     def _disable(self):
@@ -2006,6 +2127,9 @@ class PlanificateurPage(QWidget):
         for btn in (self._install_btn, self._disable_btn, self._run_btn,
                     self._log_btn, self._rotation_btn):
             btn.setEnabled(enabled)
+        actif = enabled and bool(self._config.get("auto_backup_enabled"))
+        self._disable_btn.setEnabled(actif)
+        self._run_btn.setEnabled(actif)
 
     def _require_connected(self) -> bool:
         if self._ssh.is_connected():
@@ -2019,7 +2143,7 @@ class PlanificateurPage(QWidget):
         # Le contenu vit dans une QScrollArea et ses groupes d'actions savent
         # revenir à la ligne : il n'est plus nécessaire d'imposer 600×450 à
         # toute la page composite.
-        return QSize(280, 240)
+        return QSize(280, 80)
 
 
 def get_page():

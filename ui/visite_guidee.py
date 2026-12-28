@@ -145,12 +145,13 @@ DIAPOSITIVES: list[Diapositive] = [
     Diapositive(
         titre="Sauvegardes",
         texte=(
-            "Un bandeau répond à trois questions — où ? dernier exemplaire ? automatisé ? — puis quatre onglets.\n"
+            "Une phrase dit combien de vos applications sont protégées, puis trois onglets.\n"
             "\n"
-            "•  Sauvegarder une application : ses fichiers et sa base de données, avec l'historique des copies\n"
-            "•  Automatiser par cron et choisir combien d'anciennes copies garder\n"
-            "•  Destination : disque interne, disque externe chiffré, ou autre serveur\n"
-            "•  Couverture : repérer ce qui tourne mais n'est sauvegardé nulle part\n"
+            "•  Mes applications : une ligne par application, celles sans sauvegarde en premier ;"
+            " « Protéger… » s'occupe du reste\n"
+            "•  Planning : ce qui est vraiment programmé sur le serveur, les jours, l'heure et"
+            " le nombre de versions gardées\n"
+            "•  Où vont les copies : disque dédié, second serveur ou coffre hors-site\n"
             "\n"
             "La restauration a sa propre page, à part par sécurité."
         ),

@@ -2253,7 +2253,7 @@ class FakeSshService(QObject):
         # Pour Compose, les ``-f`` placés avant ``logs`` désignent les fichiers
         # YAML et non le suivi. La forme longue évite cette ambiguïté.
         follow = " --follow" in cmd or (
-            "docker compose" not in cmd and " -f" in cmd.replace("rm -f", "")
+            "docker compose" not in cmd and " -f" in cmd.replace("rm -f", "").replace("inspect -f", "")
         )
         # `tail --pid` s'arrête avec le script détaché qu'il suit (coffre).
         follow = follow and "--pid=" not in cmd

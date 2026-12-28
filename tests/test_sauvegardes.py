@@ -18,11 +18,21 @@ from modules.sauvegardes import (
 
 
 # ------------------------------------------------------------------- _onglets
-def test_onglets_porte_les_quatre_entrees_dans_l_ordre():
+def test_onglets_porte_les_trois_entrees_dans_l_ordre():
     """`_onglets` ignore `services` (les modules embarqués sont liés à
     l'import) : `None` suffit à l'appeler."""
     noms = [nom for nom, _titre, _module in _onglets(None)]
-    assert noms == ["historique", "automatisation", "destination", "couverture"]
+    assert noms == ["applications", "planning", "copies"]
+
+
+def test_les_anciens_noms_d_onglets_restent_acceptes():
+    from modules.sauvegardes import nom_onglet
+
+    connus = {nom for nom, _titre, _module in _onglets(None)}
+    for ancien in ("historique", "couverture", "automatisation", "destination"):
+        assert nom_onglet(ancien) in connus
+    assert nom_onglet(" Planning ") == "planning"
+    assert nom_onglet(None) == ""
 
 
 class _Dest:
@@ -36,8 +46,9 @@ class _Dest:
 # --------------------------------------------------------- ligne_destination
 def test_ligne_destination_interne():
     texte, niveau = ligne_destination(_Dest("interne", "/mnt/backup"))
-    assert niveau == "ok"
-    assert "Interne" in texte
+    # Ni rouge ni vert : une panne du serveur emporterait aussi ces copies.
+    assert niveau == "info"
+    assert "serveur lui-même" in texte
     assert "/mnt/backup" in texte
     assert "⚠" not in texte
 

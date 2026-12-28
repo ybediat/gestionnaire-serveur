@@ -141,7 +141,7 @@ def get_parcours() -> Parcours:
                 essentiel=(
                     "On rebranche le disque qui porte vos sauvegardes sur le "
                     "serveur reconstruit, depuis la page **Sauvegardes**, onglet "
-                    "**Destination (disque)**. Sans lui, la page Restauration n'aura rien à "
+                    "**Où vont les copies**. Sans lui, la page Restauration n'aura rien à "
                     "vous proposer."
                 ),
                 explication=(
@@ -324,7 +324,7 @@ def get_parcours() -> Parcours:
                     "Une fois tous les services vérifiés, le plus dur est "
                     "derrière vous. Pensez à relancer les sauvegardes "
                     "automatiques sur le nouveau serveur (page Sauvegardes, onglet "
-                    "« Automatisation & rotation ») : elles appartenaient à "
+                    "« Planning ») : elles appartenaient à "
                     "l'ancien. Cette fiche reste disponible "
                     "dans l'assistant si vous en avez besoin à nouveau."
                 ),

@@ -105,7 +105,7 @@ def get_parcours() -> Parcours:
                     "panne » alors qu'ils vont très bien.\n\n"
                     "Un moniteur **Push** (battement de cœur) pour la "
                     "sauvegarde automatique, si elle est configurée (page "
-                    "**Sauvegardes → Automatisation & rotation**) : c'est le "
+                    "**Sauvegardes → Planning**) : c'est le "
                     "SERVEUR qui prévient Kuma après chaque sauvegarde — "
                     "réussie ou non — et l'absence de signal alerte aussi, si "
                     "le script ne tourne plus du tout.\n\n"

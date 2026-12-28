@@ -1,4 +1,4 @@
-"""couverture_sauvegarde.py — contenu de l'onglet « Couverture » (brique 53)
+"""couverture_sauvegarde.py — contenu de l'onglet « Mes applications » (brique 53)
 et de la règle d'audit jumelle (`regles_audit.py`).
 
 Même philosophie que `regles_audit.py`/`diagnostics.py` : ce fichier ne
@@ -228,7 +228,14 @@ def _conteneur_reel(nom_requis: str, actifs: set[str]) -> str | None:
     if nom_requis in actifs:
         return nom_requis
     motif = re.compile(rf".+-{re.escape(nom_requis)}-\d+$")
-    for nom_actif in actifs:
+    for nom_actif in sorted(actifs):
+        if motif.fullmatch(nom_actif):
+            return nom_actif
+    # Compose écrit à la main (28/12/2026) : le projet porte le nom de
+    # l'application et son service un nom passe-partout (« nextcloud-app-1 »).
+    # ou bien le nom requis est déjà « projet-service » (« listmonk-db-1 »).
+    motif = re.compile(rf"{re.escape(nom_requis)}([-_](app|web|server))?[-_]\d+")
+    for nom_actif in sorted(actifs):
         if motif.fullmatch(nom_actif):
             return nom_actif
     return None

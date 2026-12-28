@@ -147,7 +147,7 @@ def installer() -> None:
                 if sys.platform.startswith("linux"):
                     try:
                         from core.bibliotheques_linux import afficher_alerte
-                        afficher_alerte("L'application s'est arrêtée au démarrage :\n\n"
+                        afficher_alerte("L'application s'est arrêtée :\n\n"
                                         f"{message}")
                     except Exception:
                         pass

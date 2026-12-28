@@ -25,29 +25,33 @@ from typing import Callable, Dict, Iterable, List, Optional
 # Linux : inutile de les vérifier.
 PAQUETS: Dict[str, Dict[str, str]] = {
     # --- Communes : QtGui / QtWidgets les chargent quelle que soit la plateforme.
-    "libEGL.so.1":            {"apt": "libegl1", "dnf": "libglvnd-egl", "pacman": "libglvnd"},
-    "libGL.so.1":             {"apt": "libgl1", "dnf": "libglvnd-glx", "pacman": "libglvnd"},
-    "libxkbcommon.so.0":      {"apt": "libxkbcommon0", "dnf": "libxkbcommon", "pacman": "libxkbcommon"},
-    "libfontconfig.so.1":     {"apt": "libfontconfig1", "dnf": "fontconfig", "pacman": "fontconfig"},
-    "libfreetype.so.6":       {"apt": "libfreetype6", "dnf": "freetype", "pacman": "freetype2"},
-    "libdbus-1.so.3":         {"apt": "libdbus-1-3", "dnf": "dbus-libs", "pacman": "dbus"},
-    "libX11.so.6":            {"apt": "libx11-6", "dnf": "libX11", "pacman": "libx11"},
-    "libxcb.so.1":            {"apt": "libxcb1", "dnf": "libxcb", "pacman": "libxcb"},
+    "libEGL.so.1":            {"apt": "libegl1", "dnf": "libglvnd-egl", "pacman": "libglvnd", "zypper": "libEGL1"},
+    "libGL.so.1":             {"apt": "libgl1", "dnf": "libglvnd-glx", "pacman": "libglvnd", "zypper": "libGL1"},
+    "libxkbcommon.so.0":      {"apt": "libxkbcommon0", "dnf": "libxkbcommon", "pacman": "libxkbcommon", "zypper": "libxkbcommon0"},
+    "libfontconfig.so.1":     {"apt": "libfontconfig1", "dnf": "fontconfig", "pacman": "fontconfig", "zypper": "libfontconfig1"},
+    "libfreetype.so.6":       {"apt": "libfreetype6", "dnf": "freetype", "pacman": "freetype2", "zypper": "libfreetype6"},
+    "libdbus-1.so.3":         {"apt": "libdbus-1-3", "dnf": "dbus-libs", "pacman": "dbus", "zypper": "libdbus-1-3"},
+    "libX11.so.6":            {"apt": "libx11-6", "dnf": "libX11", "pacman": "libx11", "zypper": "libX11-6"},
+    "libxcb.so.1":            {"apt": "libxcb1", "dnf": "libxcb", "pacman": "libxcb", "zypper": "libxcb1"},
     # --- Plateforme X11 (xcb) : souvent absentes d'une installation neuve.
-    "libX11-xcb.so.1":        {"apt": "libx11-xcb1", "dnf": "libX11-xcb", "pacman": "libx11"},
-    "libxkbcommon-x11.so.0":  {"apt": "libxkbcommon-x11-0", "dnf": "libxkbcommon-x11", "pacman": "libxkbcommon-x11"},
-    "libxcb-cursor.so.0":     {"apt": "libxcb-cursor0", "dnf": "xcb-util-cursor", "pacman": "xcb-util-cursor"},
-    "libxcb-icccm.so.4":      {"apt": "libxcb-icccm4", "dnf": "xcb-util-wm", "pacman": "xcb-util-wm"},
-    "libxcb-keysyms.so.1":    {"apt": "libxcb-keysyms1", "dnf": "xcb-util-keysyms", "pacman": "xcb-util-keysyms"},
-    "libxcb-image.so.0":      {"apt": "libxcb-image0", "dnf": "xcb-util-image", "pacman": "xcb-util-image"},
-    "libxcb-render-util.so.0": {"apt": "libxcb-render-util0", "dnf": "xcb-util-renderutil", "pacman": "xcb-util-renderutil"},
-    "libxcb-util.so.1":       {"apt": "libxcb-util1", "dnf": "xcb-util", "pacman": "xcb-util"},
-    "libxcb-randr.so.0":      {"apt": "libxcb-randr0", "dnf": "libxcb", "pacman": "libxcb"},
-    "libxcb-shape.so.0":      {"apt": "libxcb-shape0", "dnf": "libxcb", "pacman": "libxcb"},
-    "libxcb-xkb.so.1":        {"apt": "libxcb-xkb1", "dnf": "libxcb", "pacman": "libxcb"},
+    "libX11-xcb.so.1":        {"apt": "libx11-xcb1", "dnf": "libX11-xcb", "pacman": "libx11", "zypper": "libX11-xcb1"},
+    "libxkbcommon-x11.so.0":  {"apt": "libxkbcommon-x11-0", "dnf": "libxkbcommon-x11", "pacman": "libxkbcommon-x11", "zypper": "libxkbcommon-x11-0"},
+    "libxcb-cursor.so.0":     {"apt": "libxcb-cursor0", "dnf": "xcb-util-cursor", "pacman": "xcb-util-cursor", "zypper": "libxcb-cursor0"},
+    "libxcb-icccm.so.4":      {"apt": "libxcb-icccm4", "dnf": "xcb-util-wm", "pacman": "xcb-util-wm", "zypper": "libxcb-icccm4"},
+    "libxcb-keysyms.so.1":    {"apt": "libxcb-keysyms1", "dnf": "xcb-util-keysyms", "pacman": "xcb-util-keysyms", "zypper": "libxcb-keysyms1"},
+    "libxcb-image.so.0":      {"apt": "libxcb-image0", "dnf": "xcb-util-image", "pacman": "xcb-util-image", "zypper": "libxcb-image0"},
+    "libxcb-render-util.so.0": {"apt": "libxcb-render-util0", "dnf": "xcb-util-renderutil", "pacman": "xcb-util-renderutil", "zypper": "libxcb-render-util0"},
+    "libxcb-util.so.1":       {"apt": "libxcb-util1", "dnf": "xcb-util", "pacman": "xcb-util", "zypper": "libxcb-util1"},
+    "libxcb-randr.so.0":      {"apt": "libxcb-randr0", "dnf": "libxcb", "pacman": "libxcb", "zypper": "libxcb-randr0"},
+    "libxcb-shape.so.0":      {"apt": "libxcb-shape0", "dnf": "libxcb", "pacman": "libxcb", "zypper": "libxcb-shape0"},
+    "libxcb-xkb.so.1":        {"apt": "libxcb-xkb1", "dnf": "libxcb", "pacman": "libxcb", "zypper": "libxcb-xkb1"},
+    "libxcb-shm.so.0":        {"apt": "libxcb-shm0", "dnf": "libxcb", "pacman": "libxcb", "zypper": "libxcb-shm0"},
+    "libxcb-sync.so.1":       {"apt": "libxcb-sync1", "dnf": "libxcb", "pacman": "libxcb", "zypper": "libxcb-sync1"},
+    "libxcb-xfixes.so.0":     {"apt": "libxcb-xfixes0", "dnf": "libxcb", "pacman": "libxcb", "zypper": "libxcb-xfixes0"},
+    "libxcb-render.so.0":     {"apt": "libxcb-render0", "dnf": "libxcb", "pacman": "libxcb", "zypper": "libxcb-render0"},
     # --- Plateforme Wayland.
-    "libwayland-client.so.0": {"apt": "libwayland-client0", "dnf": "libwayland-client", "pacman": "wayland"},
-    "libwayland-cursor.so.0": {"apt": "libwayland-cursor0", "dnf": "libwayland-cursor", "pacman": "wayland"},
+    "libwayland-client.so.0": {"apt": "libwayland-client0", "dnf": "libwayland-client", "pacman": "wayland", "zypper": "libwayland-client0"},
+    "libwayland-cursor.so.0": {"apt": "libwayland-cursor0", "dnf": "libwayland-cursor", "pacman": "wayland", "zypper": "libwayland-cursor0"},
 }
 
 COMMUNES = ["libEGL.so.1", "libGL.so.1", "libxkbcommon.so.0", "libfontconfig.so.1",
@@ -55,11 +59,13 @@ COMMUNES = ["libEGL.so.1", "libGL.so.1", "libxkbcommon.so.0", "libfontconfig.so.
 XCB = ["libX11-xcb.so.1", "libxkbcommon-x11.so.0", "libxcb-cursor.so.0",
        "libxcb-icccm.so.4", "libxcb-keysyms.so.1", "libxcb-image.so.0",
        "libxcb-render-util.so.0", "libxcb-util.so.1", "libxcb-randr.so.0",
-       "libxcb-shape.so.0", "libxcb-xkb.so.1"]
+       "libxcb-shape.so.0", "libxcb-xkb.so.1", "libxcb-shm.so.0",
+       "libxcb-sync.so.1", "libxcb-xfixes.so.0", "libxcb-render.so.0"]
 WAYLAND = ["libwayland-client.so.0", "libwayland-cursor.so.0"]
 
 # Commande d'installation par famille (les paquets sont ajoutés à la fin).
-COMMANDES = {"apt": "sudo apt install", "dnf": "sudo dnf install", "pacman": "sudo pacman -S"}
+COMMANDES = {"apt": "sudo apt install", "dnf": "sudo dnf install",
+             "pacman": "sudo pacman -S", "zypper": "sudo zypper install"}
 
 TITRE = "Gestionnaire Serveur"
 
@@ -69,13 +75,37 @@ def _norm(texte: Optional[str]) -> str:
     return (texte or "").replace("\u00a0", " ").strip().strip('"').strip("'").strip().lower()
 
 
-def bibliotheque_disponible(nom: str) -> bool:
-    """True si le système sait charger cette bibliothèque partagée."""
+def dossiers_application() -> List[str]:
+    """Dossiers où la version compilée peut embarquer ses propres bibliothèques.
+
+    ctypes ne cherche que dans les dossiers du système, alors que Qt trouve
+    aussi celles posées à côté de l'exécutable (Nuitka) : sans ce repli, une
+    bibliothèque embarquée serait déclarée manquante à tort.
+    """
+    dossiers = [os.path.dirname(os.path.abspath(sys.executable))]
+    principal = getattr(sys.modules.get("__main__"), "__file__", None)
+    if principal:
+        dossiers.append(os.path.dirname(os.path.abspath(principal)))
+    return list(dict.fromkeys(dossiers))  # sans doublon, ordre gardé
+
+
+def bibliotheque_disponible(nom: str, dossiers: Optional[Iterable[str]] = None) -> bool:
+    """True si le système, ou le dossier de l'application, fournit cette
+    bibliothèque partagée."""
     try:
         ctypes.CDLL(nom)
         return True
     except OSError:
-        return False
+        pass
+    for dossier in (dossiers_application() if dossiers is None else dossiers):
+        chemin = os.path.join(dossier, nom)
+        if os.path.isfile(chemin):
+            try:
+                ctypes.CDLL(chemin)
+                return True
+            except OSError:
+                continue
+    return False
 
 
 def plateformes_candidates(env: Dict[str, str]) -> List[str]:
@@ -122,7 +152,7 @@ def bibliotheques_manquantes(env: Dict[str, str],
 
 
 def famille_distribution(contenu_os_release: str) -> Optional[str]:
-    """Famille de gestionnaire de paquets (apt / dnf / pacman) d'après
+    """Famille de gestionnaire de paquets (apt / dnf / pacman / zypper) d'après
     /etc/os-release, ou None si inconnue."""
     ids: List[str] = []
     for ligne in contenu_os_release.splitlines():
@@ -136,6 +166,8 @@ def famille_distribution(contenu_os_release: str) -> Optional[str]:
             return "dnf"
         if i in ("arch", "manjaro", "endeavouros"):
             return "pacman"
+        if i in ("opensuse", "suse", "sles") or i.startswith("opensuse"):
+            return "zypper"
     return None
 
 
@@ -181,6 +213,13 @@ def afficher_alerte(texte: str, env: Optional[Dict[str, str]] = None) -> None:
     env = dict(os.environ if env is None else env)
     if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
         return  # pas de bureau : stderr suffit
+    # Le texte contient des accents. Dans une locale non UTF-8 (C/POSIX), GLib
+    # refuse un argument non ASCII et zenity quitte aussitôt (code 255). Python
+    # lancé normalement corrige la locale de lui-même (PEP 538), la version
+    # compilée non : on impose une locale UTF-8 aux programmes lancés ici.
+    locale_active = env.get("LC_ALL") or env.get("LC_CTYPE") or env.get("LANG") or ""
+    if "utf8" not in _norm(locale_active).replace("-", ""):
+        env["LC_ALL"] = "C.UTF-8"
     essais = [
         ["zenity", "--error", "--no-wrap", "--no-markup", f"--title={TITRE}", f"--text={texte}"],
         ["kdialog", "--title", TITRE, "--error", texte],

@@ -74,3 +74,44 @@ def test_alerte_sans_bureau_ecrit_seulement_sur_stderr(capsys, monkeypatch):
     bl.afficher_alerte("bonjour", env={})
     assert "bonjour" in capsys.readouterr().err
     assert appels == []
+
+
+def test_opensuse_reconnu():
+    assert bl.famille_distribution('ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"') == "zypper"
+    assert bl.commande_installation(["libxcb-cursor.so.0"], "zypper") == \
+        "sudo zypper install libxcb-cursor0"
+
+
+def test_bibliotheques_xcb_secondaires_verifiees():
+    manquantes = bl.bibliotheques_manquantes(
+        {"DISPLAY": ":0"}, _disponible_sauf("libxcb-xfixes.so.0"))
+    assert manquantes == ["libxcb-xfixes.so.0"]
+    assert "libxcb-xfixes0" in bl.message_manquantes(manquantes, "apt")
+
+
+def test_bibliotheque_embarquee_dans_le_dossier_de_l_application(tmp_path, monkeypatch):
+    # ctypes refuse le nom seul (absent du système) mais accepte le chemin complet
+    # du fichier posé à côté de l'exécutable : la bibliothèque n'est pas manquante.
+    (tmp_path / "libexemple.so.1").write_bytes(b"")
+    charges = []
+
+    def faux_cdll(nom):
+        charges.append(nom)
+        if "/" not in nom:
+            raise OSError("introuvable")
+
+    monkeypatch.setattr(bl.ctypes, "CDLL", faux_cdll)
+    assert bl.bibliotheque_disponible("libexemple.so.1", [str(tmp_path)])
+    assert charges[-1] == str(tmp_path / "libexemple.so.1")
+    assert not bl.bibliotheque_disponible("libautre.so.1", [str(tmp_path)])
+
+
+def test_alerte_impose_une_locale_utf8(monkeypatch):
+    # En locale C/POSIX, zenity refuse le texte accentué : la locale UTF-8 est imposée.
+    envs = []
+    monkeypatch.setattr(bl.shutil, "which", lambda nom: "/usr/bin/" + nom)
+    monkeypatch.setattr(bl.subprocess, "run", lambda *a, **k: envs.append(k["env"]))
+    bl.afficher_alerte("é", env={"DISPLAY": ":0", "LANG": ""})
+    assert envs[-1]["LC_ALL"] == "C.UTF-8"
+    bl.afficher_alerte("é", env={"DISPLAY": ":0", "LANG": "fr_FR.UTF-8"})
+    assert "LC_ALL" not in envs[-1]

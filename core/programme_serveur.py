@@ -36,15 +36,14 @@ DIFFERENT = "different"      # le serveur ne fait pas ce que l'appli prévoit
 VERSION_PROGRAMME = 1
 LIGNE_VERSION = f"#  Version du programme : {VERSION_PROGRAMME}"
 
-ECART_GARDE = ("Avant de copier, le serveur ne vérifie pas la destination comme prévu ici : "
-               "disque absent, la copie pourrait s'écrire sur le disque système.")
+ECART_GARDE = ("Avant de copier, le serveur ne vérifie pas encore que le bon disque est "
+               "branché : disque absent, la copie pourrait s'écrire sur le disque système.")
 # Sens inverse, sans danger pour le disque système.
-ECART_DISQUE_ATTENDU = ("Le serveur attend encore un disque de sauvegarde, alors qu'ici la "
-                        "destination est un simple dossier : sans ce disque, il ne "
+ECART_DISQUE_ATTENDU = ("Le serveur attend encore un disque de sauvegarde, alors que la "
+                        "destination est devenue un simple dossier : sans ce disque, il ne "
                         "sauvegarde rien.")
-ECART_PROGRAMME = ("Le programme du serveur n'est plus celui que cette application écrirait "
-                   "(compte de base de données, conteneur Nextcloud ou correction de "
-                   "l'application) : il est à réinstaller.")
+ECART_PROGRAMME = ("Le programme du serveur est à remettre à jour (compte de base de données, "
+                   "conteneur Nextcloud ou correction de l'application).")
 ECART_INCONNU = ("Le programme installé n'est pas reconnu (écrit à la main ou très ancien) : "
                  "impossible de dire ce qu'il sauvegarde.")
 
@@ -222,7 +221,7 @@ def _utile(brut: dict) -> dict:
                            "retention_archive", "retention_base")}
 
 
-def _neutraliser(texte) -> str:
+def neutraliser(texte) -> str:
     """Le script sans ses commentaires, ni l'adresse du PC qui l'a écrit, ni les
     noms affichés. Tout le reste compte : c'est ce qui s'exécute la nuit."""
     def sans_pc(trouve):
@@ -242,9 +241,42 @@ def _neutraliser(texte) -> str:
                      and not _RE_NOM.match(l))
 
 
+class Ecart(str):
+    """Phrase d'un écart, avec de quoi le reconnaître sans relire la phrase."""
+
+    cle: tuple[str, ...] = ()
+
+    @classmethod
+    def de(cls, texte: str, *cle: str) -> "Ecart":
+        ecart = cls(texte)
+        ecart.cle = cle
+        return ecart
+
+
+def _ecart_copie(ici: Programme, serveur: Programme) -> str:
+    """Ce qui change dans la copie vers le second serveur."""
+    debut = "Copie vers le second serveur : "
+    if not serveur.copie_vers:
+        return debut + "activée."
+    if not ici.copie_vers:
+        return debut + "arrêtée."
+    noms = {s.id: s.libelle for s in serveur.sources + ici.sources}
+    ajouts = [noms.get(i, i) for i in ici.copie_de if i not in serveur.copie_de]
+    retraits = [noms.get(i, i) for i in serveur.copie_de if i not in ici.copie_de]
+    morceaux = []
+    if ajouts:
+        morceaux.append("ajout de " + ", ".join(f"« {n} »" for n in ajouts))
+    if retraits:
+        morceaux.append("retrait de " + ", ".join(f"« {n} »" for n in retraits))
+    return debut + (" ; ".join(morceaux) or "réglages modifiés") + "."
+
+
 def comparer(installe, attendu) -> tuple[str, list[str]] | None:
     """(verdict, écarts en français) entre le script du serveur et celui que
     l'application écrirait. `None` si l'un des deux est absent.
+
+    Un écart dit ce que `attendu` change par rapport à `installe` : la même
+    phrase sert donc dans les deux sens (à appliquer, ou repris du serveur).
 
     Seul ce qui dépend du PC est ignoré. Tout autre écart est à réinstaller,
     même sans explication précise, sauf si le serveur a été programmé par une
@@ -254,39 +286,40 @@ def comparer(installe, attendu) -> tuple[str, list[str]] | None:
         return None
     if serveur is None:
         return DIFFERENT, [ECART_INCONNU]
-    if _neutraliser(installe) == _neutraliser(attendu):
+    if neutraliser(installe) == neutraliser(attendu):
         return IDENTIQUE, []
     ecarts: list[str] = []
     prevues = {s.id: s for s in ici.sources}
     faites = {s.id: s for s in serveur.sources}
     for ident, s in prevues.items():
         if ident not in faites:
-            ecarts.append(f"« {s.libelle} » est prévue ici, mais le serveur ne la sauvegarde pas.")
+            ecarts.append(f"« {s.libelle} » : ajoutée aux sauvegardes.")
     for ident, s in faites.items():
         if ident not in prevues:
-            ecarts.append(f"Le serveur sauvegarde « {s.libelle} », qui n'est pas prévue ici.")
+            ecarts.append(Ecart.de(f"« {s.libelle} » : retirée des sauvegardes.",
+                                   "retiree", ident))
     for ident in (i for i in prevues if i in faites):
         p, f = prevues[ident], faites[ident]
         if f.brut and _utile(p.brut) != _utile(f.brut):
-            ecarts.append(f"« {p.libelle} » : ce qui est copié sur le serveur n'est pas "
-                          "ce qui est réglé ici.")
+            ecarts.append(Ecart.de(
+                f"« {p.libelle} » : les fichiers ou la base à copier changent.",
+                "contenu", ident))
         if p.garder != f.garder and None not in (p.garder, f.garder):
-            ecarts.append(f"« {p.libelle} » : le serveur garde {f.garder} versions, "
-                          f"{p.garder} sont prévues ici.")
+            ecarts.append(f"« {p.libelle} » : {p.garder} versions gardées "
+                          f"au lieu de {f.garder}.")
     if ici.destination != serveur.destination:
-        ecarts.append(f"Le serveur écrit dans {serveur.destination}, "
-                      f"alors qu'ici la destination est {ici.destination}.")
+        ecarts.append(Ecart.de(f"Copies rangées dans {ici.destination} "
+                               f"au lieu de {serveur.destination}.", "destination"))
     elif ici.garde != serveur.garde:
         simple_dossier = ici.garde == build_dossier_interne_check_cmd(ici.destination)
         ecarts.append(ECART_DISQUE_ATTENDU if simple_dossier else ECART_GARDE)
     if ((ici.copie_vers, set(ici.copie_de), ici.commande_copie)
             != (serveur.copie_vers, set(serveur.copie_de), serveur.commande_copie)):
-        ecarts.append("La copie vers le second serveur n'est pas réglée de la même façon.")
+        ecarts.append(_ecart_copie(ici, serveur))
     if ici.alerte_kuma != serveur.alerte_kuma:
-        ecarts.append("L'alerte Uptime Kuma est " + (
-            "réglée ici, mais absente du serveur." if not serveur.alerte_kuma
-            else "active sur le serveur, mais pas réglée ici." if not ici.alerte_kuma
-            else "réglée avec une autre adresse sur le serveur."))
+        ecarts.append("Alerte Uptime Kuma : " + (
+            "ajoutée." if not serveur.alerte_kuma
+            else "retirée." if not ici.alerte_kuma else "nouvelle adresse."))
     if ecarts:
         return DIFFERENT, ecarts
     if serveur.version > ici.version:

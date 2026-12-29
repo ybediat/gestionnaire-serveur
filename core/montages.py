@@ -1169,6 +1169,15 @@ def _script_garde_identite(taille: int, serie: str, refus: int,
     return "\n".join(morceaux)
 
 
+def build_verifier_effacement_cmd(chemin_disque: str, taille: int, serie: str,
+                                  uuids: Iterable[str] | None = None) -> str:
+    """La garde de `build_formater_cmd` seule, sans rien effacer : à jouer avant
+    de démonter l'ancien disque. L'effacement la rejoue de toute façon."""
+    script = (f"D={shlex.quote(chemin_disque)}\n"
+              f"{_script_garde_identite(taille, serie, CODE_REFUS_FORMATAGE, uuids)}")
+    return f"sudo sh -c {shlex.quote(script)}"
+
+
 def build_formater_cmd(chemin_disque: str, taille: int, serie: str,
                        etiquette: str, chiffre: bool, mapper: str = "",
                        uuids: Iterable[str] | None = None) -> str:
@@ -1794,6 +1803,19 @@ def etat_demarrage_sauvegarde(
                 GESTE_RENDRE_AUTOMATIQUE,
             )
         disque = next(d for d in devices if d.name == nom)
+        # La ligne d'un ANCIEN disque au même endroit ne ramène pas celui-ci
+        # (29/12/2026). Une désignation qu'on ne sait pas résoudre d'ici
+        # (LABEL=, chemin stable d'un hébergeur) n'est pas remise en cause.
+        monte = next((d for d in devices if point and d.mountpoint == point), None)
+        if (monte is not None and monte.uuid
+                and re.match(r"UUID=|/dev/disk/by-uuid/", ligne_fstab.source)
+                and not _fstab_vise(ligne_fstab, monte.uuid, ())):
+            return EtatDemarrage(
+                "warning",
+                "Ne revient pas seul après un redémarrage : la déclaration en place vise "
+                "un autre disque (l'ancien ?).",
+                GESTE_RENDRE_AUTOMATIQUE,
+            )
         problemes = problemes_ligne(ligne_fstab, disque.tran)
         if problemes:
             return EtatDemarrage("warning", " ".join(problemes),
@@ -1879,7 +1901,7 @@ def etat_demarrage_sauvegarde(
     disque = next(d for d in devices if d.name == nom)
     conseil = "" if disque.is_external else (
         " Sur un disque interne ou un volume cloud, un disque de sauvegarde en "
-        "clair serait plus simple (« Préparer… » → en clair)."
+        "clair serait plus simple (« Utiliser ce disque… » → sans chiffrer)."
     )
     return EtatDemarrage(
         "warning",

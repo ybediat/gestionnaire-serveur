@@ -63,16 +63,19 @@ class EtatServeurControleur(QObject):
     # Posté depuis n'importe quel thread par l'abonné de `ecrire_json`.
     _ecriture_locale = Signal(str, bool)
 
-    def __init__(self, config, ssh, parent_widget, evenement, rafraichir_pages):
+    def __init__(self, config, ssh, parent_widget, evenement, rafraichir_pages,
+                 quand_pret=None):
         """`rafraichir_pages(reseau: bool)` : les pages relisent leurs données
         locales ; `reseau` vrai si des réglages ont changé (les lectures sur le
-        serveur sont alors relancées aussi)."""
+        serveur sont alors relancées aussi). `quand_pret()` : lecture finie,
+        rien n'a changé ici."""
         super().__init__(parent_widget)
         self._config = config
         self._ssh = ssh
         self._parent = parent_widget
         self._evenement = evenement
         self._rafraichir_pages = rafraichir_pages
+        self._quand_pret = quand_pret
         # Une génération par connexion : une réponse d'une ancienne connexion
         # (ou d'un autre profil) est ignorée.
         self._generation = 0
@@ -222,6 +225,12 @@ class EtatServeurControleur(QObject):
                 and self._config.profil_actif_id() == self._profil_id
                 and self._ssh.is_connected())
 
+    @property
+    def pret(self) -> bool:
+        """Les réglages rangés sur le serveur ont été lus pour CETTE connexion
+        (`lu_le`, lui, garde la date d'une connexion précédente)."""
+        return self._pret
+
     # ----------------------------------------------------------- lecture
     def _sur_etat_ssh(self, etat: str) -> None:
         self._generation += 1
@@ -316,6 +325,8 @@ class EtatServeurControleur(QObject):
         self.lu_le = datetime.now(timezone.utc)
         if pages_a_refaire:
             self._rafraichir_pages(reseau)
+        elif self._quand_pret is not None:
+            self._quand_pret()
         self._planifier(immediat=True)
 
     def _reprendre_etat_parcours(self, contenu: dict) -> bool:

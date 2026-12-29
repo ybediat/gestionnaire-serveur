@@ -1209,7 +1209,8 @@ def _juger_restauration_testee(_sorties, contexte) -> ResultatRegle:
             "Une sauvegarde jamais testée n'est qu'une intention : rien ne "
             "prouve qu'elle se relit, ni qu'elle contient ce qu'on croit. La "
             "page Restauration sait le vérifier dans un environnement jetable, "
-            "sans toucher au service en production.",
+            "sans toucher au service en production : choisissez la sauvegarde "
+            "complète d'une application, puis « Test complet ».",
         )
     maintenant = contexte.get("maintenant") or datetime.now()
     jours = (maintenant.date() - dernier.date()).days

@@ -2914,28 +2914,74 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._update_ssh_chip(self._ssh_state)
 
+    def _demander_bascule(self, nom_actuel: str, nom: str,
+                          connecte: bool = True) -> str | None:
+        """Fenêtre du changement de serveur, à trois choix (29/12/2026).
+
+        Remplace l'ancienne confirmation générique (avec sa zone de commande
+        vide : rien n'est envoyé au serveur). Retourne « connecter » (bascule
+        puis connexion aussitôt), « voir » (bascule sans se connecter, comme
+        avant) ou None (Annuler / Échap : on reste sur le serveur actuel).
+        `connecte` faux : seuls des suivis tournent encore, il n'y a pas de
+        connexion à couper (le texte le dit).
+        """
+        gestes = self._gestes_en_cours()
+        boite = QMessageBox(self)
+        boite.setWindowTitle("Changer de serveur")
+        boite.setIcon(QMessageBox.Warning if gestes else QMessageBox.Question)
+        if connecte:
+            boite.setText(f"Vous allez être déconnecté de « {nom_actuel} ».")
+        else:
+            boite.setText(f"Les suivis en cours sur « {nom_actuel} » seront arrêtés.")
+        detail = "Voulez-vous :"
+        if gestes:
+            detail = ("ATTENTION, ce changement couperait :\n"
+                      + "\n".join(f"  • {g}" for g in gestes) + "\n\n" + detail)
+        boite.setInformativeText(detail)
+        connecter = boite.addButton(f"Se connecter à « {nom} »", QMessageBox.AcceptRole)
+        voir = boite.addButton(f"Voir « {nom} »", QMessageBox.AcceptRole)
+        annuler = boite.addButton("Annuler", QMessageBox.RejectRole)
+        connecter.setToolTip(f"Bascule sur « {nom} » et s'y connecte tout de suite.")
+        voir.setToolTip(f"Bascule sur « {nom} » sans s'y connecter : ses pages "
+                        "restent consultables hors connexion.")
+        annuler.setToolTip(f"Ferme cette fenêtre et reste sur « {nom_actuel} ».")
+        # Un geste serait coupé : les deux boutons de bascule passent en rouge,
+        # comme une confirmation dangereuse de `confirm_action`.
+        apply_button_style_to_widget(connecter, "danger" if gestes else "primary")
+        apply_button_style_to_widget(voir, "danger" if gestes else "secondary")
+        apply_button_style_to_widget(annuler, "secondary")
+        # Un geste en cours serait coupé : on ne propose pas d'office la bascule.
+        boite.setDefaultButton(annuler if gestes else connecter)
+        boite.setEscapeButton(annuler)
+        boite.exec()
+        clique = boite.clickedButton()
+        if clique is connecter:
+            return "connecter"
+        if clique is voir:
+            return "voir"
+        return None
+
     def _basculer(self, profil_id: str):
         """Bascule sur un autre serveur : on coupe tout, on recrée les pages.
 
-        Pas de reconnexion automatique — c'est un changement de machine, il doit
-        rester explicite.
+        Connecté, on demande d'abord (`_demander_bascule`) : se connecter au
+        nouveau serveur, seulement le voir, ou annuler. Déconnecté, on bascule
+        sans question et sans connexion automatique : la connexion reste un
+        geste explicite (bouton « Se connecter »).
         """
         nom = next((p["nom"] for p in self._config.profils() if p["id"] == profil_id),
                    profil_id)
+        connecter_apres = False
         if self._ssh.is_connected() or self._ssh.has_live_streams():
-            gestes = self._gestes_en_cours()
-            alerte = ("\n\nATTENTION, ce changement couperait :\n"
-                      + "\n".join(f"  • {g}" for g in gestes)) if gestes else ""
-            confirme = confirm_action(
-                self,
-                "Changer de serveur",
-                f"Basculer vers « {nom} » ? La connexion et les suivis en cours "
-                "seront arrêtés." + alerte,
-                _ACTION_LOCALE,
-            )
-            if not confirme:
+            actif = self._config.profil_actif_id()
+            nom_actuel = next((p["nom"] for p in self._config.profils()
+                               if p["id"] == actif), "") or self._config.get("host") or "ce serveur"
+            choix = self._demander_bascule(nom_actuel, nom,
+                                           connecte=self._ssh.is_connected())
+            if choix is None:
                 self._sync_server_combo()   # revenir sur le serveur resté actif
                 return
+            connecter_apres = choix == "connecter"
 
         # Une surveillance du retour en cours vise l'ANCIEN serveur : l'arrêter
         # avant de basculer (sinon elle reconnecterait le nouveau profil en
@@ -2959,6 +3005,8 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._update_ssh_chip("déconnecté")
         self._maj_voile_deconnecte("déconnecté")
+        if connecter_apres:
+            self.request_connect()
 
     # --------------------------------------------------------- connexion
     def request_connect(self) -> bool:

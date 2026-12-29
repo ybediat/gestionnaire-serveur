@@ -39,6 +39,9 @@ class StackInfo:
     images: list[str] = field(default_factory=list)
     running: bool = False
     containers: list["StackContainer"] = field(default_factory=list)
+    # Image de chaque service, pour une stack sans conteneur (lue dans
+    # `compose config`) ; sinon les conteneurs font foi.
+    images_services: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -653,6 +656,67 @@ def parse_compose_services(sortie: str) -> tuple[list[str], list[str]]:
         if isinstance(image, str) and image and image not in images:
             images.append(image)
     return services, images
+
+
+def parse_compose_images_par_service(sortie: str) -> dict[str, str]:
+    """``{service: image}`` d'un ``docker compose config --format json``."""
+    try:
+        data = json.loads(sortie or "")
+    except (TypeError, ValueError):
+        return {}
+    services = data.get("services") if isinstance(data, dict) else None
+    if not isinstance(services, dict):
+        return {}
+    return {
+        nom: definition["image"]
+        for nom, definition in services.items()
+        if isinstance(definition, dict) and isinstance(definition.get("image"), str)
+    }
+
+
+@dataclass(frozen=True)
+class LogicielStack:
+    """Un des logiciels (services compose) qui composent une application."""
+
+    service: str
+    image: str
+    running: bool
+    role: str = ""
+
+
+# Rôle reconnu au nom de l'image ; seuls les cas sûrs sont nommés.
+_ROLES_IMAGES = {
+    "postgres": "base de données", "postgis": "base de données",
+    "mariadb": "base de données", "mysql": "base de données",
+    "mongo": "base de données", "influxdb": "base de données",
+    "redis": "cache", "valkey": "cache", "memcached": "cache",
+}
+
+
+def role_logiciel(service: str, image: str) -> str:
+    """« base de données », « cache », « tâches planifiées » ou "" si inconnu."""
+    depot = (image or "").strip().lower().split("@")[0].rsplit("/", 1)[-1]
+    nom = depot.split(":")[0]
+    if nom in _ROLES_IMAGES:
+        return _ROLES_IMAGES[nom]
+    if (service or "").strip().lower() == "cron":
+        return "tâches planifiées"
+    return ""
+
+
+def logiciels_stack(stack: StackInfo) -> list[LogicielStack]:
+    """Un élément par service ; bases et caches après les logiciels eux-mêmes."""
+    logiciels = []
+    for service in stack.services:
+        conteneurs = [c for c in stack.containers if c.service == service]
+        image = next((c.image for c in conteneurs if c.image), "") \
+            or stack.images_services.get(service, "")
+        logiciels.append(LogicielStack(
+            service, image,
+            any((c.state or "").strip().lower() == "running" for c in conteneurs),
+            role_logiciel(service, image),
+        ))
+    return sorted(logiciels, key=lambda l: l.role in ("base de données", "cache"))
 
 
 def build_inspect_digests_cmd(image: str) -> str:

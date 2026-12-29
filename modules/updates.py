@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -68,6 +69,7 @@ from common_styles import (
 )
 from core import apt, fwupd
 from core.redemarrage import DESTINATION_REDEMARRAGE
+from core.texte import normaliser_comparaison
 from core.docker_api import extract_web_ports, parse_docker_ps
 from core.updates import (
     build_compose_pull_cmd,
@@ -95,7 +97,10 @@ from core.updates import (
     parse_index_digest,
     parse_latest_version,
     parse_local_images_state,
+    logiciels_stack,
+    parse_compose_images_par_service,
     parse_compose_services,
+    StackInfo,
     parse_runtime_image_ids,
     stack_update_status,
     statuts_par_image,
@@ -204,13 +209,57 @@ _STATUTS_A_FAIRE = (
 )
 
 
+def _lien_etat(actif: bool, feminin: bool) -> QLabel:
+    """« ● en cours » ou « ○ arrêté(e) »."""
+    arret = "○ arrêtée" if feminin else "○ arrêté"
+    etat = QLabel("● en cours" if actif else arret)
+    etat.setStyleSheet(
+        f"color:{COLORS['success_log' if actif else 'text_light']}; "
+        f"font-size:{FONT_PT_SM}px; border:none;"
+    )
+    return etat
+
+
+def _pastille_maj(texte: str, niveau: str, bulle: str) -> QLabel:
+    """Pastille d'état de mise à jour.
+
+    Un libellé court tient sur une ligne, ajusté au texte. Un long prend toute
+    la largeur : un retour à la ligne dans une pastille ajustée coupait son texte.
+    """
+    pastille = etiquette(texte[0].upper() + texte[1:], niveau)
+    pastille.setToolTip(bulle)
+    if len(texte) > 60:
+        pastille.setWordWrap(True)
+        # `etiquette()` fige la taille : il faut la libérer pour que le texte
+        # sur plusieurs lignes ne soit pas rogné.
+        pastille.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+    return pastille
+
+
+def _texte_secondaire(texte: str) -> QLabel:
+    lab = QLabel(texte)
+    lab.setWordWrap(True)
+    lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    lab.setStyleSheet(
+        f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px; border:none;"
+    )
+    return lab
+
+
 class _LigneApplication(QFrame):
-    """Carte d'une application : avatar, nom, versions, état et bouton."""
+    """Carte d'une application : avatar, nom, état et bouton.
 
-    demande = Signal(str, str)   # (nom de l'application, service ou "" pour tout)
+    Une application faite de plusieurs logiciels se déplie : une ligne par
+    logiciel (rôle, version, état, bouton pour lui seul). Le bouton de la carte
+    les met tous à jour.
+    """
 
-    def __init__(self, stack, texte: str, niveau: str, bulle: str,
-                 a_faire: bool, parent=None):
+    demande = Signal(str, str)     # (nom de l'application, service ou "" pour tout)
+    depliee = Signal(str, bool)    # (nom, dépliée ?) — retenu d'un rendu à l'autre
+
+    def __init__(self, stack, texte: str, niveau: str, bulle: str, a_faire: bool,
+                 logiciels=(), ouverte: bool = False, parent=None):
+        """`logiciels` : tuples (LogicielStack, texte, niveau, bulle, a_faire)."""
         super().__init__(parent)
         self.setObjectName("ligneApplication")
         lisere = COLORS["warning"] if a_faire else COLORS["border"]
@@ -219,9 +268,15 @@ class _LigneApplication(QFrame):
             f"border:1px solid {COLORS['border']}; "
             f"border-left:{LISERE}px solid {lisere}; border-radius:{RADIUS}px; }}"
         )
-        rangee = QHBoxLayout(self)
-        rangee.setContentsMargins(GAP_MD, GAP_SM, GAP_MD, GAP_SM)
+        self.boutons: list[QPushButton] = []
+        self._nom = stack.name
+        self._nombre = len(logiciels)
+        boite = QVBoxLayout(self)
+        boite.setContentsMargins(GAP_MD, GAP_SM, GAP_MD, GAP_SM)
+        boite.setSpacing(GAP_SM)
+        rangee = QHBoxLayout()
         rangee.setSpacing(GAP_MD)
+        boite.addLayout(rangee)
 
         avatar = QLabel()
         avatar.setPixmap(avatar_application(stack.name, 40, self.devicePixelRatioF()))
@@ -233,71 +288,109 @@ class _LigneApplication(QFrame):
         titre = QHBoxLayout()
         titre.setSpacing(GAP_SM)
         nom = QLabel(stack.name)
-        nom.setStyleSheet(
-            f"font-size:{FONT_PT_CARTE}px; font-weight:600; border:none;"
-        )
+        nom.setStyleSheet(f"font-size:{FONT_PT_CARTE}px; font-weight:600; border:none;")
         titre.addWidget(nom)
-        etat = QLabel("● en cours" if stack.running else "○ arrêtée")
-        etat.setStyleSheet(
-            f"color:{COLORS['success_log' if stack.running else 'text_light']}; "
-            f"font-size:{FONT_PT_SM}px; border:none;"
-        )
-        titre.addWidget(etat)
+        titre.addWidget(_lien_etat(stack.running, feminin=True))
         titre.addStretch(1)
         textes.addLayout(titre)
-
-        detail = " · ".join(stack.images) or "—"
-        if len(stack.services) > 1:
-            detail = f"{detail}   ({', '.join(stack.services)})"
-        images = QLabel(detail)
-        images.setWordWrap(True)
-        images.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        images.setStyleSheet(
-            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px; border:none;"
-        )
-        textes.addWidget(images)
-
+        if not logiciels:
+            textes.addWidget(_texte_secondaire(" · ".join(stack.images) or "—"))
         if texte:
-            pastille_maj = etiquette(texte[0].upper() + texte[1:], niveau)
-            pastille_maj.setToolTip(bulle)
-            # Un libellé court tient sur une ligne, ajusté au texte. Un long
-            # (images nommées) prend toute la largeur : un retour à la ligne
-            # dans une pastille ajustée coupait son texte.
-            long = len(texte) > 60
-            pastille_maj.setWordWrap(long)
-            textes.addWidget(pastille_maj, 0, Qt.Alignment() if long else Qt.AlignLeft)
+            pastille = _pastille_maj(texte, niveau, bulle)
+            textes.addWidget(
+                pastille, 0, Qt.Alignment() if pastille.wordWrap() else Qt.AlignLeft
+            )
         rangee.addLayout(textes, 1)
 
-        self.bouton = QPushButton("Mettre à jour")
-        apply_button_style_to_widget(
-            self.bouton, "success" if a_faire else "secondary"
+        if logiciels:
+            self.bascule = QPushButton()
+            apply_button_style_to_widget(self.bascule, "subtle")
+            self.bascule.setCheckable(True)
+            self.bascule.setCursor(Qt.PointingHandCursor)
+            rangee.addWidget(self.bascule, 0, Qt.AlignVCenter)
+
+        self.bouton = self._bouton(
+            "Tout mettre à jour" if logiciels else "Mettre à jour", a_faire, ""
         )
-        self.bouton.clicked.connect(lambda: self.demande.emit(stack.name, ""))
         rangee.addWidget(self.bouton, 0, Qt.AlignVCenter)
 
-        # Un seul service : menu utile seulement s'il y en a plusieurs. La
-        # place reste réservée pour que les boutons soient alignés.
-        self.menu_btn = QPushButton("⋯")
-        apply_button_style_to_widget(self.menu_btn, "subtle")
-        self.menu_btn.setToolTip("Mettre à jour un seul service")
-        menu = QMenu(self.menu_btn)
-        for service in stack.services:
-            menu.addAction(
-                service,
-                lambda checked=False, s=service: self.demande.emit(stack.name, s),
-            )
-        self.menu_btn.clicked.connect(
-            lambda: menu.exec(self.menu_btn.mapToGlobal(self.menu_btn.rect().bottomLeft()))
+        if not logiciels:
+            return
+        self._detail = QWidget()
+        lignes = QVBoxLayout(self._detail)
+        lignes.setContentsMargins(0, 0, 0, 0)
+        lignes.setSpacing(0)
+        for logiciel, txt, niv, info, maj in logiciels:
+            lignes.addWidget(self._ligne_logiciel(logiciel, txt, niv, info, maj))
+        boite.addWidget(self._detail)
+        self.bascule.setChecked(ouverte)
+        self._appliquer_bascule(ouverte)
+        self.bascule.toggled.connect(self._appliquer_bascule)
+        self.bascule.clicked.connect(
+            lambda etat: self.depliee.emit(self._nom, etat)
         )
-        politique = self.menu_btn.sizePolicy()
-        politique.setRetainSizeWhenHidden(True)
-        self.menu_btn.setSizePolicy(politique)
-        rangee.addWidget(self.menu_btn, 0, Qt.AlignVCenter)
-        self.menu_btn.setVisible(len(stack.services) > 1)
+
+    def _bouton(self, texte: str, en_avant: bool, service: str) -> QPushButton:
+        bouton = QPushButton(texte)
+        apply_button_style_to_widget(bouton, "success" if en_avant else "secondary")
+        bouton.clicked.connect(lambda: self.demande.emit(self._nom, service))
+        # Plusieurs boutons au même libellé : l'infobulle et le nom lu par un
+        # lecteur d'écran disent lequel.
+        cible = f"le logiciel « {service} » de " if service else ""
+        libelle = f"Mettre à jour {cible}« {self._nom} »"
+        bouton.setToolTip(libelle)
+        bouton.setAccessibleName(libelle)
+        bouton.setProperty("cible", f"{self._nom}/{service}")
+        self.boutons.append(bouton)
+        return bouton
+
+    def _ligne_logiciel(self, logiciel, texte, niveau, bulle, a_faire) -> QWidget:
+        ligne = QFrame()
+        ligne.setObjectName("ligneLogiciel")
+        ligne.setStyleSheet(
+            f"QFrame#ligneLogiciel {{ border:none; "
+            f"border-top:1px solid {COLORS['border']}; }}"
+        )
+        rangee = QHBoxLayout(ligne)
+        # Aligné sous le nom de l'application (largeur de l'avatar + écart).
+        rangee.setContentsMargins(40 + GAP_MD, GAP_SM, 0, GAP_SM)
+        rangee.setSpacing(GAP_MD)
+        textes = QVBoxLayout()
+        textes.setSpacing(PAD_XS)
+        titre = QHBoxLayout()
+        titre.setSpacing(GAP_SM)
+        nom = QLabel(logiciel.service)
+        nom.setStyleSheet("font-weight:600; border:none;")
+        titre.addWidget(nom)
+        if logiciel.role:
+            titre.addWidget(_texte_secondaire(logiciel.role))
+        titre.addWidget(_lien_etat(logiciel.running, feminin=False))
+        titre.addStretch(1)
+        textes.addLayout(titre)
+        textes.addWidget(_texte_secondaire(logiciel.image or "—"))
+        if texte:
+            pastille = _pastille_maj(texte, niveau, bulle)
+            textes.addWidget(
+                pastille, 0, Qt.Alignment() if pastille.wordWrap() else Qt.AlignLeft
+            )
+        if logiciel.role == "base de données" and niveau == "info":
+            textes.addWidget(_texte_secondaire(
+                "Ne changez pas de version majeure d'une base sans migrer ses données."
+            ))
+        rangee.addLayout(textes, 1)
+        rangee.addWidget(
+            self._bouton("Mettre à jour", a_faire, logiciel.service), 0, Qt.AlignVCenter
+        )
+        return ligne
+
+    def _appliquer_bascule(self, ouverte: bool) -> None:
+        fleche = "▾" if ouverte else "▸"
+        self.bascule.setText(f"{fleche} {self._nombre} logiciels")
+        self._detail.setVisible(ouverte)
 
     def definir_actif(self, actif: bool) -> None:
-        self.bouton.setEnabled(actif)
-        self.menu_btn.setEnabled(actif)
+        for bouton in self.boutons:
+            bouton.setEnabled(actif)
 
 
 class UpdatesPage(QWidget):
@@ -580,6 +673,8 @@ class UpdatesPage(QWidget):
         self._liste.setContentsMargins(0, 0, 0, 0)
         self._liste.setSpacing(GAP_SM)
         self._lignes: list[_LigneApplication] = []
+        # Cartes dépliées ou repliées à la main : gardé d'un rendu à l'autre.
+        self._depliees: dict[str, bool] = {}
         layout.addWidget(liste)
 
         # Console de la mise à jour (pull + up -d).
@@ -947,6 +1042,7 @@ class UpdatesPage(QWidget):
             services, images = parse_compose_services(result.stdout)
             stack.services = services
             stack.images = images
+            stack.images_services = parse_compose_images_par_service(result.stdout)
         self._enrichir_stack_suivante(generation)
 
     def _finaliser_inventaire(self):
@@ -992,6 +1088,12 @@ class UpdatesPage(QWidget):
 
     def _rebuild_tree(self):
         """Reconstruit les cartes : les applications à mettre à jour en tête."""
+        # Le bouton qui a le focus clavier le retrouve après reconstruction.
+        courant = QApplication.focusWidget()
+        focus = next(
+            (b.property("cible") for l in self._lignes for b in l.boutons
+             if b is courant), None,
+        )
         for ligne in self._lignes:
             self._liste.removeWidget(ligne)
             ligne.hide()
@@ -1022,28 +1124,45 @@ class UpdatesPage(QWidget):
             # Quelles images ? Nommées dans la pastille quand la stack en a
             # plusieurs ; le détail complet va dans l'infobulle.
             couples = statuts_par_image(stack, self._digest_cache)
-            if status in _STATUTS_NOMMES:
+            services = logiciels_stack(stack)
+            logiciels = []
+            if len(services) > 1:
+                logiciels = [self._etat_logiciel(stack, l, verifie) for l in services]
+                nombre = sum(maj for *_reste, maj in logiciels)
+                if nombre:
+                    pluriel = "s" if nombre > 1 else ""
+                    text = (f"{nombre} mise{pluriel} à jour "
+                            f"sur {len(logiciels)} logiciels")
+                    niveau = "warning"
+            elif status in _STATUTS_NOMMES:
                 concernees = [img for img, s in couples if s == status]
                 if len(stack.images) > 1 and concernees:
                     text = f"{text} : {', '.join(concernees)}"
-            lignes_tooltip: list[str] = []
-            for img, s in couples:
-                lib = _MAJ_BADGE.get(s, _MAJ_BADGE["inconnu"])[0]
-                if s in _STATUTS_AVEC_NUMERO and img in self._pinned_latest_version:
-                    lib = f"{lib} (dernière : {self._pinned_latest_version[img]})"
-                elif s in _STATUTS_AVEC_CIBLE and (cible := image_tag_latest_cible(img)):
-                    lib = f"{lib} (version comparée : {cible})"
-                lignes_tooltip.append(f"{img} — {lib}")
+            bulle = "\n".join(
+                f"{img} — {self._libelle_image(img, s)}" for img, s in couples
+            )
             cartes.append((
-                status not in _STATUTS_A_FAIRE, stack.name.lower(), stack,
-                text, niveau, "\n".join(lignes_tooltip) if verifie else "",
+                status not in _STATUTS_A_FAIRE, normaliser_comparaison(stack.name), stack,
+                text, niveau, bulle if verifie else "", logiciels,
             ))
 
-        for calme, _cle, stack, text, niveau, bulle in sorted(cartes, key=lambda c: c[:2]):
-            ligne = _LigneApplication(stack, text, niveau, bulle, a_faire=not calme)
+        for calme, _cle, stack, text, niveau, bulle, logiciels in sorted(
+            cartes, key=lambda c: c[:2]
+        ):
+            ligne = _LigneApplication(
+                stack, text, niveau, bulle, a_faire=not calme, logiciels=logiciels,
+                ouverte=self._depliees.get(stack.name, not calme),
+            )
             ligne.demande.connect(self._maj_demandee)
+            ligne.depliee.connect(self._depliees.__setitem__)
             self._liste.addWidget(ligne)
             self._lignes.append(ligne)
+
+        if focus:
+            for ligne in self._lignes:
+                for bouton in ligne.boutons:
+                    if bouton.property("cible") == focus:
+                        bouton.setFocus()
 
         self._compter_onglet("docker", a_faire)
         if a_faire:
@@ -1054,6 +1173,30 @@ class UpdatesPage(QWidget):
             niveau = ""
         self._docker_bandeau.definir_niveau(niveau)
         self._update_actions_enabled()
+
+    def _libelle_image(self, image: str, statut: str) -> str:
+        """Statut d'une image, avec le numéro ou le tag comparé quand il aide."""
+        lib = _MAJ_BADGE.get(statut, _MAJ_BADGE["inconnu"])[0]
+        if statut in _STATUTS_AVEC_NUMERO and image in self._pinned_latest_version:
+            return f"{lib} (dernière : {self._pinned_latest_version[image]})"
+        if statut in _STATUTS_AVEC_CIBLE and (cible := image_tag_latest_cible(image)):
+            return f"{lib} (version comparée : {cible})"
+        return lib
+
+    def _etat_logiciel(self, stack, logiciel, verifie: bool):
+        """(logiciel, texte, niveau, bulle, à mettre à jour) pour sa ligne."""
+        seul = StackInfo(stack.name, "", "", images=[logiciel.image] if logiciel.image else [])
+        statut = stack_update_status(seul, self._digest_cache)
+        texte, niveau = _MAJ_BADGE.get(statut, _MAJ_BADGE["inconnu"])
+        if statut == "inconnu" and (not verifie or not logiciel.image):
+            texte = ""
+        if statut in ("a_jour", "epingle_a_jour") and self._digest_cache_majeure.get(
+            logiciel.image
+        ):
+            texte = f"{texte} · version majeure suivante disponible"
+            niveau = "info"
+        bulle = self._libelle_image(logiciel.image, statut) if verifie else ""
+        return logiciel, texte, niveau, bulle, statut in _STATUTS_A_FAIRE
 
     def _update_summary(self):
         total = len(self._stacks)
@@ -1097,6 +1240,15 @@ class UpdatesPage(QWidget):
 
         preview_lines: list[str] = []
         note = self._update_note(stack.name)
+        # `up -d` démarre ce qui était arrêté : le dire avant.
+        arretes = [
+            l.service for l in logiciels_stack(stack)
+            if not l.running and (not service or l.service == service)
+        ]
+        if arretes:
+            note = "\n".join(filter(None, (
+                note, f"Sera aussi démarré (arrêté pour l'instant) : {', '.join(arretes)}."
+            )))
         if note:
             preview_lines += [f"# {line}" for line in note.splitlines()]
             preview_lines.append("")

@@ -1109,3 +1109,29 @@ def test_selecteur_refuse_un_onglet_masque():
     assert ouverts == [] and remis == [1, 1]
     UpdatesPage._choisir_onglet(page, 2)
     assert ouverts == [2]
+
+
+def test_logiciels_d_une_application_bases_en_dernier():
+    from core.updates import StackContainer, StackInfo, logiciels_stack
+
+    stack = StackInfo(
+        "cloud", "c.yaml", "/x", services=["db", "app", "redis"],
+        containers=[
+            StackContainer("db1", "db", "docker.io/library/Postgres:16-alpine", "running"),
+            StackContainer("app1", "app", "nextcloud:34", "exited"),
+        ],
+        images_services={"redis": "redis:7"},
+    )
+    lus = logiciels_stack(stack)
+    assert [(l.service, l.role, l.running) for l in lus] == [
+        ("app", "", False), ("db", "base de données", True), ("redis", "cache", False),
+    ]
+    assert lus[2].image == "redis:7"
+
+
+def test_images_par_service_d_une_stack_arretee():
+    from core.updates import parse_compose_images_par_service
+
+    sortie = '{"services": {"app": {"image": "a:1"}, "cron": {"image": "a:1"}, "x": {}}}'
+    assert parse_compose_images_par_service(sortie) == {"app": "a:1", "cron": "a:1"}
+    assert parse_compose_images_par_service("pas du json") == {}

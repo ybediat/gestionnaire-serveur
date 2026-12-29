@@ -12,6 +12,15 @@ l'explorateur d'un stockage d'application. Dans ce dernier cas,
 `racine_autorisee` empêche le champ de chemin de sortir du stockage parcouru.
 Pour un parcours, `contenu_propose` porte le texte du bloc, déjà substitué.
 
+Ajouts du 30/12/2026 : numéros de ligne, recherche (Ctrl+F), aller à la ligne
+(Ctrl+G), bouton « Vérifier » (validation sans enregistrer, erreur ramenée à sa
+ligne), « Versions précédentes… » (les copies `.bak`), caractères pièges collés
+depuis une page web, fusion quand le fichier a changé pendant l'édition, et
+« Redémarrer la stack » après l'enregistrement d'un compose ou de son `.env`.
+`ouvrir_editeur` renvoie désormais True si le fichier a été enregistré, et
+accepte `aller_a` (numéro de ligne ou texte à trouver) pour ouvrir au bon
+endroit.
+
 Deux règles de conduite, décidées avec Yannis le 06/09/2026 :
 
 * **on avertit, on ne bloque pas** — l'éditeur est le prolongement de la
@@ -25,20 +34,48 @@ from __future__ import annotations
 
 import posixpath
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QTextCursor
+from PySide6.QtCore import QRect, QSize, Qt, QTimer
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QKeySequence,
+    QPainter,
+    QShortcut,
+    QTextCharFormat,
+    QTextCursor,
+    QTextDocument,
+    QTextFormat,
+)
 from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
     QDialog,
+    QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSplitter,
+    QTextEdit,
     QVBoxLayout,
+    QWidget,
 )
 
-from common_styles import COLORS, apply_button_style_to_widget
+from common_styles import (
+    COLORS,
+    FONT_PT_SM,
+    GAP_SM,
+    PAD_V,
+    PAD_XS,
+    RADIUS_PILL,
+    RADIUS_SM,
+    apply_button_style_to_widget,
+)
 from core.edition_fichier import (
     ErreurEdition,
     LectureFichier,
@@ -47,24 +84,222 @@ from core.edition_fichier import (
     analyser_lecture,
     build_ecriture_cmd,
     build_lecture_cmd,
+    build_redemarrage_stack_cmd,
+    build_verification_cmd,
+    caracteres_pieges,
     chemin_sauvegarde,
     contenu_ecrit,
+    corriger_pieges,
+    date_sauvegarde,
     empreinte,
+    fusionner,
     horodatage,
+    ligne_erreur,
     motif_prudence,
     nom_validateur,
     normaliser,
     resume_diff,
     resume_ecriture,
+    resume_pieges,
+    resume_verification,
+    sauvegardes_recentes_d_abord,
     valider_chemin,
 )
 from ui.helpers import adapter_dialogue_ecran, confirm_action, preparer_sudo, show_error
 
 
+# Police à chasse fixe posée dans la feuille de style : le thème impose sa
+# police à tous les widgets, un simple `setFont` serait écrasé (même constat
+# que `ui/explications.py`) et l'indentation d'un YAML deviendrait illisible.
+_POLICE_CODE = (
+    "font-family:'Consolas', 'Cascadia Mono', 'DejaVu Sans Mono', 'Courier New', "
+    f"monospace; font-size:{FONT_PT_SM}px;"
+)
+
+
+def _unites_utf16(texte: str) -> int:
+    """Longueur de `texte` comptée comme Qt la compte (unités UTF-16)."""
+    return len(texte.encode("utf-16-le")) // 2
+
+
+def _couleur(nom: str, alpha: int = 255) -> QColor:
+    couleur = QColor(COLORS[nom])
+    couleur.setAlpha(alpha)
+    return couleur
+
+
+class _MargeNumeros(QWidget):
+    """Colonne des numéros de ligne, peinte par la zone d'édition."""
+
+    def __init__(self, zone: "_ZoneEdition"):
+        super().__init__(zone)
+        self._zone = zone
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - API Qt
+        return QSize(self._zone.largeur_marge(), 0)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - API Qt
+        self._zone.peindre_marge(event)
+
+
 class _ZoneEdition(QPlainTextEdit):
-    """Zone de texte avec indentation de type éditeur de code."""
+    """Zone de texte avec indentation de type éditeur de code.
+
+    Numéros de ligne dans une marge, ligne courante surlignée, et des
+    « surlignages nommés » (ligne visée, ligne en erreur, caractères pièges,
+    résultat de recherche) posés en `extraSelections` : chacun se remplace sans
+    effacer les autres.
+    """
 
     LARGEUR_INDENTATION = 4
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._surlignages: dict[str, list] = {}
+        self._marge = _MargeNumeros(self)
+        self.blockCountChanged.connect(self._maj_largeur_marge)
+        self.updateRequest.connect(self._maj_marge)
+        self.cursorPositionChanged.connect(self._poser_surlignages)
+        self._maj_largeur_marge()
+        self._poser_surlignages()
+
+    # -------------------------------------------------- texte exact
+    def texte(self) -> str:
+        """Le texte EXACT de la zone.
+
+        `toPlainText()` remplace en silence les espaces insécables par des
+        espaces ordinaires : un fichier qui en contient paraissait modifié dès
+        l'ouverture, et l'enregistrement les changeait sans le dire. Le texte
+        brut garde chaque caractère ; seuls les séparateurs de paragraphe de Qt
+        redeviennent des sauts de ligne.
+        """
+        return (
+            self.document().toRawText()
+            .replace("\u2029", "\n")
+            .replace("\u2028", "\n")
+        )
+
+    def remplacer_tout(self, texte: str) -> None:
+        """Remplace le contenu en restant annulable (Ctrl+Z), contrairement
+        à `setPlainText` qui vide l'historique d'annulation."""
+        curseur = QTextCursor(self.document())
+        curseur.beginEditBlock()
+        curseur.select(QTextCursor.Document)
+        curseur.insertText(texte)
+        curseur.endEditBlock()
+
+    # -------------------------------------------------- numéros de ligne
+    def largeur_marge(self) -> int:
+        chiffres = max(2, len(str(max(1, self.blockCount()))))
+        return self.fontMetrics().horizontalAdvance("9") * chiffres + 2 * PAD_XS + GAP_SM
+
+    def _maj_largeur_marge(self, *_args) -> None:
+        self.setViewportMargins(self.largeur_marge(), 0, 0, 0)
+
+    def _maj_marge(self, rect, dy) -> None:
+        if dy:
+            self._marge.scroll(0, dy)
+        else:
+            self._marge.update(0, rect.y(), self._marge.width(), rect.height())
+        if rect.contains(self.viewport().rect()):
+            self._maj_largeur_marge()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - API Qt
+        super().resizeEvent(event)
+        cadre = self.contentsRect()
+        self._marge.setGeometry(
+            QRect(cadre.left(), cadre.top(), self.largeur_marge(), cadre.height())
+        )
+
+    def peindre_marge(self, event) -> None:
+        peintre = QPainter(self._marge)
+        peintre.fillRect(event.rect(), _couleur("bg_alt"))
+        peintre.setFont(self.font())
+        courant = self.textCursor().blockNumber()
+        bloc = self.firstVisibleBlock()
+        haut = round(
+            self.blockBoundingGeometry(bloc).translated(self.contentOffset()).top()
+        )
+        bas = haut + round(self.blockBoundingRect(bloc).height())
+        hauteur = self.fontMetrics().height()
+        while bloc.isValid() and haut <= event.rect().bottom():
+            if bloc.isVisible() and bas >= event.rect().top():
+                peintre.setPen(_couleur(
+                    "text_primary" if bloc.blockNumber() == courant else "text_secondary"
+                ))
+                peintre.drawText(
+                    0, haut, self._marge.width() - PAD_XS - GAP_SM // 2, hauteur,
+                    Qt.AlignRight, str(bloc.blockNumber() + 1),
+                )
+            bloc = bloc.next()
+            haut = bas
+            bas = haut + round(self.blockBoundingRect(bloc).height())
+        peintre.end()
+
+    # -------------------------------------------------- surlignages
+    def surligner(self, cle: str, selections: list) -> None:
+        """Remplace le surlignage nommé `cle` (liste vide = l'effacer)."""
+        if selections:
+            self._surlignages[cle] = selections
+        else:
+            self._surlignages.pop(cle, None)
+        self._poser_surlignages()
+
+    def selection_ligne(self, numero: int, couleur: QColor):
+        """Surlignage pleine largeur de la ligne `numero` (à partir de 0)."""
+        bloc = self.document().findBlockByNumber(numero)
+        if not bloc.isValid():
+            return None
+        selection = QTextEdit.ExtraSelection()
+        selection.format.setBackground(couleur)
+        selection.format.setProperty(QTextFormat.FullWidthSelection, True)
+        selection.cursor = QTextCursor(bloc)
+        return selection
+
+    def selection_caracteres(self, numero: int, colonne: int, longueur: int,
+                             fmt: QTextCharFormat):
+        """Surlignage de `longueur` caractères Python à partir de `colonne`."""
+        bloc = self.document().findBlockByNumber(numero)
+        if not bloc.isValid():
+            return None
+        texte = bloc.text()
+        debut = bloc.position() + _unites_utf16(texte[:colonne])
+        fin = bloc.position() + _unites_utf16(texte[:colonne + longueur])
+        curseur = QTextCursor(self.document())
+        curseur.setPosition(debut)
+        curseur.setPosition(max(fin, debut + 1), QTextCursor.KeepAnchor)
+        selection = QTextEdit.ExtraSelection()
+        selection.format = fmt
+        selection.cursor = curseur
+        return selection
+
+    def _poser_surlignages(self) -> None:
+        selections = []
+        if not self.isReadOnly() and self.isEnabled():
+            ligne = self.selection_ligne(
+                self.textCursor().blockNumber(), _couleur("primary_soft", 90)
+            )
+            if ligne is not None:
+                selections.append(ligne)
+        # Ordre de pose = ordre de priorité à l'affichage : le dernier gagne.
+        for cle in ("cible", "erreur", "pieges", "recherche"):
+            selections.extend(self._surlignages.get(cle, ()))
+        self.setExtraSelections(selections)
+
+    def aller_a_ligne(self, numero: int, cle: str = "", couleur: QColor | None = None,
+                      colonne: int = 0) -> bool:
+        """Place le curseur sur la ligne `numero` (à partir de 0) et la centre."""
+        bloc = self.document().findBlockByNumber(numero)
+        if not bloc.isValid():
+            return False
+        curseur = QTextCursor(bloc)
+        curseur.setPosition(bloc.position() + _unites_utf16(bloc.text()[:colonne]))
+        self.setTextCursor(curseur)
+        self.centerCursor()
+        if cle:
+            selection = self.selection_ligne(numero, couleur or _couleur("primary_soft"))
+            self.surligner(cle, [selection] if selection is not None else [])
+        return True
 
     @staticmethod
     def _desindenter_ligne(texte: str) -> str:
@@ -170,6 +405,314 @@ class _ZoneEdition(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
+class _BarreRecherche(QFrame):
+    """Rechercher / remplacer dans la zone (Ctrl+F, F3, Échap pour fermer)."""
+
+    def __init__(self, zone: _ZoneEdition, parent=None):
+        super().__init__(parent)
+        self._zone = zone
+        self.setObjectName("barreRecherche")
+        self.setStyleSheet(
+            f"QFrame#barreRecherche {{ border:1px solid {COLORS['border']}; "
+            f"border-radius:{RADIUS_SM}px; background:{COLORS['bg_alt']}; }}"
+        )
+        ligne = QHBoxLayout(self)
+        ligne.setContentsMargins(PAD_XS, PAD_XS, PAD_XS, PAD_XS)
+        ligne.setSpacing(GAP_SM)
+
+        self.champ = QLineEdit(self)
+        self.champ.setPlaceholderText("Rechercher")
+        self.champ.setClearButtonEnabled(True)
+        self.champ.returnPressed.connect(lambda: self.chercher())
+        self.champ.textChanged.connect(self._effacer_bilan)
+        ligne.addWidget(self.champ, 2)
+
+        precedent = QPushButton("Précédent", self)
+        apply_button_style_to_widget(precedent, "subtle")
+        precedent.setToolTip("Occurrence précédente (Maj+F3)")
+        precedent.clicked.connect(lambda: self.chercher(arriere=True))
+        ligne.addWidget(precedent)
+        suivant = QPushButton("Suivant", self)
+        apply_button_style_to_widget(suivant, "subtle")
+        suivant.setToolTip("Occurrence suivante (Entrée ou F3)")
+        suivant.clicked.connect(lambda: self.chercher())
+        ligne.addWidget(suivant)
+
+        self.remplacement = QLineEdit(self)
+        self.remplacement.setPlaceholderText("Remplacer par")
+        self.remplacement.returnPressed.connect(self.remplacer)
+        ligne.addWidget(self.remplacement, 2)
+        self._btn_remplacer = QPushButton("Remplacer", self)
+        apply_button_style_to_widget(self._btn_remplacer, "subtle")
+        self._btn_remplacer.setToolTip(
+            "Remplace l'occurrence sélectionnée puis passe à la suivante."
+        )
+        self._btn_remplacer.clicked.connect(self.remplacer)
+        ligne.addWidget(self._btn_remplacer)
+        self._btn_tout = QPushButton("Tout remplacer", self)
+        apply_button_style_to_widget(self._btn_tout, "subtle")
+        self._btn_tout.setToolTip(
+            "Remplace toutes les occurrences en une fois (Ctrl+Z annule)."
+        )
+        self._btn_tout.clicked.connect(self.tout_remplacer)
+        ligne.addWidget(self._btn_tout)
+
+        self.casse = QCheckBox("Respecter la casse", self)
+        self.casse.setToolTip("Sans cette case, « Image » trouve aussi « image ».")
+        ligne.addWidget(self.casse)
+
+        self._bilan = QLabel(self)
+        self._bilan.setStyleSheet(
+            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px;"
+        )
+        ligne.addWidget(self._bilan)
+
+        fermer = QPushButton("✕", self)
+        apply_button_style_to_widget(fermer, "subtle")
+        fermer.setToolTip("Fermer la recherche (Échap)")
+        fermer.setAccessibleName("Fermer la recherche")
+        fermer.clicked.connect(self.fermer)
+        ligne.addWidget(fermer)
+
+        echap = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        echap.setContext(Qt.WidgetWithChildrenShortcut)
+        echap.activated.connect(self.fermer)
+
+    def _drapeaux(self, arriere: bool = False):
+        drapeaux = QTextDocument.FindFlag(0)
+        if self.casse.isChecked():
+            drapeaux |= QTextDocument.FindCaseSensitively
+        if arriere:
+            drapeaux |= QTextDocument.FindBackward
+        return drapeaux
+
+    def _effacer_bilan(self, *_args) -> None:
+        self._bilan.setText("")
+        self._zone.surligner("recherche", [])
+
+    def ouvrir(self) -> None:
+        selection = self._zone.textCursor().selectedText()
+        if selection and "\u2029" not in selection:
+            self.champ.setText(selection)
+        self.setVisible(True)
+        self.champ.setFocus()
+        self.champ.selectAll()
+
+    def fermer(self) -> None:
+        self._zone.surligner("recherche", [])
+        self.setVisible(False)
+        self._zone.setFocus()
+
+    def chercher(self, arriere: bool = False) -> bool:
+        """Occurrence suivante (ou précédente), en repartant du début au bout."""
+        texte = self.champ.text()
+        if not texte:
+            return False
+        drapeaux = self._drapeaux(arriere)
+        if not self._zone.find(texte, drapeaux):
+            curseur = self._zone.textCursor()
+            curseur.movePosition(QTextCursor.End if arriere else QTextCursor.Start)
+            self._zone.setTextCursor(curseur)
+            if not self._zone.find(texte, drapeaux):
+                self._bilan.setText("Introuvable")
+                self._zone.surligner("recherche", [])
+                return False
+            self._bilan.setText("Reprise depuis la fin" if arriere else "Reprise depuis le début")
+        else:
+            self._bilan.setText("")
+        self._surligner_toutes(texte)
+        return True
+
+    def _surligner_toutes(self, texte: str) -> None:
+        fmt = QTextCharFormat()
+        fmt.setBackground(_couleur("warning_soft"))
+        selections = []
+        curseur = QTextCursor(self._zone.document())
+        while True:
+            curseur = self._zone.document().find(texte, curseur, self._drapeaux())
+            if curseur.isNull() or len(selections) >= 500:
+                break
+            selection = QTextEdit.ExtraSelection()
+            selection.format = fmt
+            selection.cursor = QTextCursor(curseur)
+            selections.append(selection)
+        self._zone.surligner("recherche", selections)
+
+    def _selection_correspond(self) -> bool:
+        choisi = self._zone.textCursor().selectedText()
+        cherche = self.champ.text()
+        if self.casse.isChecked():
+            return choisi == cherche
+        return choisi.casefold() == cherche.casefold()
+
+    def remplacer(self) -> None:
+        if self._zone.isReadOnly() or not self.champ.text():
+            return
+        if self._selection_correspond():
+            self._zone.textCursor().insertText(self.remplacement.text())
+        self.chercher()
+
+    def tout_remplacer(self) -> int:
+        texte = self.champ.text()
+        if self._zone.isReadOnly() or not texte:
+            return 0
+        document = self._zone.document()
+        edition = QTextCursor(document)
+        edition.beginEditBlock()
+        nombre = 0
+        curseur = QTextCursor(document)
+        while True:
+            curseur = document.find(texte, curseur, self._drapeaux())
+            if curseur.isNull():
+                break
+            curseur.insertText(self.remplacement.text())
+            nombre += 1
+        edition.endEditBlock()
+        self._zone.surligner("recherche", [])
+        self._bilan.setText(
+            f"{nombre} remplacement(s)" if nombre else "Introuvable"
+        )
+        return nombre
+
+
+class _DialogueVersions(QDialog):
+    """Les copies `.bak` du fichier : les comparer, en reprendre une.
+
+    Lecture seule : « Reprendre cette version » remet son texte dans l'éditeur,
+    rien n'est écrit. L'enregistrement passe ensuite par le chemin habituel
+    (diff, confirmation, nouvelle copie de sécurité de la version actuelle).
+    """
+
+    def __init__(self, parent, ssh, sauvegardes, texte_actuel: str,
+                 sudo: bool = False, racine_autorisee: str = ""):
+        super().__init__(parent)
+        self._ssh = ssh
+        self._texte_actuel = texte_actuel
+        self._sudo = sudo
+        self._racine = racine_autorisee
+        self._contenus: dict[str, str] = {}
+        self._en_cours = ""
+        self.contenu_choisi: str | None = None
+
+        self.setWindowTitle("Versions précédentes")
+        self.setModal(True)
+        self.setSizeGripEnabled(True)
+        adapter_dialogue_ecran(self, 820, 520, largeur_min=420, hauteur_min=300)
+
+        layout = QVBoxLayout(self)
+        aide = QLabel(
+            "Chaque enregistrement garde une copie de la version remplacée. "
+            "Choisissez-en une pour voir ce qui la sépare du texte affiché dans "
+            "l'éditeur : « - » ce que vous avez maintenant, « + » ce que cette "
+            "version contenait."
+        )
+        aide.setWordWrap(True)
+        aide.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        layout.addWidget(aide)
+
+        separation = QSplitter(Qt.Horizontal, self)
+        self._liste = QListWidget(separation)
+        for chemin in sauvegardes_recentes_d_abord(sauvegardes):
+            element = QListWidgetItem(date_sauvegarde(chemin) or chemin)
+            element.setData(Qt.UserRole, chemin)
+            element.setToolTip(chemin)
+            self._liste.addItem(element)
+        self._liste.currentItemChanged.connect(self._choisir)
+        self._diff = QPlainTextEdit(separation)
+        self._diff.setReadOnly(True)
+        self._diff.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self._diff.setFont(QFont("Consolas", 10))
+        self._diff.setStyleSheet(f"QPlainTextEdit {{ {_POLICE_CODE} }}")
+        separation.addWidget(self._liste)
+        separation.addWidget(self._diff)
+        separation.setStretchFactor(1, 3)
+        layout.addWidget(separation, 1)
+
+        self._etat = QLabel(self)
+        self._etat.setWordWrap(True)
+        self._etat.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        layout.addWidget(self._etat)
+
+        bas = QHBoxLayout()
+        bas.addStretch(1)
+        self._btn_reprendre = QPushButton("Reprendre cette version dans l'éditeur", self)
+        apply_button_style_to_widget(self._btn_reprendre, "primary")
+        self._btn_reprendre.setToolTip(
+            "Remplace le texte de l'éditeur par cette version. Rien n'est écrit "
+            "sur le serveur avant « Enregistrer »."
+        )
+        self._btn_reprendre.setEnabled(False)
+        self._btn_reprendre.clicked.connect(self._reprendre)
+        bas.addWidget(self._btn_reprendre)
+        fermer = QPushButton("Fermer", self)
+        apply_button_style_to_widget(fermer, "secondary")
+        fermer.clicked.connect(self.reject)
+        bas.addWidget(fermer)
+        layout.addLayout(bas)
+
+        if self._liste.count():
+            self._liste.setCurrentRow(0)
+        else:
+            self._etat.setText("Aucune copie trouvée à côté de ce fichier.")
+
+    def _choisir(self, element, _precedent=None) -> None:
+        self._btn_reprendre.setEnabled(False)
+        if element is None:
+            return
+        chemin = element.data(Qt.UserRole)
+        if chemin in self._contenus:
+            self._afficher(chemin)
+            return
+        try:
+            cmd = build_lecture_cmd(chemin, sudo=self._sudo,
+                                    racine_autorisee=self._racine)
+        except ErreurEdition as exc:
+            self._etat.setText(str(exc))
+            return
+        entree = None
+        if self._sudo:
+            cmd, entree = preparer_sudo(self, cmd, self._ssh)
+            if cmd is None:
+                return
+        self._en_cours = chemin
+        self._diff.setPlainText("")
+        self._etat.setText(f"Lecture de la version du {date_sauvegarde(chemin)}…")
+        self._ssh.run_async(
+            cmd, lambda r, c=chemin: self._apres_lecture(r, c),
+            input_data=entree, resume=f"lecture de {chemin}",
+        )
+
+    def _apres_lecture(self, resultat, chemin: str) -> None:
+        if chemin != self._en_cours:
+            return  # une autre version a été choisie entre-temps
+        lecture = analyser_lecture(resultat.stdout if resultat.exit_code == 0 else "")
+        if lecture.etat != "ok" or lecture.binaire or lecture.encodage_douteux:
+            self._etat.setText("Cette copie n'a pas pu être lue.")
+            return
+        self._contenus[chemin] = normaliser(lecture.contenu)[0]
+        self._afficher(chemin)
+
+    def _afficher(self, chemin: str) -> None:
+        contenu = self._contenus[chemin]
+        identique = contenu_ecrit(contenu) == contenu_ecrit(self._texte_actuel)
+        self._diff.setPlainText(
+            "(identique au texte affiché dans l'éditeur)" if identique
+            else resume_diff(self._texte_actuel, contenu, limite=400)
+        )
+        self._etat.setText(f"Version du {date_sauvegarde(chemin)} — {chemin}")
+        self._btn_reprendre.setEnabled(not identique)
+
+    def _reprendre(self) -> None:
+        element = self._liste.currentItem()
+        if element is None:
+            return
+        chemin = element.data(Qt.UserRole)
+        if chemin not in self._contenus:
+            return
+        self.contenu_choisi = self._contenus[chemin]
+        self.accept()
+
+
 class EditeurFichier(QDialog):
     """Ouvre, modifie et réécrit un fichier texte du serveur."""
 
@@ -181,9 +724,13 @@ class EditeurFichier(QDialog):
         contenu_propose: str = "",
         services=None,
         racine_autorisee: str = "",
+        aller_a: int | str | None = None,
     ):
         super().__init__(parent)
         self._ssh = ssh
+        # Où poser le curseur à la première ouverture : numéro de ligne (à
+        # partir de 1) ou texte à trouver (ex. « image: vaultwarden/server »).
+        self._aller_a = aller_a
         self._services = services
         self._contenu_propose = contenu_propose or ""
         self._racine_autorisee = (
@@ -201,10 +748,14 @@ class EditeurFichier(QDialog):
         self._dossier_inscriptible = False
         self._proprietaire = True
         self._nb_sauvegardes = 0
+        self._sauvegardes: list[str] = []
         self._nb_liens = 1
         self._validateur = ""
         self._validateur_disponible = False
         self._charge = False
+        # Au moins un enregistrement réussi pendant cette ouverture : c'est ce
+        # que `ouvrir_editeur` renvoie à la page qui a ouvert l'éditeur.
+        self.a_enregistre = False
         self._busy = False
         self._operation_id = 0
         self._titre_base = "Éditer un fichier du serveur"
@@ -275,23 +826,88 @@ class EditeurFichier(QDialog):
         )
         layout.addWidget(self._prudence)
 
-        self._zone = _ZoneEdition()
+        # Caractères pièges (espaces insécables, guillemets typographiques…) :
+        # signalés sous le chemin, corrigés d'un clic, jamais en douce.
+        self._bandeau_pieges = QFrame(self)
+        self._bandeau_pieges.setObjectName("bandeauPieges")
+        self._bandeau_pieges.setStyleSheet(
+            f"QFrame#bandeauPieges {{ border:1px solid {COLORS['warning']}; "
+            f"border-radius:{RADIUS_SM}px; background:{COLORS['warning_soft']}; }}"
+        )
+        ligne_pieges = QHBoxLayout(self._bandeau_pieges)
+        ligne_pieges.setContentsMargins(PAD_XS * 2, PAD_XS, PAD_XS, PAD_XS)
+        self._texte_pieges = QLabel(self._bandeau_pieges)
+        self._texte_pieges.setWordWrap(True)
+        self._texte_pieges.setStyleSheet(f"color:{COLORS['text_primary']};")
+        ligne_pieges.addWidget(self._texte_pieges, 1)
+        self._btn_pieges = QPushButton("Corriger", self._bandeau_pieges)
+        apply_button_style_to_widget(self._btn_pieges, "warning")
+        self._btn_pieges.setToolTip(
+            "Remplace ces caractères par leur équivalent simple (espace, ' ou \", "
+            "-) dans l'éditeur. Ctrl+Z annule ; rien n'est écrit avant « Enregistrer »."
+        )
+        self._btn_pieges.clicked.connect(self._corriger_pieges)
+        ligne_pieges.addWidget(self._btn_pieges)
+        layout.addWidget(self._bandeau_pieges)
+        self._bandeau_pieges.setVisible(False)
+        self._pieges = []
+        self._minuterie_pieges = QTimer(self)
+        self._minuterie_pieges.setSingleShot(True)
+        self._minuterie_pieges.setInterval(300)
+        self._minuterie_pieges.timeout.connect(self._actualiser_pieges)
+
+        self._zone = _ZoneEdition(self)
         self._zone.setFont(QFont("Consolas", 10))
         self._zone.setLineWrapMode(QPlainTextEdit.NoWrap)
         self._zone.setTabChangesFocus(False)
         self._zone.setEnabled(False)
         self._zone.textChanged.connect(self._actualiser_commandes)
+        self._zone.textChanged.connect(self._texte_modifie)
         self._zone.setStyleSheet(
-            f"QPlainTextEdit {{ background:{COLORS['card_bg']}; "
+            f"QPlainTextEdit {{ {_POLICE_CODE} background:{COLORS['card_bg']}; "
             f"color:{COLORS['text_primary']}; border:1px solid {COLORS['border']}; "
-            "border-radius:6px; padding:6px; }"
+            f"border-radius:{RADIUS_SM}px; padding:{PAD_V}px; }}"
         )
         layout.addWidget(self._zone, 1)
+
+        self._recherche = _BarreRecherche(self._zone, self)
+        layout.addWidget(self._recherche)
+        self._recherche.setVisible(False)
+
+        # Raccourcis du dialogue (le bouton Enregistrer porte déjà Ctrl+S).
+        for touches, action in (
+            (QKeySequence.Find, self._ouvrir_recherche),
+            (QKeySequence("Ctrl+H"), self._ouvrir_recherche),
+            (QKeySequence("F3"), lambda: self._recherche_suivante(False)),
+            (QKeySequence("Shift+F3"), lambda: self._recherche_suivante(True)),
+            (QKeySequence("Ctrl+G"), self._demander_ligne),
+        ):
+            raccourci = QShortcut(touches, self)
+            raccourci.activated.connect(action)
 
         bas = QHBoxLayout()
         self._badge_validateur = QLabel()
         self._badge_validateur.setVisible(False)
         bas.addWidget(self._badge_validateur)
+
+        self._btn_verifier = QPushButton("Vérifier")
+        apply_button_style_to_widget(self._btn_verifier, "secondary")
+        self._btn_verifier.setToolTip(
+            "Fait contrôler le texte affiché par le serveur, sans rien enregistrer."
+        )
+        self._btn_verifier.setVisible(False)
+        self._btn_verifier.clicked.connect(lambda: self._verifier())
+        bas.addWidget(self._btn_verifier)
+
+        self._btn_versions = QPushButton("Versions précédentes…")
+        apply_button_style_to_widget(self._btn_versions, "secondary")
+        self._btn_versions.setToolTip(
+            "Compare le texte avec les copies gardées à chaque enregistrement, "
+            "et permet d'en reprendre une."
+        )
+        self._btn_versions.setVisible(False)
+        self._btn_versions.clicked.connect(self._ouvrir_versions)
+        bas.addWidget(self._btn_versions)
 
         self._btn_proposer = QPushButton("Insérer le contenu proposé")
         apply_button_style_to_widget(self._btn_proposer, "secondary")
@@ -302,6 +918,17 @@ class EditeurFichier(QDialog):
         self._btn_proposer.clicked.connect(self._inserer_proposition)
         bas.addWidget(self._btn_proposer)
         bas.addStretch(1)
+
+        self._btn_appliquer = QPushButton("Redémarrer la stack")
+        apply_button_style_to_widget(self._btn_appliquer, "success")
+        self._btn_appliquer.setToolTip(
+            "Applique le fichier enregistré : « docker compose up -d » dans son "
+            "dossier. Seuls les conteneurs dont la configuration a changé sont "
+            "recréés ; une nouvelle image est téléchargée si besoin."
+        )
+        self._btn_appliquer.setVisible(False)
+        self._btn_appliquer.clicked.connect(self._redemarrer_stack)
+        bas.addWidget(self._btn_appliquer)
 
         self._btn_enregistrer = QPushButton("Enregistrer")
         apply_button_style_to_widget(self._btn_enregistrer, "primary")
@@ -349,15 +976,16 @@ class EditeurFichier(QDialog):
         self._badge_validateur.setText(texte)
         self._badge_validateur.setToolTip(aide)
         self._badge_validateur.setStyleSheet(
-            f"color:{couleur}; border:1px solid {couleur}; border-radius:9px; "
-            "padding:3px 8px; font-weight:600;"
+            f"color:{couleur}; border:1px solid {couleur}; "
+            f"border-radius:{RADIUS_PILL}px; padding:{PAD_XS // 2}px {GAP_SM}px; "
+            "font-weight:600;"
         )
         self._badge_validateur.setVisible(True)
 
     def _est_modifie(self) -> bool:
         if not self._charge:
             return False
-        contenu, _ = normaliser(self._zone.toPlainText())
+        contenu, _ = normaliser(self._zone.texte())
         return contenu_ecrit(contenu) != contenu_ecrit(self._reference)
 
     def _chemin_affiche_est_ouvert(self) -> bool:
@@ -374,6 +1002,17 @@ class EditeurFichier(QDialog):
         self._btn_ouvrir.setEnabled(not self._busy)
         self._btn_fermer.setEnabled(not self._busy)
         self._btn_proposer.setEnabled(not self._busy)
+        self._btn_verifier.setVisible(
+            self._charge and bool(self._validateur) and self._validateur_disponible
+        )
+        self._btn_verifier.setEnabled(
+            not self._busy and self._chemin_affiche_est_ouvert()
+        )
+        self._btn_versions.setVisible(self._charge and bool(self._sauvegardes))
+        self._btn_versions.setEnabled(not self._busy)
+        self._btn_appliquer.setEnabled(
+            not self._busy and not modifie and self._chemin_affiche_est_ouvert()
+        )
         self._btn_enregistrer.setEnabled(
             not self._busy
             and self._charge
@@ -590,6 +1229,7 @@ class EditeurFichier(QDialog):
         self._dossier_inscriptible = lecture.inscriptible
         self._proprietaire = True
         self._nb_sauvegardes = 0
+        self._sauvegardes = []
         self._nb_liens = 1
         self._validateur = lecture.validateur
         self._validateur_disponible = lecture.validateur_disponible
@@ -605,18 +1245,25 @@ class EditeurFichier(QDialog):
                 "avec les droits du dossier qui l'accueille."
             )
 
-    def _ouvrir_existant(self, lecture: LectureFichier) -> None:
-        contenu, avait_crlf = normaliser(lecture.contenu)
+    def _adopter_lecture(self, lecture: LectureFichier, contenu: str) -> None:
+        """Retient l'état du fichier tel que le serveur vient de le décrire
+        (sans toucher au texte affiché)."""
         self._existait = True
         self._sha = lecture.sha
         self._reference = contenu
         self._dossier_inscriptible = lecture.dossier_inscriptible
         self._proprietaire = lecture.proprietaire
         self._nb_sauvegardes = lecture.nb_sauvegardes
+        self._sauvegardes = list(lecture.sauvegardes)
         self._nb_liens = lecture.nb_liens
         self._validateur = lecture.validateur
         self._validateur_disponible = lecture.validateur_disponible
+
+    def _ouvrir_existant(self, lecture: LectureFichier) -> None:
+        contenu, avait_crlf = normaliser(lecture.contenu)
+        self._adopter_lecture(lecture, contenu)
         self._installer_contenu(contenu)
+        self._aller_a_cible()
         # Le contenu proposé ne s'impose jamais à un fichier qui existe : on
         # offre le geste, on ne le fait pas.
         self._btn_proposer.setVisible(bool(self._contenu_propose))
@@ -645,8 +1292,10 @@ class EditeurFichier(QDialog):
 
     def _installer_contenu(self, contenu: str) -> None:
         self._charge = True
+        self._btn_appliquer.setVisible(False)
         self._zone.setPlainText(contenu)
         self._zone.setEnabled(True)
+        self._actualiser_pieges()
         self._actualiser_prudence()
         self._actualiser_badge_validateur()
         self._actualiser_commandes()
@@ -676,7 +1325,7 @@ class EditeurFichier(QDialog):
             self._contenu_propose,
         ):
             return
-        self._zone.setPlainText(self._contenu_propose)
+        self._zone.remplacer_tout(self._contenu_propose)
 
     def _proposer_root(self, motif: str) -> None:
         """Propose de recommencer la lecture avec les droits root."""
@@ -707,7 +1356,7 @@ class EditeurFichier(QDialog):
             )
             return
         contenu, avait_crlf = normaliser(
-            self._zone.toPlainText() if contenu_impose is None else contenu_impose
+            self._zone.texte() if contenu_impose is None else contenu_impose
         )
         if contenu_ecrit(contenu) == contenu_ecrit(self._reference):
             QMessageBox.information(
@@ -844,10 +1493,25 @@ class EditeurFichier(QDialog):
                 + int(sauvegarde_creee)
                 - bilan.sauvegardes_supprimees,
             )
+            # Même rotation que le script : les plus anciennes partent d'abord.
+            if bilan.sauvegarde:
+                self._sauvegardes.append(bilan.sauvegarde)
+            if bilan.sauvegardes_supprimees:
+                self._sauvegardes = sauvegardes_recentes_d_abord(self._sauvegardes)[
+                    : max(0, len(self._sauvegardes) - bilan.sauvegardes_supprimees)
+                ]
+            self.a_enregistre = True
+            self._zone.surligner("erreur", [])
             self._btn_proposer.setVisible(bool(self._contenu_propose))
             detail = (
                 f" Sauvegarde : {bilan.sauvegarde}." if bilan.sauvegarde else ""
             )
+            if self._est_fichier_de_stack():
+                self._btn_appliquer.setVisible(True)
+                detail += (
+                    " Les conteneurs tournent encore avec l'ancienne "
+                    "configuration : « Redémarrer la stack » l'applique."
+                )
             self._dire(f"{self._chemin} enregistré.{detail}")
             self._actualiser_prudence()
             self._actualiser_badge_validateur()
@@ -876,6 +1540,9 @@ class EditeurFichier(QDialog):
                 f"{nom} refuse cette configuration. Le fichier actuel n'a pas "
                 "été remplacé.\n\n"
             )
+            ligne = self._marquer_ligne_erreur(echec_validation.validateur, details)
+            if ligne:
+                message += f"L'erreur porte sur la ligne {ligne}, surlignée dans l'éditeur.\n\n"
             if details:
                 message += f"Détail du contrôle :\n{details[:2000]}\n\n"
             message += "Enregistrer quand même, sans refaire la validation ?"
@@ -896,12 +1563,10 @@ class EditeurFichier(QDialog):
                 self._dire("Configuration à corriger — rien n'a été écrit.")
             return
         if "CHANGE|" in erreur:
-            show_error(
-                self, "Le fichier a changé entre-temps",
-                f"{self._chemin} n'est plus celui qui a été ouvert : quelqu'un — "
-                "ou quelque chose — l'a modifié depuis. Rien n'a été écrit. "
-                "Rouvrez-le pour repartir de son contenu actuel.",
-            )
+            # Rien n'a été écrit. Au lieu de « rouvrez-le » (qui jetait le texte
+            # modifié), on relit la version du serveur et on y reporte les
+            # changements de l'utilisateur.
+            self._resoudre_changement(contenu)
             return
         if "ERREUR|dossier absent" in erreur:
             show_error(
@@ -963,6 +1628,390 @@ class EditeurFichier(QDialog):
             "Fichier", f"Fichier modifié : {self._chemin}", "reussite", detail,
         )
 
+    # ------------------------------------------------- aides à l'édition
+    def _texte_modifie(self) -> None:
+        # La ligne visée / en erreur ne vaut que pour le texte d'alors.
+        self._zone.surligner("cible", [])
+        self._zone.surligner("erreur", [])
+        self._minuterie_pieges.start()
+
+    def _actualiser_pieges(self) -> None:
+        if not self._charge:
+            self._pieges = []
+            self._zone.surligner("pieges", [])
+            self._bandeau_pieges.setVisible(False)
+            return
+        self._pieges = caracteres_pieges(self._zone.texte(), self._chemin)
+        fmt = QTextCharFormat()
+        fmt.setBackground(_couleur("warning_soft"))
+        fmt.setUnderlineStyle(QTextCharFormat.WaveUnderline)
+        fmt.setUnderlineColor(_couleur("warning"))
+        selections = [
+            sel for sel in (
+                self._zone.selection_caracteres(p.ligne, p.colonne, p.longueur, fmt)
+                for p in self._pieges[:500]
+            ) if sel is not None
+        ]
+        self._zone.surligner("pieges", selections)
+        if self._pieges:
+            self._texte_pieges.setText(
+                "⚠ Caractères pièges, souvent collés depuis une page web : "
+                f"{resume_pieges(self._pieges)}. Ils sont invisibles ou "
+                "ressemblent à s'y méprendre au bon caractère, mais un programme "
+                "ne les comprend pas."
+            )
+        self._bandeau_pieges.setVisible(bool(self._pieges))
+
+    def _corriger_pieges(self) -> None:
+        if self._zone.isReadOnly() or not self._pieges:
+            return
+        ligne = self._zone.textCursor().blockNumber()
+        self._zone.remplacer_tout(corriger_pieges(self._zone.texte(), self._chemin))
+        self._zone.aller_a_ligne(ligne)
+        self._actualiser_pieges()
+        self._dire(
+            "Caractères pièges remplacés dans l'éditeur. Relisez, puis enregistrez "
+            "(Ctrl+Z annule)."
+        )
+
+    def _aller_a_cible(self) -> None:
+        """Pose le curseur sur `aller_a`, une seule fois (première ouverture)."""
+        cible, self._aller_a = self._aller_a, None
+        if cible is None or cible == "":
+            return
+        lignes = self._zone.texte().split("\n")
+        if isinstance(cible, int):
+            numero, colonne = cible - 1, 0
+        else:
+            # Recherche normalisée : casse, espaces insécables et espaces en
+            # trop ne doivent pas faire rater la ligne.
+            def norm(texte: str) -> str:
+                return " ".join(
+                    texte.replace("\u00a0", " ").replace("\u202f", " ").split()
+                ).casefold()
+
+            aiguille = norm(str(cible))
+            numero, colonne = -1, 0
+            for index, ligne in enumerate(lignes):
+                if aiguille and aiguille in norm(ligne):
+                    numero = index
+                    colonne = len(ligne) - len(ligne.lstrip())
+                    break
+        if 0 <= numero < len(lignes):
+            self._zone.aller_a_ligne(numero, "cible", _couleur("primary_soft"), colonne)
+            self._zone.setFocus()
+
+    def _marquer_ligne_erreur(self, validateur: str, sortie: str) -> int | None:
+        """Surligne la ligne citée par le validateur ; renvoie son numéro."""
+        numero = ligne_erreur(validateur, sortie)
+        if numero is None or numero > self._zone.blockCount():
+            return None
+        self._zone.aller_a_ligne(numero - 1, "erreur", _couleur("danger_soft"))
+        return numero
+
+    def _ouvrir_recherche(self) -> None:
+        if self._charge:
+            self._recherche.ouvrir()
+
+    def _recherche_suivante(self, arriere: bool) -> None:
+        if not self._charge:
+            return
+        if self._recherche.isVisible() and self._recherche.champ.text():
+            self._recherche.chercher(arriere=arriere)
+        else:
+            self._recherche.ouvrir()
+
+    def _demander_ligne(self) -> None:
+        if not self._charge:
+            return
+        total = self._zone.blockCount()
+        numero, ok = QInputDialog.getInt(
+            self, "Aller à la ligne", f"Numéro de ligne (1 à {total}) :",
+            self._zone.textCursor().blockNumber() + 1, 1, total,
+        )
+        if ok:
+            self._zone.aller_a_ligne(numero - 1, "cible", _couleur("primary_soft"))
+            self._zone.setFocus()
+
+    def _ouvrir_versions(self) -> None:
+        if self._busy or not self._sauvegardes or not self._connecte():
+            return
+        dialogue = _DialogueVersions(
+            self, self._ssh, self._sauvegardes,
+            normaliser(self._zone.texte())[0],
+            sudo=self._sudo, racine_autorisee=self._racine_autorisee,
+        )
+        if dialogue.exec() == QDialog.Accepted and dialogue.contenu_choisi is not None:
+            self._zone.remplacer_tout(dialogue.contenu_choisi)
+            self._dire(
+                "Ancienne version reprise dans l'éditeur. Rien n'est encore écrit : "
+                "relisez, puis « Enregistrer » (la version actuelle sera gardée en "
+                "copie, comme à chaque enregistrement)."
+            )
+
+    # ------------------------------------------------------- vérification
+    def _verifier(self) -> None:
+        """Fait valider le texte affiché, sans rien enregistrer."""
+        if self._busy or not self._charge or not self._connecte():
+            return
+        if not self._chemin_affiche_est_ouvert():
+            return
+        contenu, _ = normaliser(self._zone.texte())
+        try:
+            cmd = build_verification_cmd(
+                self._chemin, contenu, self._validateur,
+                sudo=self._sudo, racine_autorisee=self._racine_autorisee,
+            )
+        except ErreurEdition as exc:
+            show_error(self, "Vérification impossible", str(exc))
+            return
+        entree = None
+        if self._sudo:
+            cmd, entree = preparer_sudo(self, cmd, self._ssh)
+            if cmd is None:
+                return
+        operation_id = self._commencer_operation()
+        if operation_id is None:
+            return
+        self._dire("Vérification…")
+        self._ssh.run_async(
+            cmd,
+            lambda r, op=operation_id: self._apres_verification(r, op),
+            input_data=entree,
+            resume=resume_verification(self._chemin),
+        )
+
+    def _apres_verification(self, resultat, operation_id: int) -> None:
+        if not self._operation_courante(operation_id):
+            return
+        self._set_busy(False)
+        nom = nom_validateur(self._validateur) or "Le contrôle"
+        bilan = analyser_ecriture(resultat.stdout)
+        if resultat.exit_code == 0 and bilan.validation == "ok":
+            self._dire(f"✓ {nom} accepte ce texte. Rien n'a été enregistré.")
+            return
+        if resultat.exit_code == 0 and bilan.validation == "indisponible":
+            self._validateur_disponible = False
+            self._actualiser_badge_validateur()
+            self._actualiser_commandes()
+            self._dire(f"{nom} n'est plus disponible sur le serveur : rien n'a été vérifié.")
+            return
+        erreur = resultat.stderr or ""
+        echec = analyser_ecriture(erreur)
+        if echec.validation == "echec":
+            details = "\n".join(
+                l for l in erreur.splitlines() if not l.startswith("VALIDATION|")
+            ).strip()
+            ligne = self._marquer_ligne_erreur(echec.validateur, details)
+            self._dire(
+                f"{nom} refuse ce texte"
+                + (f" (ligne {ligne}, surlignée)" if ligne else "")
+                + ". Rien n'a été enregistré."
+            )
+            show_error(
+                self, "Configuration refusée",
+                f"{nom} refuse ce texte"
+                + (f" : l'erreur porte sur la ligne {ligne}." if ligne else ".")
+                + (f"\n\nDétail du contrôle :\n{details[:2000]}" if details else ""),
+            )
+            return
+        self._dire("Vérification impossible.")
+        show_error(self, "Vérification impossible", erreur or "Le serveur n'a rien dit.")
+
+    # ------------------------------------------- appliquer : redémarrer la stack
+    def _est_fichier_de_stack(self) -> bool:
+        """Un compose, ou le `.env` d'un dossier qui a un compose."""
+        return self._validateur == "compose" or (
+            self._validateur == "env_compose" and self._validateur_disponible
+        )
+
+    def _redemarrer_stack(self) -> None:
+        if self._busy or not self._chemin or not self._connecte():
+            return
+        if self._est_modifie():
+            return  # le texte affiché n'est pas celui du serveur
+        try:
+            cmd = build_redemarrage_stack_cmd(self._chemin)
+        except ErreurEdition as exc:
+            show_error(self, "Redémarrage impossible", str(exc))
+            return
+        dossier = posixpath.dirname(self._chemin)
+        if not confirm_action(
+            self, "Redémarrer la stack",
+            f"Appliquer le fichier enregistré aux conteneurs de {dossier}. "
+            "Docker Compose recrée seulement ceux dont la configuration a changé "
+            "(courte coupure du service) et télécharge la nouvelle image si "
+            "l'étiquette a changé.",
+            cmd,
+        ):
+            return
+        operation_id = self._commencer_operation()
+        if operation_id is None:
+            return
+        self._dire("Redémarrage de la stack… (le téléchargement d'une image peut prendre quelques minutes)")
+        self._ssh.run_async(
+            cmd,
+            lambda r, op=operation_id, d=dossier: self._apres_redemarrage(r, op, d),
+            timeout=900,
+        )
+
+    def _apres_redemarrage(self, resultat, operation_id: int, dossier: str) -> None:
+        if not self._operation_courante(operation_id):
+            return
+        self._set_busy(False)
+        evenement = getattr(self._services, "evenement", None)
+        nom = posixpath.basename(self._chemin)
+        if resultat.exit_code == 0:
+            self._btn_appliquer.setVisible(False)
+            self._dire(
+                f"Stack redémarrée avec le nouveau {nom}. Vérifiez que le service "
+                "répond comme prévu."
+            )
+            if evenement is not None:
+                evenement(
+                    "Fichier", f"Stack redémarrée : {dossier}", "reussite",
+                    f"Appliqué après modification de {nom}.",
+                )
+            return
+        self._dire("Le redémarrage de la stack a échoué.")
+        if evenement is not None:
+            evenement(
+                "Fichier", f"Redémarrage de la stack échoué : {dossier}", "probleme",
+                f"Après modification de {nom}. Le fichier enregistré reste en "
+                "place ; sa version précédente est dans les copies .bak.",
+            )
+        show_error(
+            self, "Redémarrage échoué",
+            "Docker Compose n'a pas pu appliquer le fichier. Le fichier enregistré "
+            "reste en place ; « Versions précédentes… » permet de reprendre "
+            "l'ancien si besoin.\n\n"
+            + ((resultat.stderr or resultat.stdout or "Le serveur n'a rien dit.")[-2000:]),
+        )
+
+    # --------------------------------- le fichier a changé pendant l'édition
+    def _resoudre_changement(self, mien: str) -> None:
+        """Relit le fichier du serveur pour y reporter le texte de l'utilisateur."""
+        try:
+            cmd = build_lecture_cmd(
+                self._chemin, sudo=self._sudo,
+                racine_autorisee=self._racine_autorisee,
+            )
+        except ErreurEdition as exc:
+            show_error(self, "Le fichier a changé entre-temps", str(exc))
+            return
+        entree = None
+        if self._sudo:
+            cmd, entree = preparer_sudo(self, cmd, self._ssh)
+            if cmd is None:
+                self._dire("Le fichier a changé sur le serveur ; rien n'a été écrit.")
+                return
+        operation_id = self._commencer_operation()
+        if operation_id is None:
+            return
+        self._dire("Le fichier a changé sur le serveur : relecture de sa version actuelle…")
+        self._ssh.run_async(
+            cmd,
+            lambda r, op=operation_id, m=mien: self._apres_relecture_changement(r, op, m),
+            input_data=entree,
+        )
+
+    def _apres_relecture_changement(self, resultat, operation_id: int, mien: str) -> None:
+        if not self._operation_courante(operation_id):
+            return
+        self._set_busy(False)
+        titre = "Le fichier a changé entre-temps"
+        lecture = (
+            analyser_lecture(resultat.stdout) if resultat.exit_code == 0
+            else LectureFichier(etat="erreur")
+        )
+        if lecture.etat == "absent":
+            self._existait = False
+            self._sha = ""
+            self._reference = ""
+            self._sauvegardes = []
+            self._nb_sauvegardes = 0
+            self._actualiser_commandes()
+            self._dire("Le fichier a été supprimé sur le serveur. Votre texte est conservé.")
+            QMessageBox.information(
+                self, titre,
+                f"{self._chemin} a été supprimé sur le serveur pendant que vous "
+                "l'éditiez. Rien n'a été écrit. Votre texte reste affiché : "
+                "« Enregistrer » recréera le fichier.",
+            )
+            return
+        if lecture.etat != "ok" or lecture.binaire or lecture.encodage_douteux:
+            self._dire("Le fichier a changé sur le serveur ; rien n'a été écrit.")
+            show_error(
+                self, titre,
+                f"{self._chemin} a été modifié depuis son ouverture et sa nouvelle "
+                "version n'a pas pu être relue. Rien n'a été écrit. Votre texte "
+                "reste affiché : copiez-le avant de rouvrir le fichier.",
+            )
+            return
+
+        serveur = normaliser(lecture.contenu)[0]
+        base = self._reference
+        self._adopter_lecture(lecture, serveur)
+        self._actualiser_prudence()
+        self._actualiser_badge_validateur()
+        if contenu_ecrit(serveur) == contenu_ecrit(mien):
+            self._actualiser_commandes()
+            self._dire("Le serveur contient déjà exactement votre texte : rien à enregistrer.")
+            return
+
+        fusion = fusionner(base, mien, serveur)
+        if fusion is not None:
+            self._zone.remplacer_tout(fusion)
+            self._actualiser_commandes()
+            self._dire(
+                "Vos changements ont été reportés sur la version actuelle du "
+                "serveur. Relisez, puis enregistrez."
+            )
+            QMessageBox.information(
+                self, titre,
+                f"{self._chemin} a été modifié sur le serveur pendant que vous "
+                "l'éditiez (par un autre programme ou une autre session). Rien "
+                "n'a été écrit.\n\nVos changements portaient sur d'autres lignes : "
+                "ils ont été reportés sur la nouvelle version, sans toucher aux "
+                "siens. Relisez le texte, puis enregistrez ; la confirmation "
+                "montrera exactement ce qui change.",
+            )
+            return
+
+        boite = QMessageBox(self)
+        boite.setIcon(QMessageBox.Warning)
+        boite.setWindowTitle(titre)
+        boite.setText(
+            f"{self._chemin} a été modifié sur le serveur pendant que vous "
+            "l'éditiez, aux mêmes endroits que vous. Rien n'a été écrit."
+        )
+        boite.setInformativeText(
+            "• Garder mon texte : il reste affiché ; à l'enregistrement, la "
+            "confirmation montrera aussi les changements du serveur qui seront "
+            "remplacés (lignes « - »).\n"
+            "• Prendre la version du serveur : votre texte est copié dans le "
+            "presse-papiers, puis remplacé par la version actuelle du serveur."
+        )
+        garder = boite.addButton("Garder mon texte", QMessageBox.AcceptRole)
+        prendre = boite.addButton("Prendre la version du serveur", QMessageBox.ActionRole)
+        apply_button_style_to_widget(garder, "primary")
+        apply_button_style_to_widget(prendre, "secondary")
+        boite.setDefaultButton(garder)
+        boite.exec()
+        if boite.clickedButton() is prendre:
+            QApplication.clipboard().setText(mien)
+            self._zone.remplacer_tout(serveur)
+            self._dire(
+                "Version du serveur affichée. Votre texte est dans le "
+                "presse-papiers (Ctrl+V pour le retrouver)."
+            )
+        else:
+            self._dire(
+                "Votre texte est conservé ; il remplacera la version actuelle du "
+                "serveur à l'enregistrement."
+            )
+        self._actualiser_commandes()
+
     # ------------------------------------------------------------- commodités
     def _connecte(self) -> bool:
         if self._ssh is not None and self._ssh.is_connected():
@@ -986,8 +2035,14 @@ def ouvrir_editeur(
     contenu_propose: str = "",
     services=None,
     racine_autorisee: str = "",
-) -> None:
-    """Ouvre le dialogue. Point d'entrée unique des deux portes d'accès."""
+    aller_a: int | str | None = None,
+) -> bool:
+    """Ouvre le dialogue. Point d'entrée unique de toutes les portes d'accès.
+
+    Renvoie True si le fichier a été enregistré au moins une fois : la page
+    appelante peut alors se rafraîchir (ex. revérifier une version). `aller_a`
+    ouvre au bon endroit : numéro de ligne (à partir de 1) ou texte cherché.
+    """
     dialogue = EditeurFichier(
         parent,
         ssh,
@@ -995,6 +2050,8 @@ def ouvrir_editeur(
         contenu_propose,
         services,
         racine_autorisee,
+        aller_a,
     )
     dialogue.setAttribute(Qt.WA_DeleteOnClose, False)
     dialogue.exec()
+    return dialogue.a_enregistre

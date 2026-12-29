@@ -317,3 +317,180 @@ def test_l_enregistrement_verrouille_le_dialogue_et_nettoie_l_etat_sale(
     assert dialogue._est_modifie() is False
     assert dialogue._btn_enregistrer.isEnabled() is False
     dialogue.deleteLater()
+
+
+# ============================================================================
+#                       Ajouts du 30/12/2026
+# ============================================================================
+def _sortie_avec_copies(contenu, copies=(), sha="empreinte", validateur="", disponible=False):
+    lignes = "".join(f"BAK|{c}\n" for c in copies)
+    sortie = _sortie_fichier(contenu, validateur=validateur, disponible=disponible)
+    sortie = sortie.replace("SHA|empreinte\n", f"SHA|{sha}\n")
+    return sortie.replace("SAUVEGARDES|2\n", lignes + f"SAUVEGARDES|{len(copies)}\n")
+
+
+def test_une_espace_insecable_n_est_ni_perdue_ni_prise_pour_une_modification(qapp):
+    ssh = _SshDiffere()
+    dialogue = editeur.EditeurFichier(None, ssh)
+    _ouvrir(dialogue, ssh, contenu="cle:\u00a0valeur\n")
+
+    assert dialogue._est_modifie() is False
+    assert "\u00a0" in dialogue._zone.texte()
+    dialogue._actualiser_pieges()
+    assert dialogue._bandeau_pieges.isHidden() is False
+    assert "espace insécable" in dialogue._texte_pieges.text()
+
+    dialogue._corriger_pieges()
+    assert dialogue._zone.texte() == "cle: valeur\n"
+    assert dialogue._bandeau_pieges.isHidden() is True
+    assert dialogue._est_modifie() is True
+    dialogue.deleteLater()
+
+
+def test_aller_a_pose_le_curseur_sur_la_ligne_de_l_image(qapp):
+    ssh = _SshDiffere()
+    dialogue = editeur.EditeurFichier(None, ssh, aller_a="IMAGE: nginx")
+    _ouvrir(
+        dialogue, ssh, chemin="/opt/stacks/web/compose.yaml",
+        contenu="services:\n  web:\n    image:  nginx:1.27\n",
+    )
+    curseur = dialogue._zone.textCursor()
+    assert curseur.blockNumber() == 2
+    assert curseur.positionInBlock() == 4
+    dialogue.deleteLater()
+
+
+def test_aller_a_un_numero_de_ligne(qapp):
+    ssh = _SshDiffere()
+    dialogue = editeur.EditeurFichier(None, ssh, aller_a=2)
+    _ouvrir(dialogue, ssh, contenu="un\ndeux\ntrois\n")
+    assert dialogue._zone.textCursor().blockNumber() == 1
+    dialogue.deleteLater()
+
+
+def test_un_compose_enregistre_propose_de_redemarrer_la_stack(qapp, monkeypatch):
+    monkeypatch.setattr(editeur, "confirm_action", lambda *_a, **_k: True)
+    evenements = []
+    services = SimpleNamespace(evenement=lambda *a: evenements.append(a))
+    ssh = _SshDiffere()
+    dialogue = editeur.EditeurFichier(None, ssh, services=services)
+    _ouvrir(
+        dialogue, ssh, chemin="/opt/stacks/web/compose.yaml",
+        contenu="services: {}\n", validateur="compose", disponible=True,
+    )
+    assert dialogue._btn_verifier.isHidden() is False
+    assert dialogue._btn_appliquer.isHidden() is True
+
+    dialogue._zone.setPlainText("services:\n  web:\n    image: nginx:1.28\n")
+    dialogue._enregistrer()
+    ssh.appels[-1][1](_resultat(
+        "VALIDATION|compose|ok\nROTATION|0|0\n"
+        "SAUVEGARDE|/opt/stacks/web/compose.yaml.bak-20261230-001500\n"
+        "ECRIT|/opt/stacks/web/compose.yaml\n"
+    ))
+    assert dialogue.a_enregistre is True
+    assert dialogue._btn_appliquer.isHidden() is False
+    assert dialogue._btn_versions.isHidden() is False  # la copie vient d'être créée
+
+    dialogue._redemarrer_stack()
+    commande, rappel, options = ssh.appels[-1]
+    assert commande == "cd /opt/stacks/web && docker compose -f compose.yaml up -d"
+    assert options.get("timeout", 0) >= 600
+    rappel(_resultat("", code=0))
+    assert dialogue._btn_appliquer.isHidden() is True
+    assert evenements[-1][2] == "reussite"
+    # Ni commande brute ni sortie serveur dans l'historique.
+    assert "docker" not in evenements[-1][1] + evenements[-1][3]
+    dialogue.deleteLater()
+
+
+def test_verifier_ramene_l_erreur_a_sa_ligne(qapp, monkeypatch):
+    erreurs = []
+    monkeypatch.setattr(editeur, "show_error", lambda _p, t, m: erreurs.append((t, m)))
+    ssh = _SshDiffere()
+    dialogue = editeur.EditeurFichier(None, ssh)
+    _ouvrir(
+        dialogue, ssh, chemin="/opt/stacks/web/compose.yaml",
+        contenu="services:\n  web:\n    image: nginx\n", validateur="compose",
+        disponible=True,
+    )
+    dialogue._verifier()
+    commande, rappel, options = ssh.appels[-1]
+    assert "gs-edition-verification" in commande
+    assert options["resume"].startswith("vérification de")
+    rappel(_resultat(
+        stderr="VALIDATION|compose|echec\nyaml: line 3: mapping values are not allowed\n",
+        code=9,
+    ))
+    assert dialogue._zone.textCursor().blockNumber() == 2
+    assert erreurs and "ligne 3" in erreurs[-1][1]
+    assert dialogue.a_enregistre is False
+    dialogue.deleteLater()
+
+
+def test_un_fichier_change_entre_temps_garde_mes_changements(qapp, monkeypatch):
+    monkeypatch.setattr(editeur, "confirm_action", lambda *_a, **_k: True)
+    infos = []
+    monkeypatch.setattr(
+        editeur.QMessageBox, "information", lambda _p, t, m: infos.append((t, m))
+    )
+    ssh = _SshDiffere()
+    dialogue = editeur.EditeurFichier(None, ssh)
+    base = "a=1\nb=2\nc=3\nd=4\ne=5\n"
+    _ouvrir(dialogue, ssh, contenu=base)
+    dialogue._zone.setPlainText("a=MIEN\nb=2\nc=3\nd=4\ne=5\n")
+
+    dialogue._enregistrer()
+    ssh.appels[-1][1](_resultat(stderr="CHANGE|autre\n", code=3))
+    # Relecture automatique de la version du serveur.
+    commande, rappel, _ = ssh.appels[-1]
+    assert "gs-edition-lecture" in commande
+    rappel(_resultat(_sortie_avec_copies(
+        "a=1\nb=2\nc=3\nd=4\ne=SERVEUR\n", sha="nouvelle"
+    )))
+
+    assert dialogue._zone.texte() == "a=MIEN\nb=2\nc=3\nd=4\ne=SERVEUR\n"
+    assert dialogue._sha == "nouvelle"
+    assert dialogue._reference == "a=1\nb=2\nc=3\nd=4\ne=SERVEUR\n"
+    assert infos and "reportés" in infos[-1][1]
+    assert dialogue._btn_enregistrer.isEnabled() is True
+    dialogue.deleteLater()
+
+
+def test_les_versions_precedentes_sont_listees_de_la_plus_recente(qapp):
+    ssh = _SshDiffere()
+    dialogue = editeur.EditeurFichier(None, ssh)
+    dialogue._champ_chemin.setText("/srv/apps/outil/config.ini")
+    dialogue._ouvrir()
+    ssh.appels[-1][1](_resultat(_sortie_avec_copies("abc\n", copies=(
+        "/srv/apps/outil/config.ini.bak-20261228-100000",
+        "/srv/apps/outil/config.ini.bak-20261229-100000",
+    ))))
+    assert dialogue._btn_versions.isHidden() is False
+
+    versions = editeur._DialogueVersions(
+        dialogue, ssh, dialogue._sauvegardes, "abc\n"
+    )
+    assert versions._liste.item(0).text() == "29/12/2026 à 10:00:00"
+    commande, rappel, _ = ssh.appels[-1]
+    assert "config.ini.bak-20261229-100000" in commande
+    rappel(_resultat(_sortie_avec_copies("ancien\n")))
+    assert versions._btn_reprendre.isEnabled() is True
+    versions._reprendre()
+    assert versions.contenu_choisi == "ancien\n"
+    versions.deleteLater()
+    dialogue.deleteLater()
+
+
+def test_tout_remplacer_reste_annulable(qapp):
+    zone = editeur._ZoneEdition()
+    zone.setPlainText("image: app:1\nautre: app:1\n")
+    barre = editeur._BarreRecherche(zone)
+    barre.champ.setText("APP:1")
+    barre.remplacement.setText("app:2")
+    assert barre.tout_remplacer() == 2
+    assert zone.texte() == "image: app:2\nautre: app:2\n"
+    zone.undo()
+    assert zone.texte() == "image: app:1\nautre: app:1\n"
+    barre.deleteLater()
+    zone.deleteLater()

@@ -1135,3 +1135,15 @@ def test_images_par_service_d_une_stack_arretee():
     sortie = '{"services": {"app": {"image": "a:1"}, "cron": {"image": "a:1"}, "x": {}}}'
     assert parse_compose_images_par_service(sortie) == {"app": "a:1", "cron": "a:1"}
     assert parse_compose_images_par_service("pas du json") == {}
+
+
+def test_base_sans_numero_de_version():
+    from core.updates import base_a_tag_flottant, role_logiciel
+
+    for image in ("postgres:latest", "mariadb:lts", "postgres", "bitnami/postgresql:latest",
+                  "registre:5000/pgvector/pgvector"):
+        assert base_a_tag_flottant(image), image
+    for image in ("postgres:16-alpine", "mariadb:11", "redis:latest", "nextcloud:latest",
+                  "postgres@sha256:abc"):
+        assert not base_a_tag_flottant(image), image
+    assert role_logiciel("db", "percona/percona-server:8.0") == "base de données"

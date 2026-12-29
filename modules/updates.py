@@ -101,6 +101,7 @@ from core.updates import (
     parse_compose_images_par_service,
     parse_compose_services,
     StackInfo,
+    base_a_tag_flottant,
     parse_runtime_image_ids,
     stack_update_status,
     statuts_par_image,
@@ -209,6 +210,16 @@ _STATUTS_A_FAIRE = (
 )
 
 
+# Avertissements sur les bases de données, repris dans la confirmation.
+_AVIS_BASE_FLOTTANTE = (
+    "Base sans numéro de version : la mise à jour peut changer de version majeure "
+    "et rendre ses données illisibles. Sauvegardez-les d'abord."
+)
+_AVIS_BASE_MAJEURE = (
+    "Ne changez pas de version majeure d'une base sans migrer ses données."
+)
+
+
 def _lien_etat(actif: bool, feminin: bool) -> QLabel:
     """« ● en cours » ou « ○ arrêté(e) »."""
     arret = "○ arrêtée" if feminin else "○ arrêté"
@@ -246,6 +257,15 @@ def _texte_secondaire(texte: str) -> QLabel:
     return lab
 
 
+def _avis_base(logiciel, niveau: str) -> str:
+    """Avertissement à afficher pour une base de données, "" sinon."""
+    if base_a_tag_flottant(logiciel.image):
+        return _AVIS_BASE_FLOTTANTE
+    if logiciel.role == "base de données" and niveau == "info":
+        return _AVIS_BASE_MAJEURE
+    return ""
+
+
 class _LigneApplication(QFrame):
     """Carte d'une application : avatar, nom, état et bouton.
 
@@ -258,7 +278,8 @@ class _LigneApplication(QFrame):
     depliee = Signal(str, bool)    # (nom, dépliée ?) — retenu d'un rendu à l'autre
 
     def __init__(self, stack, texte: str, niveau: str, bulle: str, a_faire: bool,
-                 logiciels=(), ouverte: bool = False, parent=None):
+                 logiciels=(), ouverte: bool = False, avis: str = "",
+                 risque: bool = False, parent=None):
         """`logiciels` : tuples (LogicielStack, texte, niveau, bulle, a_faire)."""
         super().__init__(parent)
         self.setObjectName("ligneApplication")
@@ -300,6 +321,8 @@ class _LigneApplication(QFrame):
             textes.addWidget(
                 pastille, 0, Qt.Alignment() if pastille.wordWrap() else Qt.AlignLeft
             )
+        if avis:
+            textes.addWidget(_texte_secondaire(avis))
         rangee.addLayout(textes, 1)
 
         if logiciels:
@@ -310,7 +333,8 @@ class _LigneApplication(QFrame):
             rangee.addWidget(self.bascule, 0, Qt.AlignVCenter)
 
         self.bouton = self._bouton(
-            "Tout mettre à jour" if logiciels else "Mettre à jour", a_faire, ""
+            "Tout mettre à jour" if logiciels else "Mettre à jour",
+            a_faire and not risque, ""
         )
         rangee.addWidget(self.bouton, 0, Qt.AlignVCenter)
 
@@ -373,13 +397,14 @@ class _LigneApplication(QFrame):
             textes.addWidget(
                 pastille, 0, Qt.Alignment() if pastille.wordWrap() else Qt.AlignLeft
             )
-        if logiciel.role == "base de données" and niveau == "info":
-            textes.addWidget(_texte_secondaire(
-                "Ne changez pas de version majeure d'une base sans migrer ses données."
-            ))
+        flottante = base_a_tag_flottant(logiciel.image)
+        avis = _avis_base(logiciel, niveau)
+        if avis:
+            textes.addWidget(_texte_secondaire(avis))
         rangee.addLayout(textes, 1)
         rangee.addWidget(
-            self._bouton("Mettre à jour", a_faire, logiciel.service), 0, Qt.AlignVCenter
+            self._bouton("Mettre à jour", a_faire and not flottante, logiciel.service),
+            0, Qt.AlignVCenter
         )
         return ligne
 
@@ -1128,11 +1153,18 @@ class UpdatesPage(QWidget):
             logiciels = []
             if len(services) > 1:
                 logiciels = [self._etat_logiciel(stack, l, verifie) for l in services]
-                nombre = sum(maj for *_reste, maj in logiciels)
+                concernes = [l for l, *_reste, maj in logiciels if maj]
+                nombre = len(concernes)
                 if nombre:
-                    pluriel = "s" if nombre > 1 else ""
-                    text = (f"{nombre} mise{pluriel} à jour "
-                            f"sur {len(logiciels)} logiciels")
+                    images = len({l.image for l in concernes})
+                    pluriel = "s" if images > 1 else ""
+                    # Une image partagée par deux services : une seule mise à
+                    # jour, qui concerne les deux.
+                    text = (
+                        f"{images} mise{pluriel} à jour, {nombre} logiciels concernés"
+                        if images < nombre else
+                        f"{nombre} mise{pluriel} à jour sur {len(logiciels)} logiciels"
+                    )
                     niveau = "warning"
             elif status in _STATUTS_NOMMES:
                 concernees = [img for img, s in couples if s == status]
@@ -1144,14 +1176,17 @@ class UpdatesPage(QWidget):
             cartes.append((
                 status not in _STATUTS_A_FAIRE, normaliser_comparaison(stack.name), stack,
                 text, niveau, bulle if verifie else "", logiciels,
+                _avis_base(services[0], niveau) if len(services) == 1 else "",
+                any(base_a_tag_flottant(l.image) for l in services),
             ))
 
-        for calme, _cle, stack, text, niveau, bulle, logiciels in sorted(
+        for calme, _cle, stack, text, niveau, bulle, logiciels, avis, risque in sorted(
             cartes, key=lambda c: c[:2]
         ):
             ligne = _LigneApplication(
                 stack, text, niveau, bulle, a_faire=not calme, logiciels=logiciels,
                 ouverte=self._depliees.get(stack.name, not calme),
+                avis=avis, risque=risque,
             )
             ligne.demande.connect(self._maj_demandee)
             ligne.depliee.connect(self._depliees.__setitem__)
@@ -1249,6 +1284,13 @@ class UpdatesPage(QWidget):
             note = "\n".join(filter(None, (
                 note, f"Sera aussi démarré (arrêté pour l'instant) : {', '.join(arretes)}."
             )))
+        for logiciel in logiciels_stack(stack):
+            if service and logiciel.service != service:
+                continue
+            majeure = self._digest_cache_majeure.get(logiciel.image)
+            avis = _avis_base(logiciel, "info" if majeure else "")
+            if avis:
+                note = "\n".join(filter(None, (note, f"{logiciel.service} : {avis}")))
         if note:
             preview_lines += [f"# {line}" for line in note.splitlines()]
             preview_lines.append("")

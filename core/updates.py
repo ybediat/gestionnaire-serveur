@@ -689,6 +689,10 @@ _ROLES_IMAGES = {
     "postgres": "base de données", "postgis": "base de données",
     "mariadb": "base de données", "mysql": "base de données",
     "mongo": "base de données", "influxdb": "base de données",
+    "postgresql": "base de données", "pgvector": "base de données",
+    "timescaledb": "base de données", "timescaledb-ha": "base de données",
+    "percona": "base de données", "percona-server": "base de données",
+    "percona-xtradb-cluster": "base de données",
     "redis": "cache", "valkey": "cache", "memcached": "cache",
 }
 
@@ -702,6 +706,20 @@ def role_logiciel(service: str, image: str) -> str:
     if (service or "").strip().lower() == "cron":
         return "tâches planifiées"
     return ""
+
+
+def base_a_tag_flottant(image: str) -> bool:
+    """Base de données dont l'étiquette peut changer de version majeure.
+
+    `latest`, `lts`, `alpine` ou pas d'étiquette : rien ne retient le numéro,
+    et un `pull` peut amener une majeure qui ne relit pas les données.
+    """
+    ref = (image or "").strip().lower()
+    if "@" in ref or role_logiciel("", ref) != "base de données":
+        return False
+    dernier = ref.rsplit("/", 1)[-1]
+    tag = dernier.split(":", 1)[1] if ":" in dernier else ""
+    return not any(c.isdigit() for c in tag)
 
 
 def logiciels_stack(stack: StackInfo) -> list[LogicielStack]:

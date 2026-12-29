@@ -15,9 +15,11 @@ chiffre plus d'office. Le choix est proposé, avec un conseil calculé
   * système EN CLAIR → disque interne/cloud en clair, remonté par fstab (un
     chiffrement qui ne s'ouvre pas seul arrête les sauvegardes à chaque
     redémarrage) ; un disque USB qu'on emporte reste conseillé chiffré.
-La carte « Au démarrage » dit si le disque reviendra seul et propose le geste
-qui y répond ; un disque configuré mais absent déclenche une alerte (chip
-d'accueil `destination`, bandeau Sauvegardes) avec un bouton pour le remonter. Seul le disque système
+Depuis le 29/12/2026, l'onglet montre une ligne par emplacement possible, avec un
+seul geste (`core.emplacements_sauvegarde`, `modules/emplacements_ui`). La ligne du
+disque utilisé dit s'il reviendra seul au démarrage ; un disque configuré mais
+absent déclenche une alerte (chip d'accueil `destination`, bandeau Sauvegardes) et
+sa ligne propose de le remettre en service. Seul le disque système
 (celui qui porte « / ») est exclu par construction ; tout autre disque, externe
 ou interne, est sélectionnable — la brique 10 d'origine ne proposait que les
 disques externes/amovibles (`TRAN=usb` ou `RM=1` ou `HOTPLUG=1`), ce qui
@@ -68,13 +70,11 @@ from datetime import datetime
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -82,15 +82,12 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from common_styles import COLORS, apply_button_style_to_widget, get_table_style
+from common_styles import COLORS, FONT_PT_MOYEN, GAP_SM, apply_button_style_to_widget
 from core.backup_storage import (
-    AVERTISSEMENT_DISQUE_CLAIR as AVERT_CLAIR,
     Destination,
     build_mounted_source_check_cmd,
     build_mountpoint_cmd,
@@ -98,8 +95,9 @@ from core.backup_storage import (
     mapper_path,
     noms_disque_sauvegarde,
 )
-from custom_widgets import SegmentedSwitch
-from core import backup_sources, coffre_restic, montages, pg_accounts
+from core import backup_sources, chemins_serveur, coffre_etat, coffre_restic, montages
+from core import emplacements_sauvegarde as emplacements
+from core import pg_accounts
 from core.edition_fichier import (
     ErreurEdition,
     analyser_lecture,
@@ -123,6 +121,13 @@ from core.backup_distant import (
     lire_etat_envoi,
     phrase_retention_a_reposer,
 )
+from modules.emplacements_ui import (
+    CHANGER_DOSSIER,
+    DEMARRAGE,
+    DialogueChoix,
+    ListeEmplacements,
+)
+from ui.champ_emplacement import demander_emplacement
 from ui.helpers import (
     FlowLayout,
     StreamConsole,
@@ -559,6 +564,11 @@ def build_luksopen_cmd(part_path: str, mapper: str) -> str:
             f"{shlex.quote(part_path)} {shlex.quote(mapper)}")
 
 
+def build_tester_passphrase_cmd(part_path: str) -> str:
+    """Le mot de passe ouvre-t-il ce disque ? N'ouvre rien ; il passe sur stdin."""
+    return f"sudo cryptsetup open --test-passphrase --key-file=- {shlex.quote(part_path)}"
+
+
 def build_luksclose_cmd(mapper: str) -> str:
     return f"sudo cryptsetup luksClose {shlex.quote(mapper)}"
 
@@ -803,10 +813,6 @@ class _ContenuDistantDialog(QDialog):
 # coupaient toute première copie un peu volumineuse, annoncée alors en échec.
 _TIMEOUT_RSYNC = 6 * 3600
 
-_COL_MODEL, _COL_DEV, _COL_SIZE, _COL_STATE = range(4)
-_HEADERS = ["Disque", "Périphérique", "Taille", "État"]
-_ROLE_NAME = Qt.UserRole
-_ROLE_SELECTABLE = Qt.UserRole + 1
 
 
 class TransportPicker(QDialog):
@@ -927,6 +933,11 @@ class DisquePage(QWidget):
         self._apres_scan = None       # suite d'un geste, à lancer après relecture
 
         # Séquence en cours.
+        self._cible_nom = ""          # disque de la ligne dont on a cliqué le bouton
+        self._libres: dict = {}       # place libre par point de montage
+        # Onglet Planning, posé par la page Sauvegardes (mise à jour du serveur
+        # après un changement d'emplacement).
+        self.planning = None
         self._steps: list[_Step] = []
         self._steps_i = 0
         self._on_steps_ok = None
@@ -947,132 +958,55 @@ class DisquePage(QWidget):
         enveloppe.addWidget(scroll)
         layout = scroll.nouveau_contenu(marges=(20, 8, 20, 16), espacement=10)
 
-        aide = QLabel(
-            "Une sauvegarde gardée sur le même disque que vos applications disparaît "
-            "avec lui. Choisissez donc un autre disque, et si possible une copie sur un "
-            "second serveur, qui protège aussi du vol et de l'incendie."
-        )
-        aide.setWordWrap(True)
-        aide.setStyleSheet(
-            f"background:{COLORS['bg_alt']}; color:{COLORS['text_secondary']}; "
-            f"border:1px solid {COLORS['border']}; border-radius:6px; padding:8px;"
-        )
-        layout.addWidget(aide)
-
-        # Destination active (bascule + bandeau).
-        dest_row = QHBoxLayout()
-        dest_row.addWidget(QLabel("Écrire les sauvegardes sur :"))
-        self._dest_switch = SegmentedSwitch(["Le disque du serveur", "Un disque dédié"])
-        self._dest_switch.changed.connect(self._on_dest_changed)
-        dest_row.addWidget(self._dest_switch)
-        dest_row.addStretch(1)
-        layout.addLayout(dest_row)
-
-        self._banner = QLabel()
-        self._banner.setWordWrap(True)
-        self._banner.setVisible(False)
-        layout.addWidget(self._banner)
-
-        # Disque configuré mais absent (après un redémarrage, typiquement) : un
-        # bouton qui le vise directement, sans chercher dans la liste.
-        self._remonter_btn = QPushButton("Déverrouiller && monter le disque de sauvegarde")
-        apply_button_style_to_widget(self._remonter_btn, "success")
-        self._remonter_btn.clicked.connect(self._remonter_destination)
-        self._remonter_btn.setVisible(False)
-        layout.addWidget(self._remonter_btn, 0, Qt.AlignLeft)
-
-        # « Au démarrage » : le disque reviendra-t-il seul après un redémarrage ?
-        self._demarrage_carte = carte("Au démarrage")
-        self._demarrage_label = texte_carte("")
-        self._demarrage_label.setTextFormat(Qt.RichText)
-        self._demarrage_carte.layout().addWidget(self._demarrage_label)
-        self._demarrage_btn = QPushButton()
-        apply_button_style_to_widget(self._demarrage_btn, "primary")
-        self._demarrage_btn.clicked.connect(self._geste_demarrage)
-        self._demarrage_btn.setVisible(False)
-        self._demarrage_carte.layout().addWidget(self._demarrage_btn, 0, Qt.AlignLeft)
-        self._demarrage_carte.setVisible(False)
-        self._demarrage_geste = montages.GESTE_AUCUN
-        self._demarrage_ligne = None
-        layout.addWidget(self._demarrage_carte)
-
-        # Sur un petit écran, la page (surtout une fois montée comme onglet de
-        # « Sauvegardes », brique 37) ne doit pas forcer la fenêtre à dépasser la
-        # hauteur de l'écran (constaté le 20/08/2026) : d'où la zone défilante
-        # posée en tête de `_build`.
-        corps = layout
-
-        # Copie hors-site (brique 59) : sous les contrôles Interne/Externe
-        # ci-dessus, dans la zone qui défile — voir la note sur la hauteur
-        # plafonnée un peu plus haut.
-        corps.addWidget(self._build_section_hors_site())
-        corps.addWidget(self._build_renvoi_coffre())
-
-        # Liste des disques.
-        titre_disques = QLabel("Disques du serveur")
-        titre_disques.setStyleSheet("font-weight:600;")
-        corps.addWidget(titre_disques)
-        aide_disques = QLabel(
-            "« Préparer… » efface entièrement le disque choisi et le réserve aux "
-            "sauvegardes. Le disque du système est protégé : il ne peut pas être choisi."
-        )
-        aide_disques.setWordWrap(True)
-        aide_disques.setStyleSheet(f"color:{COLORS['text_secondary']};")
-        corps.addWidget(aide_disques)
-        scan_row = QHBoxLayout()
-        self._scan_btn = QPushButton("Scanner les disques")
+        # Première copie : une ligne par endroit possible (29/12/2026). Avant,
+        # un sélecteur « disque du serveur / disque dédié » vivait à côté d'une
+        # liste de disques, et rien ne disait lequel des deux choisissait.
+        entete = QHBoxLayout()
+        entete.addWidget(self._titre_section("Première copie : sur ce serveur"), 1)
+        self._scan_btn = QPushButton("Actualiser")
         apply_button_style_to_widget(self._scan_btn, "reload")
         self._scan_btn.clicked.connect(self.scan)
-        scan_row.addWidget(self._scan_btn)
-        scan_row.addStretch(1)
-        corps.addLayout(scan_row)
+        entete.addWidget(self._scan_btn, 0, Qt.AlignTop)
+        layout.addLayout(entete)
+        layout.addWidget(self._sous_titre(
+            "Un seul emplacement est utilisé à la fois. De préférence, pas le disque de "
+            "vos applications."))
+        self._liste = ListeEmplacements()
+        self._liste.geste.connect(self._sur_geste)
+        layout.addWidget(self._liste)
 
-        self._tree = QTreeWidget()
-        self._tree.setColumnCount(len(_HEADERS))
-        self._tree.setHeaderLabels(_HEADERS)
-        self._tree.setStyleSheet(get_table_style())
-        self._tree.setRootIsDecorated(False)
-        self._tree.setSelectionMode(QAbstractItemView.SingleSelection)
-        self._tree.itemSelectionChanged.connect(self._update_actions)
-        self._tree.header().setSectionResizeMode(_COL_MODEL, QHeaderView.Stretch)
-        self._tree.setMinimumHeight(120)
-        corps.addWidget(self._tree, 1)
-
-        # Actions sur le disque sélectionné (la rangée passe à la ligne).
-        actions = FlowLayout(espacement=8)
-        self._unlock_btn = QPushButton("Déverrouiller && monter")
-        apply_button_style_to_widget(self._unlock_btn, "success")
-        self._unlock_btn.clicked.connect(self._unlock_and_mount)
-        actions.addWidget(self._unlock_btn)
-
-        self._mount_btn = QPushButton("Monter (non chiffré)")
-        apply_button_style_to_widget(self._mount_btn, "secondary")
-        self._mount_btn.clicked.connect(self._mount_plain)
-        actions.addWidget(self._mount_btn)
-
-        self._prepare_btn = QPushButton("Préparer…")
-        apply_button_style_to_widget(self._prepare_btn, "danger")
-        self._prepare_btn.clicked.connect(self._prepare)
-        actions.addWidget(self._prepare_btn)
-
-        self._unmount_btn = QPushButton("Démonter / verrouiller")
-        apply_button_style_to_widget(self._unmount_btn, "secondary")
-        self._unmount_btn.clicked.connect(self._unmount)
-        actions.addWidget(self._unmount_btn)
-        corps.addLayout(actions)
-
-        # Console des opérations.
+        # Suivi des opérations sur les disques : visible seulement s'il y en a eu.
         self._console = StreamConsole()
-        self._console.setMinimumHeight(120)   # dans une zone défilante : sinon elle s'écrase
-        corps.addWidget(self._console, 1)
+        self._console.setMinimumHeight(160)   # dans une zone défilante : sinon elle s'écrase
+        layout.addWidget(self._console)
+        self._console.setVisible(False)
 
-        self._sync_dest_switch()
-        self._update_actions()
+        layout.addSpacing(GAP_SM)
+        layout.addWidget(self._titre_section("Deuxième copie : ailleurs"))
+        layout.addWidget(self._sous_titre(
+            "Elle seule protège du vol, de l'incendie et d'une panne de tout le serveur. "
+            "Les deux façons peuvent servir ensemble."))
+        layout.addWidget(self._build_section_hors_site())
+        layout.addWidget(self._build_renvoi_coffre())
+        layout.addStretch(1)
+        self._rendre_lignes()
+
+    @staticmethod
+    def _titre_section(texte: str) -> QLabel:
+        label = QLabel(texte)
+        label.setStyleSheet(f"font-size:{FONT_PT_MOYEN}px; font-weight:600;")
+        return label
+
+    @staticmethod
+    def _sous_titre(texte: str) -> QLabel:
+        label = QLabel(texte)
+        label.setWordWrap(True)
+        label.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        return label
 
     # ------------------------------------------------- cycle de vie de la page
     def showEvent(self, event):
         super().showEvent(event)
-        self._sync_dest_switch()
         self._refresh_destination_banner()
         # La carte « Copie hors-site » lit les sources cochées « Répliquer
         # aussi vers le second serveur ». Elle n'était calculée qu'à la
@@ -1090,6 +1024,8 @@ class DisquePage(QWidget):
         else:
             self._scan_fait = False
             self._racine_chiffree = None
+            self._libres = {}
+            self._rendre_lignes()
 
     def refresh(self):
         """Pour le préchargement de la page Sauvegardes à la connexion : c'est
@@ -1106,12 +1042,19 @@ class DisquePage(QWidget):
         self._ssh.run_async(build_detect_luks_cmd(), self._on_racine)
         self._ssh.run_async(montages.build_fstab_lecture_cmd(), self._on_fstab)
         self._ssh.run_async(montages.build_crypttab_lecture_cmd(), self._on_crypttab)
+        self._ssh.run_async(montages.build_df_cmd(), self._on_df)
+        self._ssh.run_async(coffre_restic.build_coffre_installe_cmd(), self._on_coffre)
+
+    def _on_df(self, result):
+        # `df` rend 1 si UN montage est illisible, en listant quand même les autres.
+        self._libres = montages.parse_df(result.stdout)
+        self._rendre_lignes()
 
     def _on_racine(self, result):
         self._racine_chiffree = (
             parse_luks_racine(result.stdout) if result.exit_code == 0 else None
         )
-        self._rendre_demarrage()
+        self._rendre_lignes()
 
     def _on_fstab(self, result):
         self._fstab = montages.parse_fstab(result.stdout) if result.exit_code == 0 else []
@@ -1119,13 +1062,13 @@ class DisquePage(QWidget):
         # Texte brut gardé : les commentaires « Disque de données » posés par
         # l'appli désignent les disques à ne jamais proposer comme destination.
         self._fstab_texte = result.stdout if result.exit_code == 0 else ""
-        self._rendre_demarrage()
+        self._rendre_lignes()
 
     def _on_crypttab(self, result):
         self._crypttab = (
             montages.parse_crypttab(result.stdout) if result.exit_code == 0 else None
         )
-        self._rendre_demarrage()
+        self._rendre_lignes()
 
     def _on_findmnt(self, result):
         root_source = parse_findmnt_source(result.stdout) if result.exit_code == 0 else ""
@@ -1141,9 +1084,7 @@ class DisquePage(QWidget):
         self._system_disk = system_disk_name(self._devices, getattr(self, "_pending_root", ""))
         self._stabiliser_source()
         self._scan_fait = True
-        self._rebuild_tree()
         self._refresh_destination_banner()
-        self._rendre_demarrage()
         suite, self._apres_scan = self._apres_scan, None
         if suite is not None:
             suite()
@@ -1165,125 +1106,181 @@ class DisquePage(QWidget):
         if nouvelle and nouvelle != source:
             self._config.set("backup_target_source", nouvelle)
 
-    def _rebuild_tree(self):
-        selected = self._selected_name()
-        self._tree.clear()
-        # Tous les disques (TYPE=disk) sont affichés ; tous les candidats
-        # non-système sont sélectionnables, externes (USB) comme internes
-        # (SATA/NVMe secondaire) — seul le disque système est protégé.
-        for dev in [d for d in self._devices if d.dtype == "disk"]:
-            is_system = dev.name == self._system_disk
-            selectable = not is_system
-            label = dev.model or "(disque)"
-            if is_system:
-                state = "système — protégé"
-            else:
-                portee = "externe" if dev.is_external else "interne"
-                state = f"{portee}, {disk_state_label(self._devices, dev.name)}"
-            item = QTreeWidgetItem(self._tree)
-            item.setText(_COL_MODEL, label)
-            item.setText(_COL_DEV, dev.path)
-            item.setText(_COL_SIZE, human_size(dev.size))
-            item.setText(_COL_STATE, state)
-            item.setData(_COL_MODEL, _ROLE_NAME, dev.name)
-            item.setData(_COL_MODEL, _ROLE_SELECTABLE, selectable)
-            if not selectable:
-                for col in range(len(_HEADERS)):
-                    item.setForeground(col, Qt.gray)
-                flags = item.flags() & ~Qt.ItemIsSelectable
-                item.setFlags(flags)
-        if selected is not None:
-            self._reselect(selected)
+    # ------------------------------------------------- lignes et gestes
+    def _emplacements(self) -> list:
+        return emplacements.lister(
+            self._config, self._devices, self._system_disk, self._fstab, self._crypttab,
+            self._racine_chiffree, self._libres,
+            lambda nom: self._reprise_possible(self._devices, nom) is not None)
+
+    def _rendre_lignes(self):
+        """Redessine les emplacements d'après la dernière lecture du serveur."""
+        if self._scan_fait:
+            self._liste.afficher(self._emplacements())
+        else:
+            self._liste.afficher([], "Lecture des disques…" if self._ssh.is_connected()
+                                 else "Connectez-vous pour voir les disques du serveur.")
         self._update_actions()
 
-    def _reselect(self, name: str):
-        for i in range(self._tree.topLevelItemCount()):
-            item = self._tree.topLevelItem(i)
-            if item.data(_COL_MODEL, _ROLE_NAME) == name:
-                self._tree.setCurrentItem(item)
-                return
-
-    # ------------------------------------------------- sélection
-    def _selected_name(self) -> str | None:
-        items = self._tree.selectedItems()
-        if not items:
-            return None
-        return items[0].data(_COL_MODEL, _ROLE_NAME)
+    def _sur_geste(self, geste: str, cle: str):
+        """Un bouton d'une ligne. Le disque visé est retenu : les gestes qui
+        suivent (ouvrir, monter, préparer, démonter) travaillent dessus."""
+        if self._busy or not self._require_connected():
+            return
+        if geste == CHANGER_DOSSIER:
+            self._changer_dossier()
+        elif geste == DEMARRAGE:
+            self._geste_demarrage()
+        elif geste == emplacements.UTILISER_DOSSIER:
+            self._utiliser_dossier()
+        elif geste == emplacements.REMETTRE:
+            self._remonter_destination()
+        elif geste == emplacements.RETIRER:
+            self._cible_nom = cle
+            self._retirer_disque()
+        elif geste == emplacements.UTILISER_DISQUE:
+            self._cible_nom = cle
+            self._utiliser_disque()
 
     def _selected_device(self) -> Device | None:
-        name = self._selected_name()
-        if name is None:
-            return None
-        for dev in self._devices:
-            if dev.name == name:
-                return dev
-        return None
+        """Le disque de la ligne cliquée, tel que lu au dernier passage."""
+        return next((d for d in self._devices
+                     if d.name == self._cible_nom and d.dtype == "disk"), None)
 
     def _update_actions(self):
-        dev = self._selected_device()
-        has = dev is not None and not self._busy
-        encrypted = has and is_disk_encrypted(self._devices, dev.name)
-        mounted = has and is_disk_mounted(self._devices, dev.name)
-        # Relecture du 12/12/2026 : un disque déjà MONTÉ sous d'autres noms
-        # (fstab/crypttab écrits à la main) grisait les deux boutons, et la
-        # question « Retenir ces noms ? » ne pouvait jamais s'afficher. Le
-        # bouton reste actif et dit ce qu'il fera.
-        reprise = (self._reprise_possible(self._devices, dev.name)
-                   if has and mounted else None)
-        self._unlock_btn.setEnabled(bool(has and encrypted and (not mounted or reprise)))
-        self._mount_btn.setEnabled(bool(has and not encrypted and (not mounted or reprise)))
-        if reprise is not None:
-            bouton = self._unlock_btn if encrypted else self._mount_btn
-            bouton.setText("Utiliser tel qu'il est monté…")
-            bouton.setToolTip(
-                "Ce disque est déjà en service sur le serveur sous d'autres noms : "
-                "l'application peut les retenir et l'utiliser comme destination, "
-                "sans rien modifier sur le serveur.")
-        if reprise is None or not encrypted:
-            self._unlock_btn.setText("Déverrouiller && monter")
-            self._unlock_btn.setToolTip("")
-        if reprise is None or encrypted:
-            self._mount_btn.setText("Monter (non chiffré)")
-            self._mount_btn.setToolTip("")
-        self._prepare_btn.setEnabled(bool(has and not mounted))
-        self._unmount_btn.setEnabled(bool(has and mounted))
+        self._liste.activer(not self._busy)
         self._scan_btn.setEnabled(not self._busy)
-        self._dest_switch.setEnabled(not self._busy)
+
+    def _utiliser_disque(self):
+        """« Utiliser ce disque… » : une seule question, son contenu."""
+        dev = self._selected_device()
+        if dev is None:
+            return
+        chiffre = is_disk_encrypted(self._devices, dev.name)
+        if is_disk_mounted(self._devices, dev.name):
+            # Déjà en service sur le serveur : rien à choisir, rien à effacer.
+            self._garder_disque(chiffre)
+            return
+        motif = self._refus_effacement(dev)
+        choix, defaut = emplacements.choix_contenu(
+            self._devices, dev, motif, self._racine_chiffree)
+        contenu = choix[0].cle == emplacements.GARDER
+        nom = " ".join((dev.model or dev.name).split())
+        actuel = emplacements.noms_utilises(self._emplacements())
+        reponse = DialogueChoix.demander(
+            self, f"Utiliser « {nom} » pour les sauvegardes",
+            f"Ce disque de {human_size(dev.size)} "
+            + ("est chiffré. Que faire de son contenu ?" if chiffre
+               else "contient déjà des fichiers. Que faire de son contenu ?" if contenu
+               else "est à préparer. Tout ce qu'il porte sera effacé."),
+            choix, defaut,
+            (f"Les anciennes sauvegardes restent sur « {actuel} ». " if actuel else "")
+            + "Le planning du serveur sera à mettre à jour ensuite : l'application vous "
+              "le proposera.",
+        )
+        if reponse == emplacements.GARDER:
+            self._garder_disque(chiffre)
+        elif reponse:
+            self._prepare(chiffrer=reponse == emplacements.CHIFFRER)
+
+    def _garder_disque(self, chiffre: bool):
+        if chiffre:
+            self._unlock_and_mount()
+        else:
+            self._mount_plain()
+
+    def _refus_effacement(self, dev: Device) -> str:
+        """Pourquoi ce disque ne peut pas être effacé, "" s'il peut l'être."""
+        if not self._fstab_lu:
+            return ("/etc/fstab n'a pas pu être lu : impossible de vérifier que ce disque "
+                    "n'est pas déclaré au démarrage. Actualisez la page.")
+        return prepare_guard(self._devices, dev.name, self._system_disk,
+                             fstab=self._fstab, crypttab=self._crypttab,
+                             config=self._config, avec_demarrage=True) or ""
+
+    def _utiliser_dossier(self):
+        """Revenir au dossier du serveur. Le disque actuel reste en place."""
+        dossier = str(self._config.get("backup_dir") or "")
+        actuel = emplacements.noms_utilises(self._emplacements())
+        if QMessageBox.question(
+            self, "Utiliser ce dossier",
+            f"Les prochaines sauvegardes iront dans {dossier}, sur le serveur lui-même : "
+            "une panne de son disque emporterait aussi vos applications.\n\n"
+            + (f"Les anciennes sauvegardes restent sur « {actuel} ».\n\n" if actuel else "")
+            + "Continuer ?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        self._changer_destination({"backup_target": "interne"})
+
+    def _changer_dossier(self):
+        """Autre dossier du serveur pour les copies (aussi dans les Réglages)."""
+        actuel = str(self._config.get("backup_dir") or "")
+        utilise = destination_sauvegarde(self._config).kind == "interne"
+        nouveau = demander_emplacement(
+            self, "Changer de dossier",
+            "Dossier du serveur où ranger les copies."
+            + (f" Les anciennes sauvegardes restent dans {actuel}." if utilise else ""),
+            actuel, usage=chemins_serveur.SAUVEGARDES, ssh=self._ssh,
+            contexte=lambda: {"stacks_dir": str(self._config.get("stacks_dir") or "")},
+            raccourcis=lambda: chemins_serveur.raccourcis(self._config))
+        if nouveau and nouveau != actuel:
+            self._changer_destination({"backup_dir": nouveau})
+
+    def _changer_destination(self, reglages: dict):
+        """Retient la destination, puis propose d'en avertir le serveur.
+
+        Le programme de nuit garde l'ancienne tant qu'il n'est pas mis à jour :
+        le proposer tout de suite évite des copies au mauvais endroit."""
+        avant = destination_sauvegarde(self._config)
+        for cle, valeur in reglages.items():
+            if self._config.get(cle) != valeur:
+                self._config.set(cle, valeur)
+        apres = destination_sauvegarde(self._config)
+        if (avant.dir, avant.check_cmd) != (apres.dir, apres.check_cmd):
+            suite = self._apres_scan
+            self._apres_scan = lambda: self._proposer_planning(suite)
+        self._refresh_destination_banner()
+        self.scan()
+
+    def _proposer_planning(self, suite=None):
+        """Met le planning du serveur d'accord avec la nouvelle destination, puis
+        appelle `suite` (réglage « au démarrage » d'un disque neuf)."""
+        def fin(_installe=False):
+            if suite is not None:
+                suite()
+
+        planning = self.planning
+        if planning is not None:
+            planning.recharger_donnees_locales()
+        if (planning is None or planning.occupe
+                or not self._config.get("auto_backup_enabled")):
+            fin()
+            return
+        if QMessageBox.question(
+            self, "Mettre à jour le planning",
+            "Les sauvegardes automatiques du serveur écrivent encore à l'ancien "
+            f"emplacement.\n\nLes envoyer maintenant dans "
+            f"{destination_sauvegarde(self._config).dir} ?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+        ) != QMessageBox.Yes:
+            fin()
+            return
+
+        def installe(reussi: bool):
+            if not reussi:
+                show_error(self, "Planning pas mis à jour",
+                           "Le serveur écrit encore à l'ancien emplacement. Le changement "
+                           "reste à appliquer dans l'onglet Planning.")
+            fin()
+
+        planning.installer(set(), installe)
 
     # ------------------------------------------------- destination active
-    def _sync_dest_switch(self):
-        idx = 1 if str(self._config.get("backup_target")) == "disque_externe" else 0
-        self._dest_switch.set_index(idx)
-
-    def _on_dest_changed(self, index: int):
-        if index == 1:
-            # Bascule sur « Disque externe » : n'a de sens que si un montage existe.
-            if not destination_externe_visible(self._config, self._devices):
-                self._sync_dest_switch()
-                nom = montages.disque_sauvegarde_configure(self._config, self._devices)
-                if nom is not None and self._proposer_reprise(
-                        self._devices, nom, lambda: self._on_dest_changed(1),
-                        chiffre=is_disk_encrypted(self._devices, nom)):
-                    return
-                show_error(
-                    self, "Disque externe absent",
-                    "Le disque de sauvegarde configuré n'est pas actuellement monté. "
-                    "Sélectionnez-le dans la liste puis utilisez le bouton de montage ; "
-                    "la destination basculera automatiquement dessus.",
-                )
-                return
-            self._config.set("backup_target", "disque_externe")
-            # Après une reprise des noms, l'interrupteur avait été remis sur
-            # « Interne » avant le relancement : on le recale (12/12/2026).
-            self._sync_dest_switch()
-        else:
-            self._config.set("backup_target", "interne")
-        self._refresh_destination_banner()
-
     def _refresh_destination_banner(self):
-        dest = destination_sauvegarde(self._config)
-        # Chip d'accueil + ligne « Où ? » du bandeau Sauvegardes : seulement
-        # après un vrai scan — avant, « non monté » serait une fausse alerte.
+        """Pastille d'accueil et en-tête de la page Sauvegardes, puis les lignes."""
+        # Seulement après une vraie lecture : avant, « non monté » serait une
+        # fausse alerte.
         if self._scan_fait:
             texte, niveau = montages.resume_destination(
                 self._config, self._devices, self._racine_chiffree
@@ -1291,59 +1288,7 @@ class DisquePage(QWidget):
             chip = getattr(self._services, "set_status_chip", None)
             if callable(chip):
                 chip("destination", f"Sauvegardes : {texte}", niveau)
-        self._remonter_btn.setVisible(False)
-        if dest.kind.startswith("externe") and not destination_externe_visible(
-            self._config, self._devices,
-        ):
-            nom = (montages.disque_sauvegarde_configure(self._config, self._devices)
-                   if self._scan_fait else None)
-            suite = ""
-            if self._scan_fait and nom is None:
-                suite = (" Le disque configuré n'est pas visible sur le serveur : "
-                         "détaché ou débranché ?")
-            self._show_banner(
-                f"Destination externe configurée, mais aucun support correspondant "
-                f"n'est monté sur {dest.dir}. Les sauvegardes sont bloquées jusqu'au "
-                f"montage.{suite}",
-                COLORS["danger"],
-            )
-            if nom is not None:
-                chiffre = is_disk_encrypted(self._devices, nom)
-                self._remonter_btn.setText(
-                    "Déverrouiller && monter le disque de sauvegarde" if chiffre
-                    else "Monter le disque de sauvegarde"
-                )
-                self._remonter_btn.adjustSize()
-                self._remonter_btn.setVisible(True)
-            return
-        if dest.kind == "externe_clair":
-            texte, niveau = montages.resume_destination(
-                self._config, self._devices, self._racine_chiffree
-            )
-            if niveau == "ok":
-                self._show_banner(
-                    f"Destination : disque en clair, monté sur {dest.dir}. C'est le "
-                    "choix conseillé ici : le système du serveur n'étant pas chiffré, "
-                    "un disque chiffré ne pourrait pas s'ouvrir seul au démarrage.",
-                    COLORS["success"],
-                )
-            else:
-                self._show_banner(AVERT_CLAIR, COLORS["warning"])
-        elif dest.kind == "externe_chiffre":
-            self._show_banner(
-                f"Destination : disque externe chiffré, monté sur {dest.dir}.",
-                COLORS["success"],
-            )
-        else:
-            self._banner.setVisible(False)
-
-    def _show_banner(self, text: str, color: str):
-        self._banner.setText(text)
-        self._banner.setStyleSheet(
-            f"background:{COLORS['bg_alt']}; color:{color}; font-weight:600; "
-            f"border:1px solid {color}; border-radius:6px; padding:8px;"
-        )
-        self._banner.setVisible(True)
+        self._rendre_lignes()
 
     # ------------------------------ au démarrage (révision du 27/09/2026)
     def _etat_demarrage(self):
@@ -1354,48 +1299,18 @@ class DisquePage(QWidget):
             self._racine_chiffree,
         )
 
-    def _rendre_demarrage(self):
-        etat = self._etat_demarrage()
-        if etat is None:
-            self._demarrage_carte.setVisible(False)
-            return
-        couleurs = {"ok": COLORS["success_log"], "warning": COLORS["warning"],
-                    "danger": COLORS["danger"], "info": COLORS["text_secondary"]}
-        couleur = couleurs.get(etat.niveau, COLORS["text_secondary"])
-        message = (etat.message or "").replace("&", "&amp;").replace("<", "&lt;")
-        self._demarrage_label.setText(
-            f"<span style='color:{couleur};'>&#9679;</span>&nbsp; {message}"
-        )
-        libelles = {
-            montages.GESTE_RENDRE_AUTOMATIQUE: "Remonter automatiquement au démarrage…",
-            montages.GESTE_OUVRIR_AUTO: "Ouvrir automatiquement au démarrage…",
-            montages.GESTE_REPARER_OUVERTURE: "Réparer l'ouverture au démarrage…",
-            montages.GESTE_CORRIGER_DEMARRAGE: "Corriger la ligne de démarrage…",
-        }
-        self._demarrage_geste = etat.geste
-        self._demarrage_ligne = etat.ligne
-        libelle = libelles.get(etat.geste)
-        self._demarrage_btn.setVisible(libelle is not None)
-        if libelle:
-            self._demarrage_btn.setText(libelle)
-            # Le libellé change après la construction : sans ceci, le bouton
-            # garde la largeur calculée pour un texte vide (constaté au rendu).
-            self._demarrage_btn.adjustSize()
-        self._demarrage_btn.setEnabled(not self._busy)
-        self._demarrage_carte.setVisible(True)
-
     def _geste_demarrage(self):
-        if self._busy or not self._require_connected():
+        etat = self._etat_demarrage()
+        if self._busy or etat is None or not self._require_connected():
             return
-        if self._demarrage_geste == montages.GESTE_RENDRE_AUTOMATIQUE:
+        if etat.geste == montages.GESTE_RENDRE_AUTOMATIQUE:
             self._rendre_automatique()
-        elif self._demarrage_geste in (montages.GESTE_OUVRIR_AUTO,
-                                       montages.GESTE_REPARER_OUVERTURE):
+        elif etat.geste in (montages.GESTE_OUVRIR_AUTO, montages.GESTE_REPARER_OUVERTURE):
             # Même geste : une déclaration existante est gardée si elle est
             # juste, sinon commentée et remplacée (12/12/2026).
             self._ouvrir_automatiquement()
-        elif self._demarrage_geste == montages.GESTE_CORRIGER_DEMARRAGE:
-            self._corriger_demarrage(self._demarrage_ligne)
+        elif etat.geste == montages.GESTE_CORRIGER_DEMARRAGE:
+            self._corriger_demarrage(etat.ligne)
 
     def _points_reserves(self) -> list[str]:
         """Dossiers qu'un point de montage repris ne doit ni recouvrir ni
@@ -1442,21 +1357,12 @@ class DisquePage(QWidget):
         if reprise.point:
             lignes.append(f"• il est monté sur {reprise.point} "
                           f"(l'application attendait {noms.point}).")
-        # Le script de nuit installé garde l'ancien chemin : le dire tout de
-        # suite plutôt que laisser croire qu'il suit seul (relecture 12/12/2026).
-        planif = ""
-        if reprise.point and self._config.get("auto_backup_enabled"):
-            planif = (
-                "\n\nLes sauvegardes automatiques étant actives, réinstallez "
-                "ensuite la planification : onglet « Planning » → "
-                "« Installer / mettre à jour la planification »."
-            )
         reponse = QMessageBox.question(
             self, "Disque déjà en service",
             "Ce disque est déjà en service sur le serveur :\n" + "\n".join(lignes)
             + "\n\nRetenir ces noms pour ce serveur ? Rien n'est modifié sur le "
             "serveur : les sauvegardes et le démarrage automatique utiliseront "
-            "ces noms. Ses fichiers actuels restent en place." + planif,
+            "ces noms. Ses fichiers actuels restent en place.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
         )
         if reponse != QMessageBox.Yes:
@@ -1496,12 +1402,11 @@ class DisquePage(QWidget):
         return True
 
     def _remonter_destination(self):
-        """Bouton du bandeau rouge : vise LE disque configuré, sans passer par
-        une sélection dans la liste."""
+        """« Remettre en service… » : rouvre et remonte LE disque configuré."""
         nom = montages.disque_sauvegarde_configure(self._config, self._devices)
         if nom is None:
             return
-        self._reselect(nom)
+        self._cible_nom = nom
         if is_disk_encrypted(self._devices, nom):
             self._unlock_and_mount()
         else:
@@ -1794,16 +1699,41 @@ class DisquePage(QWidget):
         """L'autre façon d'envoyer ses copies sur le second serveur. Le coffre
         garde sa propre page (choix de Yannis, 19/12/2026) : ici, un renvoi."""
         cadre = carte("Coffre hors-site")
-        cadre.layout().addWidget(texte_carte(
-            "Le coffre envoie chaque nuit, chiffré, seulement ce qui a changé : à préférer "
-            "pour les applications volumineuses. La copie simple ci-dessus renvoie des "
-            "sauvegardes entières, lisibles sans outil particulier. Les deux peuvent "
-            "servir ensemble.", secondaire=True))
-        bouton = QPushButton("Ouvrir ou installer le coffre")
-        apply_button_style_to_widget(bouton, "secondary")
-        bouton.clicked.connect(self._ouvrir_coffre)
-        cadre.layout().addWidget(bouton, 0, Qt.AlignLeft)
+        self._lbl_coffre = texte_carte("", secondaire=True)
+        cadre.layout().addWidget(self._lbl_coffre)
+        self._btn_coffre = QPushButton()
+        apply_button_style_to_widget(self._btn_coffre, "secondary")
+        self._btn_coffre.clicked.connect(self._ouvrir_coffre)
+        cadre.layout().addWidget(self._btn_coffre, 0, Qt.AlignLeft)
+        self._dire_coffre("Chiffré, n'envoie que ce qui a changé.", "Ouvrir ou installer")
         return cadre
+
+    def _dire_coffre(self, texte: str, bouton: str, couleur: str = "text_secondary"):
+        self._lbl_coffre.setText(texte)
+        self._lbl_coffre.setStyleSheet(f"color:{COLORS[couleur]}; border:none;")
+        self._btn_coffre.setText(bouton)
+        self._btn_coffre.adjustSize()
+
+    def _on_coffre(self, result):
+        """Coffre en place ? Si oui, la date du dernier envoi."""
+        if result.exit_code != 0:
+            self._dire_coffre(
+                "Pas installé. Chiffré, n'envoie que ce qui a changé : à préférer pour "
+                "les applications volumineuses.", "Installer…")
+            return
+        if self._btn_coffre.text() != "Ouvrir le coffre":
+            self._dire_coffre("Installé. Chiffré, n'envoie que ce qui a changé.",
+                              "Ouvrir le coffre")
+        self._ssh.run_async(coffre_etat.build_lire_etat_cmd(), self._on_etat_coffre)
+
+    def _on_etat_coffre(self, result):
+        if result.exit_code != 0:
+            return
+        phrase, niveau = coffre_etat.resume_dernier_envoi(
+            coffre_etat.lire_etat(result.stdout))
+        self._dire_coffre(f"{phrase} Chiffré, n'envoie que ce qui a changé.",
+                          "Ouvrir le coffre",
+                          "danger" if niveau == "probleme" else "text_secondary")
 
     def _ouvrir_coffre(self):
         """La page du coffre s'il est installé, sinon son parcours d'installation."""
@@ -1835,6 +1765,12 @@ class DisquePage(QWidget):
         cadre.layout().addWidget(self._lbl_hors_site)
 
         ligne = FlowLayout(espacement=8)
+        self._btn_installer_distant = QPushButton("Installer…")
+        apply_button_style_to_widget(self._btn_installer_distant, "secondary")
+        self._btn_installer_distant.clicked.connect(
+            lambda _c=False: self._services.open_page(
+                "installation", parcours_id="sauvegarde_distante"))
+        ligne.addWidget(self._btn_installer_distant)
         self._btn_pousser = QPushButton("Pousser maintenant")
         apply_button_style_to_widget(self._btn_pousser, "secondary")
         self._btn_pousser.clicked.connect(self._pousser_maintenant)
@@ -1882,10 +1818,13 @@ class DisquePage(QWidget):
         # cible distante configurée.
         self._btn_voir_distant.setEnabled(cible is not None)
         self._btn_recuperer.setEnabled(cible is not None)
+        # Pas installée : un seul bouton, pour l'installer.
+        self._btn_installer_distant.setVisible(cible is None)
+        for bouton in (self._btn_pousser, self._btn_voir_distant, self._btn_recuperer):
+            bouton.setVisible(cible is not None)
         if cible is None:
             self._lbl_hors_site.setText(
-                "Non configurée. Pour l'activer : page « Installation & guides » "
-                "→ parcours « Sauvegarde vers un second serveur »."
+                "Pas installée. Des sauvegardes entières, lisibles sans outil particulier."
             )
             self._btn_pousser.setEnabled(False)
         elif not self._dossiers_hors_site():
@@ -1957,9 +1896,8 @@ class DisquePage(QWidget):
             )
             if a_jour is False:
                 self._lbl_hors_site.setText(
-                    f"{complet}\nLa copie de nuit n'applique pas encore ces "
-                    "réglages : onglet Planning → « Installer / mettre à "
-                    "jour la planification »."
+                    f"{complet}\nDes changements restent à appliquer au serveur : "
+                    "onglet Planning."
                 )
 
         self._ssh.run_async(build_lire_etat_envoi_cmd(cible.key_path), apres_etat)
@@ -2175,7 +2113,12 @@ class DisquePage(QWidget):
             (d for d in devices if d.name == _short_name(mapper) and d.dtype == "crypt"),
             None,
         )
-        if mapper_meme_nom is not None and mapper_ouvert is None:
+        # L'ancien disque de sauvegarde tient encore l'emplacement : il est
+        # démonté et refermé d'abord.
+        liberer = self._etapes_liberer(dev.name, devices)
+        if liberer is None:
+            return
+        if mapper_meme_nom is not None and mapper_ouvert is None and not liberer:
             show_error(
                 self, "Conflit de volume chiffré",
                 f"Le nom /dev/mapper/{mapper} est déjà utilisé par un autre disque. "
@@ -2198,10 +2141,11 @@ class DisquePage(QWidget):
                            build_mounted_source_check_cmd(mapper_path(mapper), mount))],
                     "Vérification du montage existant",
                     lambda: self._activate_external(
-                        chiffre=True, source_path=mapper_path(mapper)),
+                        chiffre=True, source_path=mapper_path(mapper),
+                        uuid_luks=luks_dev.uuid),
                 )
                 return
-            steps = [
+            steps = liberer + [
                 _Step("Volume LUKS déjà déverrouillé — réutilisation",
                       f"test -b {shlex.quote(mapper_path(mapper))}"),
                 _Step("Création du point de montage", build_mkdir_cmd(mount)),
@@ -2213,14 +2157,33 @@ class DisquePage(QWidget):
             self._run_steps(
                 steps, "Montage du volume déjà déverrouillé",
                 lambda: self._activate_external(
-                    chiffre=True, source_path=mapper_path(mapper)),
+                    chiffre=True, source_path=mapper_path(mapper),
+                    uuid_luks=luks_dev.uuid),
             )
             return
 
-        passphrase = self._ask_passphrase("Déverrouiller le disque", confirm=False)
+        if liberer and not confirm_action(
+            self, "Remplacer le disque de sauvegarde",
+            "Le disque qui occupe l'emplacement des sauvegardes va être démonté, puis "
+            "celui-ci prendra sa place. Rien n'est effacé, ni sur l'un ni sur l'autre. Si "
+            "une sauvegarde est en cours, attendez qu'elle finisse.",
+            "\n".join([e.cmd for e in liberer]
+                      + [build_luksopen_cmd(luks_dev.path, mapper),
+                         build_mount_cmd(mapper_path(mapper), mount)]),
+        ):
+            return
+        # Le mot de passe mémorisé est celui du disque configuré, d'aucun autre.
+        configure = montages.disque_sauvegarde_configure(self._config, devices) == dev.name
+        passphrase = self._ask_passphrase("Déverrouiller le disque", confirm=False,
+                                          memorisee=configure)
         if passphrase is None:
             return
-        steps = [
+        steps = []
+        if liberer:
+            # Mauvais mot de passe : le savoir AVANT de démonter l'ancien disque.
+            steps.append(_Step("Vérification du mot de passe",
+                               build_tester_passphrase_cmd(luks_dev.path), passphrase))
+        steps += liberer + [
             _Step("Déverrouillage (LUKS)",
                   build_luksopen_cmd(luks_dev.path, mapper), passphrase),
             _Step("Création du point de montage", build_mkdir_cmd(mount)),
@@ -2229,9 +2192,44 @@ class DisquePage(QWidget):
             _Step("Vérification du support monté",
                   build_mounted_source_check_cmd(mapper_path(mapper), mount)),
         ]
-        self._run_steps(steps, "Déverrouillage & montage",
-                        lambda: self._activate_external(
-                            chiffre=True, source_path=mapper_path(mapper)))
+
+        def ouvert():
+            self._activate_external(chiffre=True, source_path=mapper_path(mapper),
+                                    uuid_luks=luks_dev.uuid)
+            if not configure:
+                self._maybe_remember_passphrase(passphrase)
+
+        self._run_steps(steps, "Déverrouillage & montage", ouvert)
+
+    def _etapes_liberer(self, disque: str, devices) -> list[_Step] | None:
+        """Étapes qui libèrent le dossier et le nom du disque de sauvegarde quand
+        l'ANCIEN les occupe encore. [] : rien à libérer. None : c'est un disque
+        inconnu qui les tient, on n'y touche pas (l'utilisateur est prévenu)."""
+        noms = noms_disque_sauvegarde(self._config)
+        monte = next((d for d in devices if d.mountpoint == noms.point), None)
+        ouvert = next((d for d in devices
+                       if d.dtype == "crypt" and d.name == _short_name(noms.mapper)), None)
+        occupants = {disk_of(devices, d.name) for d in (monte, ouvert) if d is not None}
+        occupants.discard(disque)
+        if not occupants:
+            return []
+        ancien = montages.disque_sauvegarde_configure(self._config, devices)
+        if occupants != {ancien}:
+            show_error(
+                self, "Emplacement déjà occupé",
+                f"Un autre disque que celui des sauvegardes occupe {noms.point}, ou le nom "
+                f"« {noms.mapper} ». L'application ne le démonte pas. Aucune action n'a été "
+                "effectuée.",
+            )
+            return None
+        etapes = []
+        if monte is not None and disk_of(devices, monte.name) == ancien:
+            etapes.append(_Step("Démontage de l'ancien disque de sauvegarde",
+                                build_safe_umount_cmd(monte.path, noms.point)))
+        if ouvert is not None and disk_of(devices, ouvert.name) == ancien:
+            etapes.append(_Step("Verrouillage de l'ancien disque de sauvegarde",
+                                build_luksclose_cmd(noms.mapper)))
+        return etapes
 
     def _mount_plain(self):
         dev = self._selected_device()
@@ -2251,6 +2249,9 @@ class DisquePage(QWidget):
                 "l'application ne va pas en choisir une au hasard. Démontez les autres "
                 "partitions ou utilisez un support avec une seule partition, puis réessayez.",
             )
+            return
+        liberer = self._etapes_liberer(dev.name, self._devices)
+        if liberer is None:
             return
         # /dev/sdb1 peut devenir /dev/sdc1 après un rebranchement. L'UUID du
         # système de fichiers fournit une identité stable pour les sauvegardes
@@ -2272,12 +2273,13 @@ class DisquePage(QWidget):
             "Monter un disque non chiffré",
             "Ce disque n'est PAS chiffré : les sauvegardes qui y seront écrites ne "
             "seront pas protégées en cas de perte ou de vol. Continuer ?",
-            build_mount_cmd(source, noms_disque_sauvegarde(self._config).point),
+            "\n".join([e.cmd for e in liberer]
+                      + [build_mount_cmd(source, noms_disque_sauvegarde(self._config).point)]),
             danger=True,
         ):
             return
         mount = noms_disque_sauvegarde(self._config).point
-        steps = [
+        steps = liberer + [
             _Step("Création du point de montage", build_mkdir_cmd(mount)),
             _Step("Vérification du point de montage", build_mount_target_free_cmd(mount)),
             _Step("Montage", build_mount_for_user_cmd(source, mount, volume.fstype)),
@@ -2293,26 +2295,17 @@ class DisquePage(QWidget):
                         lambda: self._activate_external(
                             chiffre=False, source_path=source))
 
-    def _prepare(self):
+    def _prepare(self, chiffrer: bool):
+        """Efface le disque de la ligne cliquée et en fait le disque de sauvegarde."""
         dev = self._selected_device()
         if dev is None or not self._require_connected():
             return
-        if not self._fstab_lu:
-            show_error(self, "Préparation refusée",
-                       "/etc/fstab n'a pas pu être lu : impossible de vérifier que ce "
-                       "disque n'est pas déclaré au démarrage. Rescanne les disques.")
-            return
-        motif = prepare_guard(self._devices, dev.name, self._system_disk,
-                              fstab=self._fstab, crypttab=self._crypttab,
-                              config=self._config, avec_demarrage=True)
-        if motif is not None:
+        motif = self._refus_effacement(dev)
+        if motif:
             show_error(self, "Préparation refusée", motif)
             return
-
-        # Révision du 27/09/2026 : chiffré OU en clair, avec un conseil
-        # calculé selon le serveur (système chiffré ?) et le disque (amovible ?).
-        chiffrer = self._choisir_mode(dev)
-        if chiffrer is None:
+        liberer = self._etapes_liberer(dev.name, self._devices)
+        if liberer is None:
             return
 
         mapper = noms_disque_sauvegarde(self._config).mapper
@@ -2333,6 +2326,7 @@ class DisquePage(QWidget):
             return
         if chiffrer:
             apercu = "\n".join([
+                *(e.cmd for e in liberer),
                 efface,
                 build_luksopen_cmd(dev.path, mapper),
                 build_mkfs_cmd(mapper),
@@ -2340,6 +2334,7 @@ class DisquePage(QWidget):
             ])
         else:
             apercu = "\n".join([
+                *(e.cmd for e in liberer),
                 efface,
                 build_mount_cmd(dev.path, mount),
             ])
@@ -2383,14 +2378,14 @@ class DisquePage(QWidget):
                 return
 
         if not chiffrer:
-            self._preparer_clair(dev, mount, efface)
+            self._preparer_clair(dev, mount, efface, liberer)
             return
 
         passphrase = self._ask_passphrase("Chiffrer le disque", confirm=True)
         if passphrase is None:
             return
 
-        steps = [
+        steps = liberer + [
             _Step("Vérification (c'est bien le disque affiché, rien n'y est monté), "
                   "effacement et chiffrement", efface, passphrase),
             _Step("Ouverture du volume", build_luksopen_cmd(dev.path, mapper), passphrase),
@@ -2408,40 +2403,6 @@ class DisquePage(QWidget):
         ]
         self._run_steps(steps, "Préparation du disque chiffré",
                         lambda: self._after_prepare(dev.path))
-
-    def _choisir_mode(self, dev: Device) -> bool | None:
-        """True = chiffré, False = en clair, None = annulé. Le choix conseillé
-        est le bouton par défaut, et sa raison est écrite en toutes lettres."""
-        conseil, raison = montages.recommander_chiffrement(
-            self._racine_chiffree, dev.is_external
-        )
-        boite = QMessageBox(self)
-        boite.setWindowTitle("Chiffré ou en clair ?")
-        boite.setIcon(QMessageBox.Question)
-        boite.setText(
-            "Comment préparer ce disque de sauvegarde ?\n\n"
-            f"Conseil pour ce serveur : {'CHIFFRÉ' if conseil else 'EN CLAIR'}.\n{raison}"
-        )
-        boite.setInformativeText(
-            "Chiffré : illisible sans la passphrase si le disque est perdu ou volé.\n"
-            "En clair : lisible par qui a le disque en main, mais se remonte seul "
-            "au démarrage sans rien demander."
-        )
-        chiffre = boite.addButton(
-            "Chiffré (LUKS)" + (" — conseillé" if conseil else ""), QMessageBox.AcceptRole
-        )
-        clair = boite.addButton(
-            "En clair (ext4)" + ("" if conseil else " — conseillé"), QMessageBox.AcceptRole
-        )
-        boite.addButton("Annuler", QMessageBox.RejectRole)
-        boite.setDefaultButton(chiffre if conseil else clair)
-        boite.exec()
-        choisi = boite.clickedButton()
-        if choisi is chiffre:
-            return True
-        if choisi is clair:
-            return False
-        return None
 
     def _avertissement_migration(self, dev: Device) -> str:
         """Préparer le disque qui EST la destination actuelle efface les
@@ -2463,8 +2424,8 @@ class DisquePage(QWidget):
             "pour repartir d'un exemplaire complet."
         )
 
-    def _preparer_clair(self, dev: Device, mount: str, efface: str):
-        steps = [
+    def _preparer_clair(self, dev: Device, mount: str, efface: str, liberer: list):
+        steps = liberer + [
             _Step("Vérification (c'est bien le disque affiché, rien n'y est monté), "
                   "effacement et formatage ext4", efface),
             _Step("Création du point de montage", build_mkdir_cmd(mount)),
@@ -2494,8 +2455,8 @@ class DisquePage(QWidget):
                 show_error(
                     self, "Disque préparé",
                     "Le disque est formaté et monté, mais son identifiant (UUID) n'a "
-                    "pas pu être lu. Rescanne les disques, puis « Utiliser tel qu'il "
-                    "est monté… » pour en faire la destination des sauvegardes.")
+                    "pas pu être lu. Actualisez la page, puis « Utiliser ce disque… » "
+                    "pour en faire la destination des sauvegardes.")
                 self.scan()
                 return
             source = f"/dev/disk/by-uuid/{uuid}"
@@ -2518,7 +2479,31 @@ class DisquePage(QWidget):
         if reponse == QMessageBox.Yes:
             self._geste_demarrage()
 
-    def _unmount(self):
+    def _retirer_disque(self):
+        """« Retirer ce disque… » : dire où iront les copies suivantes. Avant,
+        elles revenaient sur le disque système sans que rien ne le dise."""
+        dev = self._selected_device()
+        if dev is None:
+            return
+        dossier = str(self._config.get("backup_dir") or "")
+        reponse = DialogueChoix.demander(
+            self, "Retirer le disque de sauvegarde",
+            "Ce disque va être démonté, et verrouillé s'il est chiffré. Ses sauvegardes "
+            "restent dessus. Où iront les prochaines ?",
+            [emplacements.Choix(
+                "attendre", "Nulle part tant qu'il n'est pas revenu",
+                "Pour l'emporter quelque temps. Les sauvegardes s'arrêtent, et "
+                "l'application le rappelle."),
+             emplacements.Choix(
+                "dossier", f"Dans le dossier {dossier} du serveur",
+                "Les sauvegardes continuent, mais une panne du serveur emporterait vos "
+                "applications et leurs copies.")],
+            note="Pour passer directement à un autre disque : annulez, puis « Utiliser ce "
+                 "disque… » sur sa ligne.")
+        if reponse:
+            self._unmount(vers_dossier=reponse == "dossier")
+
+    def _unmount(self, vers_dossier: bool):
         dev = self._selected_device()
         if dev is None or not self._require_connected():
             return
@@ -2545,16 +2530,25 @@ class DisquePage(QWidget):
                 )
                 return
             steps.append(_Step("Verrouillage (LUKS)", build_luksclose_cmd(mapper)))
-        self._run_steps(steps, "Démontage", self._deactivate_external)
+        if not confirm_action(
+            self, "Retirer le disque de sauvegarde",
+            "Le disque pourra ensuite être débranché. Si une sauvegarde est en cours, "
+            "attendez qu'elle finisse.", "\n".join(e.cmd for e in steps),
+        ):
+            return
+        self._run_steps(steps, "Démontage",
+                        self._deactivate_external if vers_dossier else self.scan)
 
     # ------------------------------------------------- suites d'activation
-    def _activate_external(self, chiffre: bool, source_path: str = ""):
-        self._config.set("backup_target_chiffre", bool(chiffre))
-        self._config.set("backup_target_source", source_path)
-        self._config.set("backup_target", "disque_externe")
-        self._sync_dest_switch()
-        self._refresh_destination_banner()
-        self.scan()
+    def _activate_external(self, chiffre: bool, source_path: str = "", uuid_luks: str = ""):
+        self._changer_destination({
+            "backup_target_chiffre": bool(chiffre),
+            "backup_target_source": source_path,
+            # Identifiant du disque chiffré : celui d'un ancien disque le ferait
+            # encore passer pour le disque de sauvegarde.
+            "crypt_luks_uuid": uuid_luks if chiffre else "",
+            "backup_target": "disque_externe",
+        })
 
     def _after_prepare(self, disk_path: str):
         # Enregistre l'UUID LUKS pour retrouver le disque plus tard. `luksUUID`
@@ -2574,22 +2568,23 @@ class DisquePage(QWidget):
             self._config.set("crypt_luks_uuid", result.stdout.strip())
 
     def _deactivate_external(self):
-        self._config.set("backup_target", "interne")
-        self._config.set("backup_target_chiffre", False)
-        self._config.set("backup_target_source", "")
-        self._sync_dest_switch()
-        self._refresh_destination_banner()
-        self.scan()
+        self._changer_destination({
+            "backup_target": "interne",
+            "backup_target_chiffre": False,
+            "backup_target_source": "",
+        })
 
     # ------------------------------------------------- passphrase
-    def _ask_passphrase(self, titre: str, confirm: bool) -> str | None:
+    def _ask_passphrase(self, titre: str, confirm: bool,
+                        memorisee: bool = True) -> str | None:
         """Demande la passphrase (masquée). Coffre d'abord si mémorisation active.
 
         Retourne None si annulé. Pour `confirm=True`, exige une double saisie
-        identique et non vide.
+        identique et non vide. `memorisee=False` : disque dont la passphrase
+        gardée n'est pas la bonne, on la demande et on ne retient rien encore.
         """
         # Réutiliser la passphrase mémorisée (déverrouillage seulement).
-        if not confirm and self._vault_can_read():
+        if not confirm and memorisee and self._vault_can_read():
             secret = self._vault.get_secret("disk_passphrase")
             if secret:
                 return secret
@@ -2609,7 +2604,8 @@ class DisquePage(QWidget):
             if first != second:
                 show_error(self, "Confirmation", "Les deux passphrases diffèrent.")
                 return None
-        self._maybe_remember_passphrase(first)
+        if memorisee:
+            self._maybe_remember_passphrase(first)
         return first
 
     def _vault_can_read(self) -> bool:
@@ -2707,18 +2703,15 @@ class DisquePage(QWidget):
     def _begin(self):
         self._busy = True
         self._geste_actif = True
+        self._console.setVisible(True)
         self._console.set_running(True)
         self._update_actions()
-        self._demarrage_btn.setEnabled(False)
-        self._remonter_btn.setEnabled(False)
 
     def _end(self):
         self._busy = False
         self._geste_actif = False
         self._console.set_running(False)
         self._update_actions()
-        self._demarrage_btn.setEnabled(True)
-        self._remonter_btn.setEnabled(True)
 
     def _require_connected(self) -> bool:
         if self._ssh.is_connected():

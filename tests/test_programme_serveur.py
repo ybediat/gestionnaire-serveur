@@ -182,7 +182,7 @@ def test_changer_le_generateur_impose_de_changer_sa_version():
     for outil in ("pg_dumpall", "mariadb-dump", "mongodump", "redis-cli", "influx backup",
                   "maintenance:mode", "/etc/fstab", "rsync", "api/push", "test -w"):
         assert outil in script, outil
-    empreinte = hashlib.sha256(ps._neutraliser(script).encode()).hexdigest()[:16]
+    empreinte = hashlib.sha256(ps.neutraliser(script).encode()).hexdigest()[:16]
     assert EMPREINTES.get(ps.VERSION_PROGRAMME) == empreinte, (
         "generer_script a changé : augmentez VERSION_PROGRAMME (core/programme_serveur.py) "
         f"et AJOUTEZ sa ligne {empreinte!r} dans EMPREINTES, sans toucher aux précédentes.")
@@ -237,8 +237,8 @@ def test_la_fiche_ne_conseille_pas_de_reinstaller_un_programme_plus_recent():
 
 @pytest.mark.parametrize("config, dest, change, attendu", [
     (BASE, DEST, lambda s: s[:1], "« Vaultwarden »"),
-    (BASE, DEST, lambda s: [replace(s[0], retention_archive=9), s[1]], "garde 5 versions, 9"),
-    (BASE, DEST, lambda s: [replace(s[0], base_maria=None), s[1]], "ce qui est copié"),
+    (BASE, DEST, lambda s: [replace(s[0], retention_archive=9), s[1]], "9 versions gardées au lieu de 5"),
+    (BASE, DEST, lambda s: [replace(s[0], base_maria=None), s[1]], "à copier changent"),
     (BASE, SimpleNamespace(dir="/srv/x", kind="interne", check_cmd=""), lambda s: s, "/srv/x"),
     (COPIE, DEST, lambda s: s, "second serveur"),
     ({**BASE, "kuma_push_url": "https://k.example/api/push/abc123"}, DEST, lambda s: s, "Kuma"),
@@ -269,4 +269,4 @@ def test_fiche_ne_confond_pas_illisible_et_rien_de_programme():
     assert "pas pu être lu" in texte_fiche(cron, None, None, None, None, [], None, True)[0]
     script = generer_script(BASE, DEST, [replace(_sources()[1], libelle="A <b>")], [])
     fiche, ecarts = texte_fiche(cron, script, None, None, None, ["x"], ps.DIFFERENT)
-    assert "03:00" in fiche and "A &lt;b&gt;" in fiche and "Différences" in ecarts
+    assert "03:00" in fiche and "A &lt;b&gt;" in fiche and "pas encore appliqués" in ecarts

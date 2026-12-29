@@ -220,6 +220,12 @@ class SauvegardesPage(QWidget):
             # « Protéger… » enchaîne sur l'installation du planning.
             applications.planning = self._pages_onglets.get("planning")
             applications.annoncer = self._annoncer
+        planning = self._pages_onglets.get("planning")
+        if planning is not None:
+            planning.apres_reprise = self._relire_onglets
+            copies = self._pages_onglets.get("copies")
+            if copies is not None:
+                copies.planning = planning     # changement d'emplacement à appliquer
         # La ligne « Où ? » se recalcule à chaque changement d'onglet. Les pages
         # embarquées se rafraîchissent déjà seules via leur `showEvent` quand
         # leur onglet devient visible : rien à ajouter de ce côté.
@@ -337,6 +343,17 @@ class SauvegardesPage(QWidget):
             texte = "Planning pas encore lu"
         self._ligne_auto.setText(f"{pastille_etat(niveau)} {html.escape(texte)}")
         self._ajuster_entete()
+
+    def _relire_onglets(self):
+        """Le Planning vient de reprendre les réglages du serveur : les deux
+        autres onglets les gardaient en mémoire."""
+        for nom in ("applications", "copies"):
+            page = self._pages_onglets.get(nom)
+            for methode in ("recharger_donnees_locales", "refresh"):
+                geste = getattr(page, methode, None)
+                if callable(geste):
+                    geste()
+        self._rendre_ligne_ou()
 
     def _intercepter_chip(self, chip_id, texte, niveau):
         """Espionne les chips des pages embarquées pour nourrir le bandeau."""

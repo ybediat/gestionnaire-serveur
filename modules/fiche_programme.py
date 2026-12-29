@@ -23,8 +23,11 @@ def lire_coffre(sortie):
 
 
 def texte_fiche(crontab, script, coffre, statut, lu_a, ecarts, verdict,
-                script_illisible=False) -> tuple[str, str]:
+                script_illisible=False, repris=()) -> tuple[str, str]:
     """(fiche, écarts) en HTML, d'après ce qui a été lu sur le SERVEUR.
+
+    `ecarts` : ce que l'utilisateur a changé sans l'appliquer. `repris` : ce que
+    les réglages viennent de reprendre du serveur.
 
     `crontab`/`script` : `None` = pas encore lu ou lecture ratée, ce qui se dit
     au lieu de passer pour « rien de programmé ». `script_illisible` : la
@@ -85,26 +88,19 @@ def texte_fiche(crontab, script, coffre, statut, lu_a, ecarts, verdict,
         lignes.append(f"<i>Lu sur le serveur le {lu_a:%d/%m/%Y à %H:%M}.</i>")
     if not present:
         return "<br>".join(lignes), ""
-    # Vrai aussi quand des réglages diffèrent : réinstaller d'ici ferait reculer
-    # le programme du serveur.
+    # Réinstaller d'ici ferait reculer le programme du serveur.
     plus_recent = (programme is not None
                    and programme.version > programme_serveur.VERSION_PROGRAMME)
     conseil = ("Ce programme a été écrit par une version plus récente de l'application. "
                "Mettez à jour l'application sur ce PC avant de toucher au planning : une "
                "réinstallation d'ici remettrait l'ancien programme.")
+    if plus_recent:
+        return "<br>".join(lignes), f"{pastille('info')} {conseil}"
+    blocs = []
+    if repris:
+        blocs.append(f"{pastille('info')} <b>Repris du serveur, qui a changé depuis la "
+                     "dernière fois</b><br>" + "<br>".join("• " + h(e) for e in repris))
     if ecarts:
-        return "<br>".join(lignes), (
-            f"{pastille('probleme')} <b>Différences avec les réglages de cette application</b><br>"
-            + "<br>".join("• " + h(e) for e in ecarts)
-            + "<br>" + (conseil if plus_recent else
-                        "Pour appliquer les réglages d'ici : « Installer / mettre à jour la "
-                        "planification ». Si c'est le serveur qui a raison, corrigez les "
-                        "réglages d'ici.")
-        )
-    if verdict == programme_serveur.AUTRE_VERSION:
-        return "<br>".join(lignes), (
-            f"{pastille('info')} {conseil}"
-        )
-    if verdict == programme_serveur.IDENTIQUE:
-        return "<br>".join(lignes), f"{pastille('reussite')} Conforme aux réglages d'ici."
-    return "<br>".join(lignes), ""
+        blocs.append(f"{pastille('probleme')} <b>Changements pas encore appliqués au "
+                     "serveur</b><br>" + "<br>".join("• " + h(e) for e in ecarts))
+    return "<br>".join(lignes), "<br>".join(blocs)

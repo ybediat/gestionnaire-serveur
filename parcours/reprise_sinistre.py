@@ -146,7 +146,7 @@ def get_parcours() -> Parcours:
                 ),
                 explication=(
                     "### Le disque\n\n"
-                    "L'onglet Destination sait déjà détecter un disque de "
+                    "Cet onglet sait déjà détecter un disque de "
                     "sauvegarde et, s'il est chiffré, le déverrouiller : c'est lui "
                     "qui fait ce geste, pas cette fiche. Une fois le disque "
                     "reconnu, vos sauvegardes apparaissent sur la page "
@@ -157,8 +157,8 @@ def get_parcours() -> Parcours:
                     "serveur » sur le serveur reconstruit : il crée une nouvelle "
                     "clé et l'autorise sur le second serveur, sans rien effacer de "
                     "ce qui s'y trouve. Rapatriez ensuite les fichiers avec "
-                    "« Récupérer depuis le second serveur » (même onglet "
-                    "Destination), avant de passer à la restauration.\n\n"
+                    "« Récupérer depuis le second serveur » (même "
+                    "onglet), avant de passer à la restauration.\n\n"
                     "### Si vous avez un coffre hors-site\n\n"
                     "Rejouez le parcours « Coffre hors-site » : il trouve le coffre "
                     "existant, le rebranche avec son mot de passe et retrouve la "

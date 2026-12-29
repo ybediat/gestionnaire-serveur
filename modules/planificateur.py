@@ -62,6 +62,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -77,7 +78,7 @@ from ui.helpers import (
 # Constructeurs réutilisés de la brique 04 (dépendance dure de la brique 15),
 # comptes Postgres de la brique 11 et registre des sources de la brique 17.
 from core import backup_config, backup_manifest, backup_sources, kuma, pg_accounts
-from core import programme_serveur, restauration_suivi
+from core import programme_serveur, reprise_programme, restauration_suivi
 from modules import fiche_programme
 from core import fraicheur_sauvegarde
 from core.backup_config import build_verif_ecriture_cmd, message_droits
@@ -1068,11 +1069,17 @@ class PlanificateurPage(QWidget):
         self._lu_a: datetime | None = None
         self._ecarts: list[str] = []
         self._planif_perimee = False
+        self._repris: list[str] = []       # réglages repris du serveur, à dire
+        self._verdict = None
+        self._annulation = None            # reprise qui effacerait les changements d'ici
+        # Rappel posé par la page Sauvegardes : les autres onglets se relisent.
+        self.apres_reprise = None
         self._apres_installation = None    # rappel unique, voir `installer`
         self._reglages_charges = None      # état des champs au dernier chargement
         self._saisie_en_attente: dict = {}  # saisie mise de côté par `installer`
         self._current_stream = None
         self._pending_cron_line = ""
+        self._pending_script = ""         # script en cours d'installation
         self._pending_sources = []        # sources (auto à jour) pour l'installation en cours
         self._pending_comptes = []        # comptes PgAccount validés pour cette installation
         self._pending_reglages: dict = {}  # réglages saisis, enregistrés à la réussite seulement
@@ -1110,8 +1117,9 @@ class PlanificateurPage(QWidget):
 
         # Réglages.
         aide = QLabel(
-            "Ci-dessous, ce que cette application prévoit. Rien ne change sur le serveur "
-            "tant que vous ne cliquez pas sur « Installer / mettre à jour la "
+            "Ci-dessous, les réglages en place sur le serveur. Changez ce qui ne vous "
+            "convient pas : rien n'est modifié là-bas tant que vous ne cliquez pas sur "
+            "« Installer / mettre à jour la "
             "planification ». La sauvegarde tourne ensuite toute seule, même ce PC éteint."
         )
         aide.setWordWrap(True)
@@ -1157,8 +1165,9 @@ class PlanificateurPage(QWidget):
         self._load_settings_to_ui()
 
     def _build_fiche_serveur(self) -> QWidget:
-        """Fiche en lecture seule : le programme lu SUR LE SERVEUR, jamais les
-        réglages de ce PC. C'est elle qui départage un doute entre deux PC."""
+        """Fiche en lecture seule : le programme lu SUR LE SERVEUR. Les réglages
+        de l'application en partent ; dessous, seulement ce que l'utilisateur a
+        changé depuis sans l'appliquer (29/12/2026)."""
         cadre = carte("Ce qui est programmé sur le serveur")
         self._fiche_texte = texte_carte("Connectez-vous pour lire le serveur.")
         self._fiche_texte.setTextFormat(Qt.RichText)
@@ -1168,6 +1177,18 @@ class PlanificateurPage(QWidget):
         self._fiche_ecarts.setTextFormat(Qt.RichText)
         cadre.layout().addWidget(self._fiche_ecarts)
         self._fiche_ecarts.setVisible(False)
+        self._fiche_gestes = QWidget(cadre)
+        gestes = FlowLayout(self._fiche_gestes, marge=0, espacement=8)
+        self._appliquer_btn = QPushButton("Appliquer au serveur…")
+        apply_button_style_to_widget(self._appliquer_btn, "success")
+        self._appliquer_btn.clicked.connect(self._install)
+        gestes.addWidget(self._appliquer_btn)
+        self._annuler_btn = QPushButton("Annuler ces changements")
+        apply_button_style_to_widget(self._annuler_btn, "secondary")
+        self._annuler_btn.clicked.connect(self._annuler_changements)
+        gestes.addWidget(self._annuler_btn)
+        cadre.layout().addWidget(self._fiche_gestes)
+        self._fiche_gestes.setVisible(False)
         return cadre
 
     def _build_settings_panel(self) -> QWidget:
@@ -1339,6 +1360,7 @@ class PlanificateurPage(QWidget):
         backup_sources.enregistrer(
             backup_sources.backup_sources_json_path(self._config), sources
         )
+        self._reevaluer_programme()       # à appliquer au serveur
 
     # ------------------------------------------------- application de la rotation
     def _apply_rotation(self):
@@ -1488,6 +1510,7 @@ class PlanificateurPage(QWidget):
         self._crontab_lue = self._script_lu = self._coffre_lu = self._lu_a = None
         self._script_illisible = False
         self._dernier_statut = None
+        self._repris = []
         self._reevaluer_programme()
         if state == "connecté":
             self.refresh()
@@ -1643,7 +1666,8 @@ class PlanificateurPage(QWidget):
         self._reevaluer_programme()
 
     def _reevaluer_programme(self):
-        """Compare le script lu aux réglages ACTUELS de ce PC, sans relecture.
+        """Aligne les réglages sur le script lu s'il a changé sur le serveur,
+        puis dit ce que l'utilisateur a changé depuis. Sans relecture.
 
         Refait quand les réglages changent : à la connexion, le script peut
         arriver avant les réglages rangés sur le serveur, et le verdict rendu
@@ -1651,20 +1675,109 @@ class PlanificateurPage(QWidget):
         self._ecarts = []
         self._planif_perimee = False
         self._verdict = None
+        self._annulation = None
         if self._script_lu is None:
             self._rendre_fiche()
             return
-        comptes = pg_accounts.charger(pg_accounts.pg_accounts_json_path(self._config))
-        sources = backup_sources.charger_pour_config(self._config, comptes)
+        if self._peut_reprendre() and reprise_programme.a_reprendre(
+                self._script_lu, self._config):
+            self._reprendre_du_serveur()
+        comptes, sources = self._registre()
         comparaison = comparer_programme(
             self._script_lu, self._config, self._destination(), sources, comptes
         )
         if comparaison is not None:
             self._verdict, self._ecarts = comparaison
             self._planif_perimee = self._verdict == programme_serveur.DIFFERENT
+        if self._planif_perimee:
+            self._annulation = reprise_programme.preparer(
+                self._script_lu, self._config, sources, comptes)
         text, color = self._bandeau_texte(self._dernier_statut)
         self._set_bandeau(text, color)
         self._rendre_fiche()
+
+    def _registre(self):
+        """(comptes, applications) enregistrés pour ce serveur."""
+        comptes = pg_accounts.charger(pg_accounts.pg_accounts_json_path(self._config))
+        return comptes, backup_sources.charger_pour_config(self._config, comptes)
+
+    def _peut_reprendre(self) -> bool:
+        """Le moment est-il bon pour aligner les réglages sur le serveur ?
+
+        Pas avant la lecture des réglages rangés sur le serveur (ils disent de
+        quel script on est parti), ni pendant une installation, ni pour un
+        script que la crontab ne lance pas."""
+        pret = getattr(self._services, "etat_serveur_pret", None)
+        if self._busy or self._apres_installation is not None or not self._ssh.is_connected():
+            return False
+        if self._crontab_lue is None or not bloc_present(self._crontab_lue, MARQUEUR):
+            return False
+        return pret is None or bool(pret())
+
+    def _reprendre_du_serveur(self):
+        """Le serveur fait foi : les réglages partent de ce qu'il exécute.
+
+        Rien n'est écrit sur le serveur, seuls les réglages changent ; ce qui a
+        été repris est dit dans la fiche."""
+        marque = reprise_programme.empreinte(self._script_lu)
+        ecarts_avant = self._ecarts_repris()
+        if self._ecrire_reprise(marque):
+            restants = set(self._ecarts_repris())
+            self._repris = [e for e in ecarts_avant if e not in restants]
+            evenement = getattr(self._services, "evenement", None)
+            if self._repris and evenement is not None:
+                evenement("planificateur", "Réglages des sauvegardes repris du serveur", "info",
+                          "Le planning avait été modifié sur le serveur.")
+
+    def _ecarts_repris(self) -> list[str]:
+        """Ce que le script du serveur change par rapport aux réglages."""
+        comptes, sources = self._registre()
+        rangs = programme_serveur.ordre_du_script(self._script_lu)
+        sources = sorted(sources, key=lambda s: rangs.get(s.id, len(rangs)))
+        try:
+            ici = generer_script(self._config, self._destination(), sources, comptes)
+        except (ValueError, KeyError, AttributeError, TypeError):
+            return []
+        comparaison = programme_serveur.comparer(ici, self._script_lu)
+        propres = {programme_serveur.ECART_GARDE, programme_serveur.ECART_DISQUE_ATTENDU,
+                   programme_serveur.ECART_PROGRAMME}
+        return [e for e in comparaison[1] if e not in propres] if comparaison else []
+
+    def _ecrire_reprise(self, marque: str) -> bool:
+        """Écrit dans les réglages ce que dit le script lu. Vrai si l'un d'eux
+        a changé."""
+        comptes, sources = self._registre()
+        reprise = reprise_programme.preparer(self._script_lu, self._config, sources, comptes)
+        for cle, valeur in reprise.reglages.items():
+            self._config.set(cle, valeur)
+        if reprise.sources is not None:
+            backup_sources.enregistrer(
+                backup_sources.backup_sources_json_path(self._config), reprise.sources)
+        # En dernier : une écriture interrompue sera refaite à la prochaine lecture.
+        if self._config.get(reprise_programme.CLE_REFERENCE) != marque:
+            self._config.set(reprise_programme.CLE_REFERENCE, marque)
+        if not reprise:
+            return False
+        self._load_settings_to_ui()
+        if callable(self.apres_reprise):
+            QTimer.singleShot(0, self, self.apres_reprise)
+        return True
+
+    def _annuler_changements(self):
+        """Revient à ce que le serveur exécute, à la demande de l'utilisateur."""
+        if self._busy or self._script_lu is None or not self._annulation:
+            return
+        if QMessageBox.question(
+            self, "Annuler ces changements",
+            "Revenir aux réglages en place sur le serveur ? Ces changements seront "
+            "oubliés :\n\n" + "\n".join(f"• {e}" for e in self._ecarts),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        self._ecrire_reprise(reprise_programme.empreinte(self._script_lu))
+        self._load_settings_to_ui(garder_saisie=False)
+        self._repris = []
+        self._reevaluer_programme()
 
     def _on_coffre_lu(self, result):
         """Applications envoyées au coffre hors-site (planning à part)."""
@@ -1678,11 +1791,21 @@ class PlanificateurPage(QWidget):
         texte, ecarts = fiche_programme.texte_fiche(
             self._crontab_lue, self._script_lu, self._coffre_lu,
             self._dernier_statut, self._lu_a, self._ecarts,
-            getattr(self, "_verdict", None), self._script_illisible,
+            self._verdict, self._script_illisible, self._repris,
         )
         self._fiche_texte.setText(texte)
         self._fiche_ecarts.setText(ecarts)
         self._fiche_ecarts.setVisible(bool(ecarts))
+        programmee = self._crontab_lue is not None and bloc_present(
+            self._crontab_lue, MARQUEUR)
+        self._appliquer_btn.setEnabled(not self._busy)
+        # Rien à annuler quand seul le programme est à remettre à jour.
+        self._annuler_btn.setVisible(bool(self._annulation))
+        self._annuler_btn.setEnabled(not self._busy)
+        plus_recent = programme_serveur.version_script(self._script_lu) > (
+            programme_serveur.VERSION_PROGRAMME)
+        self._fiche_gestes.setVisible(
+            programmee and self._planif_perimee and not plus_recent)
 
     def _on_crontab_etat(self, result):
         crontab = crontab_actuelle(result.exit_code, result.stdout, result.stderr)
@@ -1715,9 +1838,10 @@ class PlanificateurPage(QWidget):
                         self._reglages_charges |= {
                             c: v for c, v in self._etat_champs().items()
                             if c in ("heure", "minute") or c[0] == "jour"}
+        # Le script a pu arriver avant la crontab, qui dit s'il est lancé.
+        self._reevaluer_programme()
         text, color = self._bandeau_texte(self._dernier_statut)
         self._set_bandeau(text, color)
-        self._rendre_fiche()
 
     def _afficher_horaire(self):
         """Recale jours/heure/minute sur la config (horaire lu sur le serveur)."""
@@ -1801,7 +1925,7 @@ class PlanificateurPage(QWidget):
             texte += " · aucune exécution encore"
         if getattr(self, "_planif_perimee", False):
             texte += (
-                " · ne correspond pas aux réglages de ce PC (voir l'onglet Planning)"
+                " · des changements restent à appliquer (onglet Planning)"
             )
             if niveau == "ok":
                 couleur = COLORS["warning"]
@@ -1976,6 +2100,7 @@ class PlanificateurPage(QWidget):
         script_text = generer_script(
             config_prevue, destination, self._pending_sources, self._pending_comptes
         )
+        self._pending_script = script_text
         cron_line = ligne_cron(config_prevue, paths["script"], paths["log"])
         apercu = (
             f"# Script installé dans {paths['script']}\n"
@@ -2049,7 +2174,11 @@ class PlanificateurPage(QWidget):
             self._config.set(cle, valeur)
         self._enregistrer_cases_auto(self._pending_sources)
         self._config.set("auto_backup_enabled", True)
+        # Les réglages partent désormais de ce script-là.
+        self._config.set(reprise_programme.CLE_REFERENCE,
+                         reprise_programme.empreinte(self._pending_script))
         self._planif_perimee = False
+        self._repris = []
         self._console.append_html(
             f"<span style='color:{COLORS['success_log']};'>✔ Planification installée</span>"
         )
@@ -2224,7 +2353,8 @@ class PlanificateurPage(QWidget):
 
     def _set_controls_enabled(self, enabled: bool):
         for btn in (self._install_btn, self._disable_btn, self._run_btn,
-                    self._log_btn, self._rotation_btn):
+                    self._log_btn, self._rotation_btn,
+                    self._appliquer_btn, self._annuler_btn):
             btn.setEnabled(enabled)
         actif = enabled and bool(self._config.get("auto_backup_enabled"))
         self._disable_btn.setEnabled(actif)

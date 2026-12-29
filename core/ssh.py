@@ -2036,6 +2036,7 @@ class FakeSshService(QObject):
         self._pool = QThreadPool.globalInstance()
         self._live_streams: set = set()
         self._tunnel_mgr = SshTunnelManager()
+        self._script_sauvegarde = ""      # dernier script « installé » (voir `run`)
 
         # None tant qu'on n'a pas demandé au serveur (voir `_detecter_root`).
         self._est_root = None
@@ -2188,6 +2189,14 @@ class FakeSshService(QObject):
             journal.log("auto" if auto else "ok", f"↳ code 0 (réussite) en {duration:.2f} s")
             return CommandResult(0, "".join(morceaux), "", duration)
         matched, body, code = self._match(cmd)
+        # Le script de sauvegarde installé se relit tel quel, comme sur un vrai
+        # serveur : les réglages s'alignent sur lui (core/reprise_programme.py),
+        # une réponse figée annulerait chaque changement de la simulation.
+        if matched and code == 0 and "sauvegarde.sh" in cmd:
+            if cmd.startswith("cat > ") and input_data:
+                self._script_sauvegarde = input_data
+            elif cmd.startswith('cat "$HOME"/') and self._script_sauvegarde:
+                body = self._script_sauvegarde
         duration = time.monotonic() - start
         if not matched:
             result = CommandResult(127, "", f"commande sans fixture: {cmd}", duration)

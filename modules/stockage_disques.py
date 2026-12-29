@@ -2939,8 +2939,8 @@ class SectionDisques(QWidget):
             description = (
                 "⚠ CE DISQUE EST ATTENDU COMME DISQUE DE SAUVEGARDE : le formater "
                 "efface toutes les sauvegardes qu'il contient. Les sauvegardes vers "
-                "lui échoueront ensuite tant qu'une nouvelle destination n'est pas "
-                "préparée (page Sauvegardes, onglet Destination).\n\n" + description
+                "lui échoueront ensuite tant qu'un autre emplacement n'est pas "
+                "choisi (page Sauvegardes, Où vont les copies).\n\n" + description
             )
         if not confirm_action(self, "Formater le disque", description,
                               "\n".join(e.cmd for e in etapes), danger=True):

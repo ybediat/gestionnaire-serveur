@@ -818,16 +818,21 @@ class ServicesPage(RechargeDiffereeMixin, QWidget):
         self._poll_dest = dest
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._poll_tick)
+        self._releve_en_vol = False
         self._poll_tick()
         self._poll_timer.start(2000)
 
     def _poll_tick(self):
-        if self._poll_dest:
+        # Serveur lent : on attend la réponse au lieu d'empiler les relevés.
+        if self._poll_dest and not self._releve_en_vol:
+            self._releve_en_vol = True
             self._ssh.run_async(
-                f"stat -c %s {shlex.quote(self._poll_dest)}", self._on_poll_size
+                f"stat -c %s {shlex.quote(self._poll_dest)}", self._on_poll_size,
+                auto=True,
             )
 
     def _on_poll_size(self, result):
+        self._releve_en_vol = False
         if result.exit_code == 0:
             n = _first_int(result.stdout)
             if n is not None:

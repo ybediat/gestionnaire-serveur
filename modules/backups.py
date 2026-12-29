@@ -3331,17 +3331,21 @@ class BackupsPage(RechargeDiffereeMixin, QWidget):
         self._stall_seconds = max(1, int(self._config.get("backup_stall_seconds")))
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._poll_tick)
+        self._releve_en_vol = False
         self._poll_tick()               # un premier point tout de suite
         self._poll_timer.start(2000)    # puis toutes les 2 s
 
     def _poll_tick(self):
-        if not self._poll_dest:
-            return
+        if not self._poll_dest or self._releve_en_vol:
+            return   # serveur lent : on attend la réponse au lieu d'empiler
+        self._releve_en_vol = True
         # Une sonde n'est pas un verdict : le fichier final peut légitimement ne
         # pas encore exister (écriture dans un `.part`, puis renommage atomique).
-        self._ssh.run_async(build_poll_size_cmd(self._poll_dest), self._on_poll_size)
+        self._ssh.run_async(build_poll_size_cmd(self._poll_dest), self._on_poll_size,
+                            auto=True)
 
     def _on_poll_size(self, result):
+        self._releve_en_vol = False
         # Relevé arrivé après l'arrêt du sondage (op terminée/interrompue) : ignoré.
         if self._poll_dest is None:
             return

@@ -50,6 +50,9 @@ except Exception:  # noqa: BLE001 - base de fuseaux absente : heure locale
     _FUSEAU = None
 
 DELAI_ENVOI_MS = 1500
+# Un envoi raté est retenté après ces délais (secondes), sans attendre qu'un
+# autre réglage change ; au-delà, l'échec est signalé (27/12/2026).
+DELAIS_NOUVEL_ENVOI = (15, 60, 300)
 # Une lecture ratée à la connexion est retentée une fois, après ce délai.
 DELAI_RELECTURE_MS = 20000
 
@@ -112,6 +115,10 @@ class EtatServeurControleur(QObject):
         self._minuterie.setSingleShot(True)
         self._minuterie.setInterval(DELAI_ENVOI_MS)
         self._minuterie.timeout.connect(self._pousser)
+        self._minuterie_reprise = QTimer(self)
+        self._minuterie_reprise.setSingleShot(True)
+        self._minuterie_reprise.timeout.connect(self._pousser)
+        self._envois_rates = 0
         self._ecriture_locale.connect(self._sur_ecriture_locale)
         # Abonnement retiré à la destruction : la liste des abonnés est globale.
         rappel = self._ecriture_locale.emit
@@ -229,6 +236,8 @@ class EtatServeurControleur(QObject):
         self._generation += 1
         self._pret = False
         self._minuterie.stop()
+        self._minuterie_reprise.stop()
+        self._envois_rates = 0
         self._ecriture_en_cours = False
         self._a_repousser = False
         if etat == "connecté":
@@ -592,6 +601,7 @@ class EtatServeurControleur(QObject):
             self._planifier()
 
     def _planifier(self, immediat: bool = False) -> None:
+        self._envois_rates = 0   # nouveau changement : essais de nouveau permis
         if immediat:
             self._minuterie.stop()
             self._pousser()
@@ -599,6 +609,7 @@ class EtatServeurControleur(QObject):
             self._minuterie.start()
 
     def _pousser(self) -> None:
+        self._minuterie_reprise.stop()   # cet envoi remplace celui prévu
         generation = self._generation
         if not self._pret or not self._toujours_valable(generation):
             return
@@ -649,6 +660,7 @@ class EtatServeurControleur(QObject):
             return
         self._ecriture_en_cours = False
         if res.exit_code == 0:
+            self._envois_rates = 0
             self._conflit_vu = False
             self._revision += 1
             self._dernier = instantane
@@ -692,6 +704,14 @@ class EtatServeurControleur(QObject):
             self._lire()
             return
         self._a_repousser = False
+        if self._envois_rates < len(DELAIS_NOUVEL_ENVOI):
+            # Rien n'est perdu : la copie locale est relue à chaque envoi, et la
+            # révision empêche d'écrire deux fois si le premier était arrivé.
+            delai = DELAIS_NOUVEL_ENVOI[self._envois_rates]
+            self._envois_rates += 1
+            journal.info(f"↳ état du serveur gardé sur ce PC, nouvel envoi dans {delai} s")
+            self._minuterie_reprise.start(delai * 1000)
+            return
         self._signaler_echec("État du serveur non enregistré",
                              "Le changement est gardé sur ce PC. Il sera envoyé au "
                              "prochain changement ou à la prochaine connexion.")

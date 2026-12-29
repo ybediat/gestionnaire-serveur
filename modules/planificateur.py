@@ -1698,7 +1698,8 @@ class PlanificateurPage(QWidget):
             reste = reprise_programme.non_repris(
                 self._script_lu, self._config, sources, comptes)
             self._non_repris = reste.messages
-            self._ecarts = [e for e in self._ecarts if e not in reste.ecarts]
+            self._ecarts = [e for e in self._ecarts
+                            if getattr(e, "cle", ()) not in reste.ecarts]
             if reste.applications and not self._ecarts and not reste.destination:
                 # Rien n'a été changé ici : « Appliquer » arrêterait la
                 # sauvegarde d'une application sans qu'on l'ait demandé.
@@ -1767,6 +1768,8 @@ class PlanificateurPage(QWidget):
         if reprise.sources is not None:
             backup_sources.enregistrer(
                 backup_sources.backup_sources_json_path(self._config), reprise.sources)
+        self._noter_non_reprises(reprise_programme.non_reprises(
+            self._script_lu, sources if reprise.sources is None else reprise.sources, comptes))
         # En dernier : une écriture interrompue sera refaite à la prochaine lecture.
         if self._config.get(reprise_programme.CLE_REFERENCE) != marque:
             self._config.set(reprise_programme.CLE_REFERENCE, marque)
@@ -1776,6 +1779,10 @@ class PlanificateurPage(QWidget):
         if callable(self.apres_reprise):
             QTimer.singleShot(0, self, self.apres_reprise)
         return True
+
+    def _noter_non_reprises(self, idents: list[str]):
+        if list(self._config.get(reprise_programme.CLE_NON_REPRISES) or []) != idents:
+            self._config.set(reprise_programme.CLE_NON_REPRISES, idents)
 
     def _annuler_changements(self):
         """Revient à ce que le serveur exécute, à la demande de l'utilisateur."""
@@ -2105,7 +2112,8 @@ class PlanificateurPage(QWidget):
                 "— annulé : mettez d'abord l'application à jour sur ce PC —")
             self._fin_installation(False)
             return
-        perdues = reprise_programme.inconnues(result.stdout, self._pending_sources)
+        perdues = reprise_programme.inconnues(
+            result.stdout, self._pending_sources, self._config)
         if perdues and not confirm_action(
             self,
             "Applications inconnues ici",
@@ -2205,13 +2213,15 @@ class PlanificateurPage(QWidget):
             self._config.set(cle, valeur)
         self._enregistrer_cases_auto(self._pending_sources)
         self._config.set("auto_backup_enabled", True)
-        # Les réglages partent désormais de ce script-là.
+        # Les réglages partent désormais de ce script-là, qui vient d'eux.
+        self._noter_non_reprises([])
         self._config.set(reprise_programme.CLE_REFERENCE,
                          reprise_programme.empreinte(self._pending_script))
         # C'est aussi ce que le serveur exécute : en attendant la relecture,
         # l'ancien script passerait pour un changement fait ailleurs, et les
         # réglages repartiraient en arrière.
         self._script_lu = self._pending_script
+        self._lu_a = datetime.now()
         self._script_illisible = False
         self._planif_perimee = False
         self._repris = []

@@ -87,7 +87,7 @@ CLES_SERVEUR: tuple[str, ...] = (
     # Applications écartées de la page Sauvegardes (« Pas besoin »).
     "sauvegarde_ignorees",
     # Script de sauvegarde dont les réglages sont partis (commun aux PC).
-    "programme_reference",
+    "programme_reference", "programme_non_reprises",
     # Médiathèque, et déplacement en cours (un autre PC doit le savoir).
     "mediatheque_dir", "mediatheque_deplacement",
     # Horaire voulu des sauvegardes automatiques (la crontab dit s'il est posé).

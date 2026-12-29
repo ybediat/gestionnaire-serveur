@@ -241,16 +241,16 @@ def neutraliser(texte) -> str:
                      and not _RE_NOM.match(l))
 
 
-def ecart_retiree(libelle: str) -> str:
-    return f"« {libelle} » : retirée des sauvegardes."
+class Ecart(str):
+    """Phrase d'un écart, avec de quoi le reconnaître sans relire la phrase."""
 
+    cle: tuple[str, ...] = ()
 
-def ecart_contenu(libelle: str) -> str:
-    return f"« {libelle} » : les fichiers ou la base à copier changent."
-
-
-def ecart_destination(ici: str, serveur: str) -> str:
-    return f"Copies rangées dans {ici} au lieu de {serveur}."
+    @classmethod
+    def de(cls, texte: str, *cle: str) -> "Ecart":
+        ecart = cls(texte)
+        ecart.cle = cle
+        return ecart
 
 
 def _ecart_copie(ici: Programme, serveur: Programme) -> str:
@@ -296,16 +296,20 @@ def comparer(installe, attendu) -> tuple[str, list[str]] | None:
             ecarts.append(f"« {s.libelle} » : ajoutée aux sauvegardes.")
     for ident, s in faites.items():
         if ident not in prevues:
-            ecarts.append(ecart_retiree(s.libelle))
+            ecarts.append(Ecart.de(f"« {s.libelle} » : retirée des sauvegardes.",
+                                   "retiree", ident))
     for ident in (i for i in prevues if i in faites):
         p, f = prevues[ident], faites[ident]
         if f.brut and _utile(p.brut) != _utile(f.brut):
-            ecarts.append(ecart_contenu(p.libelle))
+            ecarts.append(Ecart.de(
+                f"« {p.libelle} » : les fichiers ou la base à copier changent.",
+                "contenu", ident))
         if p.garder != f.garder and None not in (p.garder, f.garder):
             ecarts.append(f"« {p.libelle} » : {p.garder} versions gardées "
                           f"au lieu de {f.garder}.")
     if ici.destination != serveur.destination:
-        ecarts.append(ecart_destination(ici.destination, serveur.destination))
+        ecarts.append(Ecart.de(f"Copies rangées dans {ici.destination} "
+                               f"au lieu de {serveur.destination}.", "destination"))
     elif ici.garde != serveur.garde:
         simple_dossier = ici.garde == build_dossier_interne_check_cmd(ici.destination)
         ecarts.append(ECART_DISQUE_ATTENDU if simple_dossier else ECART_GARDE)

@@ -157,6 +157,8 @@ def test_reference_rangee_sur_le_serveur_et_controlee():
     assert etat_serveur.valeur_acceptable(rp.CLE_REFERENCE, "")
     assert etat_serveur.valeur_acceptable(rp.CLE_REFERENCE, "a" * 64)
     assert not etat_serveur.valeur_acceptable(rp.CLE_REFERENCE, "rm -r")
+    assert etat_serveur.valeur_acceptable(rp.CLE_NON_REPRISES, ["nextcloud", "mon-app-2"])
+    assert not etat_serveur.valeur_acceptable(rp.CLE_NON_REPRISES, ["a; b"])
 
 
 # --- Relecture de la PR 13 (29/12/2026) ---
@@ -168,7 +170,7 @@ def test_dossier_du_disque_sans_verification_jamais_repris_meme_en_dossier_simpl
     _v, ecarts = comparer_programme(
         script, DEPART, destination_sauvegarde(DEPART), _sources(), [])
     assert reste.destination and not reste.applications
-    assert set(ecarts) == reste.ecarts           # rien ne passe pour un choix d'ici
+    assert {e.cle for e in ecarts} == reste.ecarts           # rien ne passe pour un choix d'ici
     assert "disque système" in reste.messages[0]
 
 
@@ -186,27 +188,38 @@ def test_application_impossible_a_reprendre_est_dite_et_pas_retiree():
     comptes = [PgAccount("admin", "Admin", "postgres")]
     script = generer_script(DEPART, destination_sauvegarde(DEPART), toutes, comptes)
     ici = toutes[1:]
-    assert rp.inconnues(script, ici) == [toutes[0].libelle]
-    assert rp.inconnues(script, toutes) == []
+    assert rp.non_reprises(script, ici, []) == [toutes[0].id]
+    assert rp.non_reprises(script, ici, comptes) == []
+    assert rp.inconnues(script, ici, DEPART) == [toutes[0].libelle]
+    assert rp.inconnues(script, toutes, DEPART) == []
     assert rp.sources_reprises(ps.lire_script(script), ici, []) is None
-    reste = rp.non_repris(script, DEPART, ici, [])
+    apres = {**DEPART, rp.CLE_REFERENCE: rp.empreinte(script),
+             rp.CLE_NON_REPRISES: [toutes[0].id]}
+    assert rp.inconnues(script, ici, apres) == [toutes[0].libelle]
+    reste = rp.non_repris(script, apres, ici, [])
     _v, ecarts = comparer_programme(script, DEPART, destination_sauvegarde(DEPART), ici, [])
-    assert reste.applications and set(ecarts) == reste.ecarts
+    assert reste.applications and {e.cle for e in ecarts} == reste.ecarts
     assert toutes[0].libelle in reste.messages[0] and "« admin » manque" in reste.messages[0]
     # Déclarée ici avec un autre contenu : le contenu du serveur n'est pas repris.
     ici = _sources()
     reste = rp.non_repris(script, DEPART, ici, [])
     _v, ecarts = comparer_programme(script, DEPART, destination_sauvegarde(DEPART), ici, [])
-    assert reste.applications and set(ecarts) == reste.ecarts
-    # Avec le compte, tout se reprend.
-    assert not rp.non_repris(script, DEPART, toutes[1:], comptes).messages
+    assert reste.applications and {e.cle for e in ecarts} == reste.ecarts
 
 
 def test_application_retiree_ici_par_l_utilisateur_reste_un_changement():
-    """Reprenable, donc retirée volontairement : l'écart doit rester affiché."""
+    """« Ne plus protéger » : l'écart reste affiché, et l'appliquer n'alerte pas.
+
+    Même si le script ne permettrait pas de la refaire (ancien programme)."""
     script = _script(DEPART, _sources())
-    reste = rp.non_repris(script, DEPART, _sources()[1:], [])
-    assert not reste.ecarts and not reste.applications
+    sans_detail = rp.programme_serveur._RE_MANIFESTE.sub("printf %s x | sed \"s/__GS_TS__/", script)
+    for texte in (script, sans_detail):
+        config = {**DEPART, rp.CLE_REFERENCE: rp.empreinte(texte), rp.CLE_NON_REPRISES: []}
+        reste = rp.non_repris(texte, config, _sources()[1:], [])
+        assert not reste.ecarts and not reste.applications
+        assert rp.inconnues(texte, _sources()[1:], config) == []
+        # Un autre PC vient de réinstaller : là, on ne peut pas savoir.
+        assert rp.inconnues(texte, _sources()[1:], {**config, rp.CLE_REFERENCE: "a" * 64})
 
 
 def test_verification_avant_effacement_n_efface_rien():

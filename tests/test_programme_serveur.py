@@ -11,6 +11,7 @@ pytest.importorskip("PySide6")
 
 from core import backup_sources as bs
 from core import programme_serveur as ps
+from core.reprise_programme import empreinte
 from core.backup_storage import build_mounted_source_check_cmd
 from core.pg_accounts import PgAccount
 from modules import planificateur
@@ -218,6 +219,7 @@ def test_un_pc_en_retard_ne_remet_pas_l_ancien_programme_sans_accord(
                         lambda *a, **k: questions.append(k.get("danger")) or accepte)
     page = SimpleNamespace(
         _console=SimpleNamespace(append_line=lambda _t: None), _pending_sources=_sources(),
+        _config={},
         _fin_installation=lambda ok: suites.append(("fin", ok)),
         _finalize_install=lambda *_a: suites.append(("ecrit", True)))
     script = _corrige(generer_script(BASE, DEST, _sources(), []), version)
@@ -227,13 +229,14 @@ def test_un_pc_en_retard_ne_remet_pas_l_ancien_programme_sans_accord(
     assert suites == ([("ecrit", True)] if installe else [("fin", False)])
 
 
-@pytest.mark.parametrize("ici, accepte, questions_attendues, ecrit", [
-    (2, False, 0, True),        # tout est connu : rien à demander
-    (1, False, 1, False),
-    (1, True, 1, True),
+@pytest.mark.parametrize("ici, retiree, accepte, questions_attendues, ecrit", [
+    (2, False, False, 0, True),        # tout est connu : rien à demander
+    (1, False, False, 1, False),
+    (1, False, True, 1, True),
+    (1, True, False, 0, True),         # « Ne plus protéger » : déjà décidé
 ])
 def test_une_application_inconnue_ici_n_est_pas_retiree_sans_accord(
-        monkeypatch, ici, accepte, questions_attendues, ecrit):
+        monkeypatch, ici, retiree, accepte, questions_attendues, ecrit):
     questions, suites = [], []
     monkeypatch.setattr(planificateur, "confirm_action",
                         lambda *a, **k: questions.append(a[2]) or accepte)
@@ -243,6 +246,7 @@ def test_une_application_inconnue_ici_n_est_pas_retiree_sans_accord(
         _fin_installation=lambda ok: suites.append(ok),
         _finalize_install=lambda *_a: suites.append("ecrit"))
     script = generer_script(BASE, DEST, _sources(), [])
+    page._config = {"programme_reference": empreinte(script)} if retiree else {}
     planificateur.PlanificateurPage._on_script_avant_install(
         page, SimpleNamespace(exit_code=0, stdout=script), "/home/x", DEST)
     assert len(questions) == questions_attendues

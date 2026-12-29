@@ -34,6 +34,9 @@ from core.backup_storage import (
 from core.programme_serveur import Programme
 
 CLE_REFERENCE = "programme_reference"
+# Applications de ce script qui n'ont pas pu entrer dans les réglages. Sans cette
+# liste, elles se confondraient avec celles que l'utilisateur a retirées depuis.
+CLE_NON_REPRISES = "programme_non_reprises"
 _MAPPER = "/dev/mapper/"
 
 
@@ -56,7 +59,7 @@ class NonRepris:
     proposer de les « appliquer » comme s'il les avait demandés."""
 
     messages: list[str] = field(default_factory=list)
-    ecarts: set[str] = field(default_factory=set)      # phrases de `comparer` à taire
+    ecarts: set[tuple] = field(default_factory=set)    # `Ecart.cle` à taire
     applications: bool = False                         # au moins une application concernée
     destination: bool = False
 
@@ -227,16 +230,16 @@ def non_repris(script, config, sources, comptes) -> NonRepris:
     for prog in programme.sources:
         locale = locales.get(prog.id)
         if locale is None:
-            if _source_du_script(prog, None, comptes) is not None:
-                continue
-            resultat.ecarts.add(programme_serveur.ecart_retiree(prog.libelle))
+            if not _jamais_connue(prog.id, script, config):
+                continue                # retirée ici : un changement voulu
+            resultat.ecarts.add(("retiree", prog.id))
             resultat.messages.append(
                 f"« {prog.libelle} » : sauvegardée par le serveur, mais absente d'ici"
                 f"{_raison(prog, comptes)}. Le serveur continue de la sauvegarder.")
         else:
             if not prog.brut or _source_lue(prog, locale, comptes) is not None:
                 continue
-            resultat.ecarts.add(programme_serveur.ecart_contenu(locale.libelle))
+            resultat.ecarts.add(("contenu", prog.id))
             resultat.messages.append(
                 f"« {locale.libelle} » : ce que le serveur en copie n'a pas pu être "
                 f"repris{_raison(prog, comptes)}. Appliquer le planning d'ici le "
@@ -245,7 +248,7 @@ def non_repris(script, config, sources, comptes) -> NonRepris:
     ici = destination_sauvegarde(config).dir
     if ici != programme.destination and not reglages_destination(programme, config):
         resultat.destination = True
-        resultat.ecarts.add(programme_serveur.ecart_destination(ici, programme.destination))
+        resultat.ecarts.add(("destination",))
         resultat.messages.append(
             f"Emplacement {programme.destination} : le serveur y écrit sans que l'application "
             "retrouve la vérification du disque. Disque débranché, les copies pourraient aller "
@@ -253,14 +256,33 @@ def non_repris(script, config, sources, comptes) -> NonRepris:
     return resultat
 
 
-def inconnues(script, sources) -> list[str]:
-    """Applications que le serveur sauvegarde et qui ne sont pas déclarées ici.
-
-    Une application déclarée puis décochée n'en est pas : c'est un choix."""
+def non_reprises(script, sources, comptes) -> list[str]:
+    """Identifiants à ranger sous `CLE_NON_REPRISES` au moment d'une reprise."""
     programme = programme_serveur.lire_script(script)
     connues = {s.id for s in sources}
-    return [s.libelle for s in programme.sources
-            if s.id not in connues] if programme is not None else []
+    return sorted(p.id for p in programme.sources if p.id not in connues
+                  and _source_du_script(p, None, comptes) is None) if programme else []
+
+
+def _jamais_connue(ident: str, script, config) -> bool:
+    """Cette application du script, absente d'ici, n'y a-t-elle jamais été ?
+
+    Les réglages partis de ce script-là la contenaient, sauf si la reprise l'a
+    notée comme impossible : sinon, c'est l'utilisateur qui l'a retirée. Avec un
+    autre script (posé à l'instant par un autre PC), on ne peut pas la connaître."""
+    return (str(config.get(CLE_REFERENCE) or "") != empreinte(script)
+            or ident in (config.get(CLE_NON_REPRISES) or []))
+
+
+def inconnues(script, sources, config) -> list[str]:
+    """Applications que le serveur sauvegarde et que ce PC n'a jamais connues.
+
+    Celles que l'utilisateur a décochées ou retirées n'en sont pas : les arrêter
+    est ce qu'il demande."""
+    programme = programme_serveur.lire_script(script)
+    connues = {s.id for s in sources}
+    return [s.libelle for s in programme.sources if s.id not in connues
+            and _jamais_connue(s.id, script, config)] if programme is not None else []
 
 
 def _raison(prog, comptes) -> str:
@@ -270,6 +292,8 @@ def _raison(prog, comptes) -> str:
     compte = prog.source.base.compte if prog.source and prog.source.base else ""
     if compte and pg_accounts.trouver(comptes, compte) is None:
         return f" (le compte de base de données « {compte} » manque ici)"
+    if _source_lue(prog, None, comptes) is not None:
+        return ""
     return " (sa description n'est pas valable)"
 
 

@@ -154,7 +154,7 @@ avec l'accord de Yannis)
 
 Deux endroits formatent, et seulement eux :
 
-- la page Sauvegardes → Destination (brique 10, `modules/disque.py`) : le disque de sauvegarde,
+- la page Sauvegardes → Où vont les copies (brique 10, `modules/disque.py`) : le disque de sauvegarde,
   chiffré OU en clair, avec un conseil calculé, derrière EFFACER (ou la saisie du nom du disque
   s'il porte quelque chose et n'est pas la destination actuelle). Depuis le 21/12/2026, mêmes
   refus que l'onglet Disques (`garde_formatage`) plus « disque chiffré comme disque de
@@ -407,7 +407,17 @@ clic explicite. Autorisée **uniquement** depuis la page Restauration, avec cont
 préalable, **sauvegarde de sécurité obligatoire**, double confirmation et saisie manuelle.
 Depuis le coffre hors-site, cette sauvegarde est un envoi au coffre (section précédente).
 `docker compose down -v` est autorisé **uniquement** sur le projet temporaire de test de
-restauration (préfixe dédié, vérifié par une garde). Après une restauration, l'appli doit
+restauration (préfixe dédié, vérifié par une garde). Le **test complet** (`core/essai_restauration.py`) monte sous ce même préfixe une
+copie de l'application avec les fichiers compose de la vraie stack plus une surcharge
+(`!reset`/`!override`, Compose 2.24.4 minimum) : aucun port, réseau interne sans accès au
+serveur (`inhibit_ipv4`, contrôlé avant tout démarrage), étiquettes et privilèges retirés,
+limite de mémoire par service, aucun dossier de la vraie stack en écriture, jamais un socket
+ni un dossier système ou contenant un socket. Son nettoyage n'utilise **jamais** `docker
+compose` : seulement `docker rm -f` / `volume rm` / `network rm` des objets portant
+l'étiquette du projet de test (conteneurs jetables compris). Un nettoyage différé, détaché
+sur le serveur, rattrape une coupure : il supprime la copie après une heure sans aucun
+processus qui la nomme (`INACTIVITE_FILET_S`), jamais pendant un long dépliage ; la page
+signale les copies restées et dit si ce nettoyage tourne. Après une restauration, l'appli doit
 toujours rappeler à l'utilisateur d'aller **vérifier lui-même** que le service fonctionne (voir
 brique 20).
 

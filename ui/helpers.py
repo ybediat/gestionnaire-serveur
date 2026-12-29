@@ -77,9 +77,13 @@ from common_styles import (
     COLORS,
     FONT_PT,
     FONT_PT_KPI,
+    FONT_PT_MOYEN,
     FONT_PT_SM,
     GAP,
+    GAP_MD,
     GAP_SM,
+    LISERE,
+    PAD_XS,
     RADIUS,
     RADIUS_SM,
     apply_button_style_to_widget,
@@ -189,6 +193,17 @@ def libelle_confirmation(titre: str) -> str:
     return "Confirmer" if verbe.casefold() in _VERBES_INCOMPLETS else verbe
 
 
+def libelle_renoncement(titre: str) -> str:
+    """Texte du bouton qui referme sans agir.
+
+    « Annuler » prête à confusion à côté de « Abandonner le déplacement » : on
+    ne sait plus lequel des deux arrête l'opération en cours.
+    """
+    mots = unicodedata.normalize("NFC", titre or "").split()
+    arrete = mots and mots[0].casefold() in {"abandonner", "forcer", "interrompre"}
+    return "Ne rien faire" if arrete else "Annuler"
+
+
 def note_sans_commande(commande: str) -> str | None:
     """La note à lire si `commande` ne contient RIEN d'exécutable, sinon None.
 
@@ -196,7 +211,10 @@ def note_sans_commande(commande: str) -> str | None:
     n'a pas sa place dans une zone de commande. Au moindre doute, None : une
     vraie commande doit toujours rester affichée telle quelle.
     """
-    lignes = [ligne.strip() for ligne in (commande or "").splitlines() if ligne.strip()]
+    # Seuls l'espace et la tabulation sont retirés, comme le ferait le shell : une
+    # ligne qui commence par une espace insécable n'est PAS un commentaire pour lui.
+    lignes = [propre for ligne in (commande or "").splitlines()
+              if (propre := ligne.strip(" \t"))]
     if any(not ligne.startswith("#") or ligne.startswith("#!") for ligne in lignes):
         return None
     textes = [ligne.lstrip("# \u00a0") for ligne in lignes]
@@ -397,8 +415,9 @@ class _DialogueAjuste(QDialog):
                                largeur_min=360, hauteur_min=0)
         if self._view and voulu > self.height():
             nombre = self._view.blockCount()
-            if nombre > 1:
-                self._info.setText(f"{self._legende} ({nombre} lignes, à faire défiler) :")
+            # Une seule ligne, mais immense : repliée, elle défile aussi.
+            compte = f"{nombre} lignes, " if nombre > 1 else ""
+            self._info.setText(f"{self._legende} ({compte}à faire défiler) :")
 
     def resizeEvent(self, event) -> None:  # noqa: N802 — API Qt
         super().resizeEvent(event)
@@ -428,7 +447,10 @@ class _CommandDialog(_DialogueAjuste):
             f"color:{COLORS['danger'] if danger else COLORS['text_primary']};"
         )
         labels = [tete]
-        for texte, couleur in ((suite, "text_primary"), (note, "text_secondary")):
+        # La suite d'une action dangereuse reste en rouge, sans gras : elle porte
+        # souvent l'avertissement (« ⚠ », « écraser définitivement »).
+        couleur_suite = "danger" if danger else "text_primary"
+        for texte, couleur in ((suite, couleur_suite), (note, "text_secondary")):
             if texte:
                 label = QLabel(texte)
                 label.setStyleSheet(f"font-size:{FONT_PT}px; color:{COLORS[couleur]};")
@@ -443,7 +465,7 @@ class _CommandDialog(_DialogueAjuste):
             self._pile.addStretch(1)
         row.addStretch(1)
 
-        cancel = QPushButton("Annuler")
+        cancel = QPushButton(libelle_renoncement(titre))
         apply_button_style_to_widget(cancel, "secondary")
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
@@ -1530,7 +1552,7 @@ class BandeauVerdict(QLabel):
         self.setText("\n".join(str(ligne) for ligne in lignes))
         self.setStyleSheet(
             f"background:{fond}; color:{COLORS['text_primary']}; "
-            f"border:1px solid {COLORS['border']}; border-left:4px solid {couleur}; "
+            f"border:1px solid {COLORS['border']}; border-left:{LISERE}px solid {couleur}; "
             f"border-radius:{RADIUS_SM}px; padding:10px 12px;"
         )
         self.setVisible(True)
@@ -1539,6 +1561,62 @@ class BandeauVerdict(QLabel):
         """Cache le bandeau et oublie son contenu (relance d'un diagnostic)."""
         self.setText("")
         self.setVisible(False)
+
+class BandeauEtat(QFrame):
+    """En-tête d'état avec actions : une phrase, ses détails, des boutons à droite.
+
+    Même famille que `BandeauVerdict` (liseré gauche coloré par le niveau, mêmes
+    couleurs `_VERDICT_COLORS`), mais toujours visible et capable de porter des
+    boutons : c'est l'en-tête d'un onglet (page Mises à jour). Niveau vide →
+    liseré neutre (rien de connu, ou rien à signaler).
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("bandeauEtat")
+        rangee = QHBoxLayout(self)
+        rangee.setContentsMargins(GAP_MD + LISERE, GAP_MD, GAP_MD, GAP_MD)
+        rangee.setSpacing(GAP_MD)
+        self._textes = QVBoxLayout()
+        self._textes.setSpacing(PAD_XS)
+        self.resume = self._label()
+        self.resume.setStyleSheet(
+            f"font-size:{FONT_PT_MOYEN}px; font-weight:600; border:none; "
+            "background:transparent;"
+        )
+        self._textes.addWidget(self.resume)
+        rangee.addLayout(self._textes, 1)
+        self._boutons = QHBoxLayout()
+        self._boutons.setSpacing(GAP_SM)
+        rangee.addLayout(self._boutons)
+        self.definir_niveau("")
+
+    @staticmethod
+    def _label() -> QLabel:
+        lab = QLabel()
+        lab.setTextFormat(Qt.RichText)
+        lab.setWordWrap(True)
+        lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        return lab
+
+    def ajouter_detail(self) -> QLabel:
+        """Ligne de détail sous la phrase (couleur réglable par l'appelant)."""
+        lab = self._label()
+        lab.setStyleSheet(f"color:{COLORS['text_secondary']}; border:none;")
+        self._textes.addWidget(lab)
+        return lab
+
+    def ajouter_bouton(self, bouton) -> None:
+        self._boutons.addWidget(bouton, 0, Qt.AlignVCenter)
+
+    def definir_niveau(self, niveau: str) -> None:
+        """`ok` / `warning` / `danger` (ou `reussite` / `probleme`) ; vide = neutre."""
+        couleur = _VERDICT_COLORS.get(niveau, COLORS["border"]) if niveau else COLORS["border"]
+        self.setStyleSheet(
+            f"QFrame#bandeauEtat {{ background:{COLORS['card_bg']}; "
+            f"border:1px solid {COLORS['border']}; border-left:{LISERE}px solid {couleur}; "
+            f"border-radius:{RADIUS}px; }}"
+        )
 
 
 def bouton_copier(fournisseur, libelle: str = "Copier",

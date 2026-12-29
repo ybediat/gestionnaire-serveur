@@ -179,11 +179,11 @@ DIAPOSITIVES: list[Diapositive] = [
     Diapositive(
         titre="Mises à jour",
         texte=(
-            "Trois cadres bien distincts — et jamais de redémarrage sans vous.\n"
+            "Trois onglets, avec le nombre de mises à jour en attente — et jamais de redémarrage sans vous.\n"
             "\n"
-            "•  Conteneurs Docker : « Vérifier les mises à jour » cherche une version plus récente de chaque application ; « Mettre à jour l'application » la télécharge puis redémarre l'application, sortie en direct\n"
-            "•  Un badge marque les applications épinglées sur une version précise : l'appli signale les nouvelles versions sans jamais les installer d'elle-même\n"
-            "•  Système (Ubuntu) : l'état se lit sans mot de passe ; trois gestes — actualiser l'index, tout mettre à jour, ou la sécurité seule\n"
+            "•  Système (Ubuntu), en premier : l'état se lit sans mot de passe ; « Tout mettre à jour », « Sécurité seulement » ou « Actualiser l'index »\n"
+            "•  Applications (Docker) : « Vérifier les mises à jour » cherche une version plus récente de chaque application ; « Mettre à jour l'application » la télécharge puis la redémarre, sortie en direct\n"
+            "•  Les applications épinglées sur une version précise sont signalées quand une nouvelle version existe, sans jamais être installées d'elles-mêmes\n"
             "•  Micrologiciels : le firmware du matériel (BIOS, disques…), via fwupd"
         ),
         image="updates.png",

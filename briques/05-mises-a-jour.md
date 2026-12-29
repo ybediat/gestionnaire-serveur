@@ -5,6 +5,13 @@
 > se mettre à jour lui-même, et NPM se met mal à jour à travers NPM. Notre appli passe par SSH,
 > indépendamment des deux → elle peut tout mettre à jour, y compris eux.
 
+> **Révision du 29/12/2026 : trois onglets.** La page n'empile plus ses cadres : un
+> sélecteur en haut ouvre trois onglets, **Système** (paquets Ubuntu, brique 22) en premier,
+> puis **Applications** (ce qui est décrit ici) et **Micrologiciels** (brique 43). Chaque
+> onglet commence par un bandeau d'état (`ui.helpers.BandeauEtat`) ; le sélecteur affiche
+> le nombre de mises à jour en attente ; la console n'apparaît qu'à la première sortie.
+> `set_params(cadre=…)` accepte `systeme`, `docker` et `firmware`. Les commandes ne changent pas.
+
 ## Objectif
 
 Mettre à jour une stack Dockge (pull des images + recréation) en un clic avec sortie en direct,

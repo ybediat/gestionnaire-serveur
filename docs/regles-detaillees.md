@@ -415,7 +415,9 @@ limite de mémoire par service, aucun dossier de la vraie stack en écriture, ja
 ni un dossier système ou contenant un socket. Son nettoyage n'utilise **jamais** `docker
 compose` : seulement `docker rm -f` / `volume rm` / `network rm` des objets portant
 l'étiquette du projet de test (conteneurs jetables compris). Un nettoyage différé, détaché
-sur le serveur (`DELAI_FILET_S`), rattrape une coupure ; la page signale les copies restées. Après une restauration, l'appli doit
+sur le serveur, rattrape une coupure : il supprime la copie après une heure sans aucun
+processus qui la nomme (`INACTIVITE_FILET_S`), jamais pendant un long dépliage ; la page
+signale les copies restées et dit si ce nettoyage tourne. Après une restauration, l'appli doit
 toujours rappeler à l'utilisateur d'aller **vérifier lui-même** que le service fonctionne (voir
 brique 20).
 

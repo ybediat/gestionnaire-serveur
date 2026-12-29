@@ -112,8 +112,7 @@ FIXTURES: list[tuple[str, object, int]] = [
     # ── Test complet de restauration (core/essai_restauration.py) ──
     # EN TÊTE : `docker ps -a`, `docker inspect -f`, `sh -c` et `docker run`
     # sont captés plus bas par des motifs génériques.
-    (r"^\{ docker ps -a --format '\{\{\.Label \"com\.docker\.compose\.project\"\}\}'",
-     "nextcloud\n", 0),
+    (r"^sh -c 'L=\$\(\{ docker ps -a --format ", "nextcloud\n", 0),
     (r"^docker compose version --short$", "2.29.7\n", 0),
     (r"^docker inspect -f '\{\{\.Name\}\}\|\{\{index \.Config\.Labels \"com\.docker\.compose\.project\"\}\}",
      "fichier:essai_inspection.txt", 0),
@@ -134,7 +133,8 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r"docker (start|exec) gs-test-restauration-", "", 0),
     # Mémoire : disponible (Kio) puis service|usage de la vraie stack.
     (r"^sh -c 'awk '\"'\"'/\^MemAvailable:/", "6291456\napp|412.5MiB / 7.6GiB\ndb|96MiB / 7.6GiB\n", 0),
-    (r"^nohup setsid sh -c 'sleep \d+; docker ps -aq --filter label=com\.docker\.compose\.project=gs-test-", "filet\n", 0),
+    (r"^nohup setsid sh -c 'P=gs-test-restauration-", "filet\n", 0),
+    (r"^I=\$\(docker ps -aq --filter label=com\.docker\.compose\.project=gs-test-", "n|3\n", 0),
     (r"^A=\$\(hostname -I 2>/dev/null\)", "", 0),
     (r"^docker ps -aq --filter label=com\.docker\.compose\.project=gs-test-restauration-", "", 0),
     (r"^mkdir -p \S+/essai-\d{8}-\d{6} && chmod 700 ", "", 0),

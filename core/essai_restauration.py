@@ -353,6 +353,7 @@ def binds_a_classer(services: dict) -> list[str]:
 # contiennent (ou sont les parents de) l'accès à Docker et au système. Un
 # socket Unix se connecte très bien à travers un montage `:ro`.
 DOSSIERS_JAMAIS_PRETES = ("/", "/run", "/var", "/var/run", "/var/lib", "/var/lib/docker",
+                          "/run/containerd", "/var/lib/containerd", "/run/docker",
                           "/proc", "/sys", "/dev", "/etc", "/root", "/home")
 
 # Profondeur de la recherche d'un socket dans un dossier prêté en lecture seule.
@@ -368,18 +369,19 @@ def jamais_prete(chemin: str) -> bool:
 
 def build_classer_cmd(chemins: list[str]) -> str:
     """`nature|chemin` pour chaque chemin : s socket, S dossier qui CONTIENT
-    un socket (jusqu'à `PROFONDEUR_SOCKET` niveaux, sans changer de disque),
-    d dossier, f fichier, - autre ou absent. Lecture seule, aucun droit
-    particulier ; un sous-dossier illisible n'est pas fouillé (le dossier
-    reste « d » : seuls les dossiers prêtés EN LECTURE SEULE en dépendent,
-    et les dossiers système ne le sont jamais, voir `jamais_prete`)."""
+    un socket (jusqu'à `PROFONDEUR_SOCKET` niveaux, sans changer de disque)
+    OU un sous-dossier que le compte SSH ne peut pas lire (le conteneur, lui,
+    tourne souvent en root : dans le doute, on ne prête pas), d dossier,
+    f fichier, - autre ou absent. Lecture seule, aucun droit particulier.
+    `find -H` suit un lien symbolique donné au départ, comme Docker au montage."""
     if not chemins:
         return ""
     args = " ".join(shlex.quote(c) for c in chemins)
     script = (
         'for p in "$@"; do '
         'if [ -S "$p" ]; then n=s; elif [ -d "$p" ]; then n=d; '
-        f'[ -n "$(find "$p" -xdev -maxdepth {PROFONDEUR_SOCKET} -type s -print -quit '
+        f'[ -n "$(find -H "$p" -xdev -maxdepth {PROFONDEUR_SOCKET} '
+        '\\( -type s -o \\( -type d ! -readable \\) \\) -print -quit '
         '2>/dev/null)" ] && n=S; '
         'elif [ -f "$p" ]; then n=f; else n=-; fi; '
         'printf "%s|%s\\n" "$n" "$p"; done'
@@ -521,7 +523,8 @@ def plan_copie(services: dict, natures: dict, images: dict, zones: list[str],
                     if not touche:
                         reserves.append(
                             f"« {nom} » : le dossier {m.source} n'est pas prêté à la copie "
-                            "(il donne accès à Docker ou au système du serveur).")
+                            "(il donne, ou pourrait donner, accès à Docker ou au système "
+                            "du serveur).")
                         continue
                 if nature == "f" and touche:
                     # Fichier recouvert par les données restaurées : la
@@ -564,6 +567,10 @@ def plan_copie(services: dict, natures: dict, images: dict, zones: list[str],
             "    sysctls: !reset {}",
             "    extra_hosts: !reset []",
             "    deploy: !reset {}",
+            "    memswap_limit: !reset null",
+            "    mem_reservation: !reset null",
+            "    oom_score_adj: !reset null",
+            "    oom_kill_disable: !reset null",
             "    privileged: false",
             '    restart: "no"',
         ]
@@ -745,16 +752,30 @@ def etiqueter(cmd: str, projet: str) -> str:
     return cmd.replace("docker run --rm ", f"docker run --rm --label {etiquette} ", 1)
 
 
+# Ports essayés en plus du port SSH : web, partage Windows, API Docker.
+PORTS_HOTE_ESSAYES = (80, 443, 445, 2375, 2376, 8080)
+
+
 def build_hote_injoignable_cmd(projet: str, image: str, port_ssh: int = 22) -> str:
     """Vérifie, depuis le réseau de la copie, que le SERVEUR n'y répond pas.
 
-    Essaie chacune de ses adresses (`hostname -I`) sur le port SSH et le port
-    web (80) : la moindre connexion acceptée fait échouer (code 1, adresse
+    1. La copie ne doit avoir AUCUNE route par défaut (table `/proc/net/route`
+       du conteneur) : sans elle, aucune adresse hors de son réseau n'est
+       joignable, quel que soit le port.
+    2. Par précaution, chaque adresse du serveur (`hostname -I`) est essayée
+       sur le port SSH et sur `PORTS_HOTE_ESSAYES`.
+    La moindre route ou connexion acceptée fait échouer (code 1, raison
     écrite), et le test s'arrête avant que la copie démarre."""
     if not 0 < int(port_ssh) < 65536:
         raise ValueError("port invalide")
+    ports = " ".join(str(p) for p in PORTS_HOTE_ESSAYES)
     script = (
-        'for p in "$1" 80; do for h in $2; do '
+        'r="${3:-/proc/net/route}"; '
+        "if awk 'NR > 1 && $2 == \"00000000\" && $8 == \"00000000\" { f = 1 } "
+        "END { exit !f }' \"$r\"; then "
+        'echo "La copie a une route vers l\'extérieur de son réseau : isolement incomplet." >&2; '
+        "exit 1; fi; "
+        f'for p in "$1" {ports}; do for h in $2; do '
         'if timeout 3 bash -c \'exec 3<>"/dev/tcp/$0/$1"\' "$h" "$p" 2>/dev/null; then '
         'echo "Le serveur répond à la copie ($h, port $p) : isolement incomplet." >&2; '
         "exit 1; fi; done; done; exit 0"
@@ -765,31 +786,40 @@ def build_hote_injoignable_cmd(projet: str, image: str, port_ssh: int = 22) -> s
             f'{run} {int(port_ssh)} "$A"')
 
 
-# Délai du filet de sécurité : au-delà, la copie est supprimée côté serveur,
-# même si l'application a perdu la connexion pendant le test.
-DELAI_FILET_S = 6 * 3600
+# Filet de sécurité : si plus AUCUN processus du serveur ne travaille sur la
+# copie pendant `INACTIVITE_FILET_S` (relevé toutes les `PAS_FILET_S`), elle
+# est supprimée, même si l'application a perdu la connexion. Un test qui
+# avance (dépliage de plusieurs heures compris) n'est jamais coupé : chaque
+# étape est une commande qui porte le nom du projet de test.
+INACTIVITE_FILET_S = 3600
+PAS_FILET_S = 300
+# Marque du filet dans la liste des processus (dernier argument de son `sh`).
+MARQUE_FILET = "gs-filet-"
+
+
+def _awk_actif() -> str:
+    """Code 0 si un processus (hors filet) porte le projet `$P` dans sa ligne
+    de commande. Le nom passe par l'environnement : awk ne se voit pas."""
+    return ("awk 'index($0, ENVIRON[\"P\"]) && !index($0, \"" + MARQUE_FILET + "\") "
+            "{ f = 1 } END { exit !f }'")
 
 
 def build_filet_cmd(projet: str) -> str:
-    """Lance, détaché sur le serveur, le nettoyage de la copie dans
-    `DELAI_FILET_S` secondes. Sans effet si la copie a déjà été supprimée
-    (il ne vise que les objets portant l'étiquette de CE projet de test)."""
-    script = f"sleep {DELAI_FILET_S}; {build_nettoyage_cmd(projet)}"
-    return (f"nohup setsid sh -c {shlex.quote(script)} </dev/null >/dev/null 2>&1 & "
-            "echo filet")
-
-
-def heure_filet(projet: str):
-    """Heure (datetime naïve, heure du PC qui a lancé le test) à laquelle le
-    filet supprimera la copie ; None si le nom ne porte pas d'horodatage."""
-    from datetime import datetime, timedelta
-    if not est_projet_test(projet):
-        return None
-    try:
-        debut = datetime.strptime(projet[len(PREFIXE_PROJET_TEST):], "%Y%m%d-%H%M%S")
-    except ValueError:
-        return None
-    return debut + timedelta(seconds=DELAI_FILET_S)
+    """Lance, détaché sur le serveur, le nettoyage de la copie après
+    `INACTIVITE_FILET_S` sans activité, puis vérifie qu'il tourne (sans
+    `setsid` ou `nohup`, l'étape échoue et le test s'arrête). Sans effet sur
+    une copie déjà supprimée : il ne vise que l'étiquette de CE projet."""
+    tours = INACTIVITE_FILET_S // PAS_FILET_S
+    script = (
+        f"P={shlex.quote(projet)}; n=0; while sleep {PAS_FILET_S}; do "
+        f'if ps -ww -eo args= | P="$P" {_awk_actif()}; then n=0; else n=$((n+1)); fi; '
+        f'[ "$n" -ge {tours} ] && break; done; '
+        f"{build_nettoyage_cmd(projet)}"
+    )
+    return (f"nohup setsid sh -c {shlex.quote(script)} {MARQUE_FILET}{projet} "
+            "</dev/null >/dev/null 2>&1 & k=$!; sleep 1; "
+            'kill -0 "$k" 2>/dev/null || { echo "Le nettoyage automatique n\'a pas pu '
+            'être lancé sur le serveur." >&2; exit 1; }; echo filet')
 
 
 # Noms de services qui servent souvent le web DEVANT l'application
@@ -904,6 +934,31 @@ def lire_bases(sortie: str) -> list[tuple[str, int]]:
     return bases
 
 
+def build_diagnostic_cmd(projet: str) -> str:
+    """Après un échec : `n|<nombre de conteneurs de la copie>`, puis
+    `oom|<conteneur>` pour chacun arrêté par sa limite de mémoire."""
+    if not est_projet_test(projet):
+        raise ValueError(f"« {projet} » n'est pas un projet de test")
+    filtre = shlex.quote(f"label=com.docker.compose.project={projet}")
+    fmt = shlex.quote("{{.Name}}|{{.State.OOMKilled}}")
+    return (f"I=$(docker ps -aq --filter {filtre}); "
+            'echo "n|$(printf \'%s\' "$I" | grep -c .)"; '
+            f'[ -z "$I" ] || docker inspect -f {fmt} $I | '
+            "awk -F'|' '$2 == \"true\" { sub(\"^/\", \"\", $1); print \"oom|\" $1 }'")
+
+
+def lire_diagnostic(sortie: str) -> tuple[int, list[str]]:
+    """(nombre de conteneurs, -1 si illisible ; conteneurs tués faute de mémoire)."""
+    nombre, oom = -1, []
+    for ligne in (sortie or "").replace("\r", "").splitlines():
+        cle, _, valeur = ligne.strip().partition("|")
+        if cle == "n" and valeur.isdigit():
+            nombre = int(valeur)
+        elif cle == "oom" and valeur:
+            oom.append(valeur)
+    return nombre, oom
+
+
 def build_journaux_cmd(projet: str, stack: Stack, surcharge: str) -> str:
     """Les dernières lignes de chaque conteneur de la copie, après un échec."""
     return f"{_compose_essai(projet, stack, surcharge)} logs --no-color --tail 25 2>&1"
@@ -946,21 +1001,31 @@ def build_effacer_surcharge_cmd(dossier: str, surcharge: str) -> str:
 #                       RESTES D'UN TEST PRÉCÉDENT
 # ============================================================================
 def build_restes_cmd() -> str:
-    """Noms des projets compose présents sur le serveur (conteneurs, volumes, réseaux)."""
+    """Noms des projets compose présents sur le serveur (conteneurs, volumes,
+    réseaux), puis, pour chaque projet de test : `actif|<projet>` si un
+    processus du serveur y travaille encore (test en cours, peut-être depuis
+    un autre PC), `filet|<projet>` si son nettoyage automatique tourne."""
     fmt = shlex.quote('{{.Label "com.docker.compose.project"}}')
-    return (f"{{ docker ps -a --format {fmt}; docker volume ls --format {fmt}; "
-            f"docker network ls --format {fmt}; }} 2>/dev/null | sort -u")
+    script = (
+        f"L=$({{ docker ps -a --format {fmt}; docker volume ls --format {fmt}; "
+        f"docker network ls --format {fmt}; }} 2>/dev/null | sort -u); "
+        "printf '%s\\n' \"$L\"; A=$(ps -ww -eo args= 2>/dev/null); "
+        f'for p in $L; do case "$p" in {PREFIXE_PROJET_TEST}*) ;; *) continue;; esac; '
+        f'printf \'%s\\n\' "$A" | P="$p" {_awk_actif()} && echo "actif|$p"; '
+        f'printf \'%s\\n\' "$A" | T="{MARQUE_FILET}$p" '
+        "awk '$NF == ENVIRON[\"T\"] { f = 1 } END { exit !f }' && echo \"filet|$p\"; done"
+    )
+    return f"sh -c {shlex.quote(script)}"
 
 
-def restes_peut_etre_en_cours(restes: list[str], maintenant) -> list[str]:
-    """Ceux qui ont pu être lancés depuis un autre PC il y a moins que le
-    délai du filet : peut-être encore en cours, ils se suppriment seuls."""
-    recents = []
-    for projet in restes:
-        fin = heure_filet(projet)
-        if fin is not None and fin > maintenant:
-            recents.append(projet)
-    return recents
+def lire_etat_restes(sortie: str) -> dict:
+    """{projet: {"actif": bool, "filet": bool}} pour chaque projet de test resté."""
+    etats = {p: {"actif": False, "filet": False} for p in lire_restes(sortie)}
+    for ligne in (sortie or "").replace("\r", "").splitlines():
+        cle, _, projet = ligne.strip().partition("|")
+        if cle in ("actif", "filet") and projet in etats:
+            etats[projet][cle] = True
+    return etats
 
 
 def lire_restes(sortie: str) -> list[str]:
@@ -1027,7 +1092,21 @@ def verdict(resultats: dict) -> tuple[str, list[str]]:
     lignes: list[str] = []
     reserves = list(resultats.get("reserves") or [])
     echec = resultats.get("echec") or ""
-    if not resultats.get("demarree"):
+    oom = resultats.get("oom") or []
+    if resultats.get("disparue"):
+        # Supprimée pendant le test (depuis un autre PC, ou nettoyage
+        # automatique) : la sauvegarde n'est pas en cause.
+        lignes.append("✖ Test non concluant : la copie a été supprimée pendant le test "
+                      "(depuis un autre PC, ou par le nettoyage automatique). Cela ne dit "
+                      "rien de la sauvegarde : relancez le test.")
+        niveau = "danger"
+    elif oom:
+        lignes.append("✖ Test non concluant : " + ", ".join(oom) + " a manqué de mémoire "
+                      "(la copie a une limite, pour protéger la vraie application). Cela ne "
+                      "dit rien de la sauvegarde : relancez le test quand le serveur est "
+                      "moins chargé.")
+        niveau = "danger"
+    elif not resultats.get("demarree"):
         lignes.append("✖ L'application n'a PAS redémarré avec cette sauvegarde"
                       + (f" : {echec}" if echec else "."))
         niveau = "danger"

@@ -1432,6 +1432,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         # fermée) : le serveur la supprime seul au bout de quelques heures,
         # mais on peut le faire tout de suite.
         self._restes_essai: list[str] = []
+        self._etats_restes: dict = {}
         self._bandeau_restes = QLabel("")
         self._bandeau_restes.setWordWrap(True)
         self._bandeau_restes.setStyleSheet(
@@ -1676,22 +1677,32 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
 
     # ------------------------------------------ copies de test complet restées
     def _on_restes_essai(self, result):
-        self._restes_essai = (essai_restauration.lire_restes(result.stdout)
-                              if result.exit_code == 0 else [])
+        ok = result.exit_code == 0
+        self._restes_essai = essai_restauration.lire_restes(result.stdout) if ok else []
+        self._etats_restes = essai_restauration.lire_etat_restes(result.stdout) if ok else {}
         visible = bool(self._restes_essai)
         if visible:
-            self._bandeau_restes.setText(
-                "⚠ Une copie de test est encore sur le serveur ("
-                + ", ".join(self._restes_essai) + ") : un test a été interrompu avant "
-                "de la supprimer. Le serveur la supprime de lui-même au bout de "
-                f"{essai_restauration.DELAI_FILET_S // 3600} heures ; vous pouvez le faire "
-                "tout de suite.")
+            lignes = []
+            for projet in self._restes_essai:
+                etat = self._etats_restes.get(projet, {})
+                if etat.get("actif"):
+                    suite = ("le serveur y travaille encore : un test est sans doute en cours "
+                             "depuis un autre PC")
+                elif etat.get("filet"):
+                    suite = ("le serveur la supprimera de lui-même, une heure après la fin "
+                             "de toute activité")
+                else:
+                    suite = ("aucune suppression automatique n'est prévue pour elle : "
+                             "supprimez-la")
+                lignes.append(f"⚠ Copie de test encore sur le serveur ({projet}) : {suite}.")
+            self._bandeau_restes.setText("\n".join(lignes))
         self._bandeau_restes.setVisible(visible)
         self._restes_btn.setVisible(visible)
 
     def _nettoyer_restes_essai(self):
         from modules import restauration_essai
-        restauration_essai.nettoyer_restes(self, list(self._restes_essai))
+        restauration_essai.nettoyer_restes(self, list(self._restes_essai),
+                                           dict(getattr(self, "_etats_restes", {})))
 
     # ------------------------------------- restaurations coupées en route (G1)
     def _on_marques(self, result):

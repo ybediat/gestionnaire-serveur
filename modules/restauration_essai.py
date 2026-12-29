@@ -135,6 +135,7 @@ def _analyser(page, ctx: dict, home: str) -> None:
         restes = essai.lire_restes(out)
         if restes:
             c["restes"] = restes
+            c["etats_restes"] = essai.lire_etat_restes(out)
             return "une copie d'un test précédent est encore sur le serveur"
         return None
 
@@ -231,7 +232,7 @@ def _analyser(page, ctx: dict, home: str) -> None:
 
 def _fin_analyse(page, ctx: dict, echec) -> None:
     if echec and ctx.get("restes"):
-        _proposer_nettoyage(page, ctx["restes"])
+        _proposer_nettoyage(page, ctx["restes"], ctx.get("etats_restes"))
         return
     if echec:
         page._afficher_verdict("danger", [f"✖ Test complet impossible : {echec}"])
@@ -264,8 +265,8 @@ def _fin_analyse(page, ctx: dict, echec) -> None:
         "aucun accès à internet ni au serveur lui-même (vérifié avant qu'elle démarre), "
         "aucun dossier de la vraie application en écriture, et une limite de mémoire. "
         "Elle est supprimée à la fin, même en cas d'échec. Si la connexion tombe en "
-        "route, le serveur la supprime de lui-même au bout de "
-        f"{essai.DELAI_FILET_S // 3600} heures.\n\n"
+        "route, le serveur la supprime de lui-même une heure après la fin de toute "
+        "activité.\n\n"
         "Cela peut prendre du temps (le temps de remettre toutes les données) et "
         "occupe de la place sur le disque de Docker pendant le test."
         + ("\n\nNon reproduit dans la copie :\n• " + "\n• ".join(ctx["reserves"])
@@ -316,8 +317,9 @@ def _etapes_copie(page, ctx: dict) -> list:
                                  pourquoi="Relue en entier et comparée à son empreinte."))
     etapes += [
         _Etape("Filet de sécurité sur le serveur", essai.build_filet_cmd(projet),
-               pourquoi=f"Si la connexion tombe pendant le test, le serveur supprime la copie "
-                        f"de lui-même dans {essai.DELAI_FILET_S // 3600} heures."),
+               pourquoi="Si la connexion tombe pendant le test, le serveur supprime la copie "
+                        "de lui-même, une heure après la fin de toute activité (un long "
+                        "dépliage n'est jamais coupé)."),
         _Etape("Écriture de la copie (surcharge)",
                f"mkdir -p {shlex.quote(dossier)} && chmod 700 {shlex.quote(dossier)} && "
                f"cat > {shlex.quote(surcharge)}",
@@ -326,6 +328,7 @@ def _etapes_copie(page, ctx: dict) -> list:
                         "pour la copie seulement."),
         _Etape("Création de la copie (sans démarrage)",
                essai.build_creer_cmd(projet, stack, surcharge), longue=True,
+               traiter=lambda _out, c: c.update(creee=True),
                pourquoi="Conteneurs et volumes neufs, rien ne tourne encore : l'application "
                         "ne s'initialise pas à vide avant d'avoir ses données."),
         _Etape("Le serveur est-il injoignable depuis la copie ?",
@@ -473,7 +476,20 @@ def _etapes_copie(page, ctx: dict) -> list:
         c["nettoyee"] = True
         return None
 
+    def lire_diagnostic(out, c):
+        nombre, oom = essai.lire_diagnostic(out)
+        if nombre == 0 and c.get("creee"):
+            c["disparue"] = True
+        if oom:
+            c["oom"] = oom
+        return None
+
     etapes += [
+        _Etape("Diagnostic de l'échec",
+               preparer=lambda c: essai.build_diagnostic_cmd(projet) if page._echec else "",
+               toujours=True, traiter=lire_diagnostic,
+               pourquoi="La copie existe-t-elle encore ? Un conteneur a-t-il manqué de "
+                        "mémoire ? Dans ces deux cas, la sauvegarde n'est pas en cause."),
         _Etape("Journaux de la copie (seulement après un échec)",
                preparer=lambda c: (essai.build_journaux_cmd(projet, stack, surcharge)
                                    if page._echec else ""),
@@ -495,6 +511,7 @@ def _fin_copie(page, ctx: dict, echec) -> None:
         "http": ctx.get("http"), "fichiers": ctx.get("fichiers"), "bases": ctx.get("bases"),
         "nextcloud": ctx.get("nextcloud"), "reserves": ctx.get("reserves"),
         "nettoyee": ctx.get("nettoyee"),
+        "disparue": ctx.get("disparue"), "oom": ctx.get("oom"),
     }
     niveau, lignes = essai.verdict(resultats)
     page._afficher_verdict(niveau, lignes)
@@ -505,7 +522,11 @@ def _fin_copie(page, ctx: dict, echec) -> None:
     libelle = (source.libelle or source.id) if source is not None else "application"
     # Seul un test qui a abouti compte pour l'Audit (titre « Test de
     # restauration… ») : un échec ne prouve rien, il a son propre titre.
-    if niveau == "danger":
+    if niveau == "danger" and (ctx.get("disparue") or ctx.get("oom")):
+        page._evenement(f"Échec du test complet de restauration : {libelle}", "probleme",
+                        "test non concluant (copie supprimée en route ou manque de "
+                        "mémoire) — voir la page Restauration")
+    elif niveau == "danger":
         page._evenement(f"Échec du test complet de restauration : {libelle}", "probleme",
                         "la copie n'a pas redémarré correctement — voir la page Restauration")
     else:
@@ -519,14 +540,15 @@ def _fin_copie(page, ctx: dict, echec) -> None:
 # ============================================================================
 #                     RESTES D'UN TEST INTERROMPU
 # ============================================================================
-def nettoyer_restes(page, restes: list[str]) -> None:
+def nettoyer_restes(page, restes: list[str], etats: dict | None = None) -> None:
     """Supprime des copies restées (bandeau de la page ou début d'un test).
 
-    Une copie lancée il y a moins que le délai du filet a pu l'être depuis un
-    AUTRE PC, et tourner encore : elle n'est proposée qu'avec un avertissement
-    et « Non » par défaut ; elle se supprimera de toute façon toute seule."""
+    `etats` (`essai.lire_etat_restes`) : une copie sur laquelle un processus du
+    serveur travaille encore est sans doute un test en cours depuis un AUTRE
+    PC : avertissement et « Non » par défaut."""
     if page._busy or not page._require_connected():
         return
+    etats = etats or {}
     etapes = []
     for projet in restes:
         try:
@@ -536,16 +558,14 @@ def nettoyer_restes(page, restes: list[str]) -> None:
             continue
     if not etapes:
         return
-    recents = essai.restes_peut_etre_en_cours(restes, datetime.now())
-    texte = ("Un test complet a été interrompu avant d'avoir supprimé sa copie : "
-             + ", ".join(restes) + ".")
+    actifs = [p for p in restes if etats.get(p, {}).get("actif")]
+    texte = ("Une copie de test est encore sur le serveur : " + ", ".join(restes) + ".")
     defaut = QMessageBox.Yes
-    if recents:
-        fins = ", ".join(essai.heure_filet(p).strftime("%d/%m/%Y à %H:%M") for p in recents)
-        texte += ("\n\nAttention : elle date de moins de "
-                  f"{essai.DELAI_FILET_S // 3600} heures. Si un test complet est en cours "
-                  "depuis un autre PC, la supprimer le ferait échouer. Sinon, le serveur la "
-                  f"supprimera de lui-même ({fins}).")
+    if actifs:
+        texte += ("\n\nAttention : le serveur travaille encore sur " + ", ".join(actifs)
+                  + ". Un test complet est sans doute en cours depuis un autre PC : la "
+                  "supprimer le ferait échouer. Elle se supprimera de toute façon une heure "
+                  "après la fin de toute activité.")
         defaut = QMessageBox.No
     texte += ("\n\nLa supprimer maintenant ? Cela ne touche qu'aux conteneurs, volumes et "
               "réseaux de ce projet de test, jamais à la vraie application.")
@@ -568,7 +588,7 @@ def nettoyer_restes(page, restes: list[str]) -> None:
     page._run_suite(etapes, "Suppression d'une copie de test restée", fin)
 
 
-def _proposer_nettoyage(page, restes: list[str]) -> None:
+def _proposer_nettoyage(page, restes: list[str], ctx_etats: dict | None = None) -> None:
     page._afficher_verdict("warning", [
         "⚠ Test complet non lancé : la copie d'un test précédent est encore sur le serveur."])
-    nettoyer_restes(page, restes)
+    nettoyer_restes(page, restes, ctx_etats)

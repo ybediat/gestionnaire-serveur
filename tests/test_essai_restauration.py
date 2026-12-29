@@ -448,12 +448,98 @@ def test_filet_de_securite():
     projet = essai.nom_projet_test("20261229-150000")
     cmd = essai.build_filet_cmd(projet)
     assert cmd.startswith("nohup setsid sh -c ")
-    assert f"sleep {essai.DELAI_FILET_S}; " in cmd and essai.build_nettoyage_cmd(projet)[:40] in cmd
-    from datetime import datetime
-    fin = essai.heure_filet(projet)
-    assert fin == datetime(2026, 12, 29, 21, 0, 0)
-    assert essai.restes_peut_etre_en_cours([projet], datetime(2026, 12, 29, 16, 0)) == [projet]
-    assert essai.restes_peut_etre_en_cours([projet], datetime(2026, 12, 30, 9, 0)) == []
+    # Après une heure SANS activité, pas après un délai fixe.
+    assert f"sleep {essai.PAS_FILET_S}; do" in cmd
+    assert f'-ge {essai.INACTIVITE_FILET_S // essai.PAS_FILET_S} ]' in cmd
+    assert f" {essai.MARQUE_FILET}{projet} " in cmd
+    assert 'kill -0 "$k"' in cmd                 # lancement vérifié
+    assert essai.build_nettoyage_cmd(projet)[:40] in cmd
+
+
+def _faux_outils(tmp_path, ps: str, docker: str = ""):
+    (tmp_path / "ps.txt").write_text(ps)
+    (tmp_path / "docker.txt").write_text(docker)
+    for nom, fichier in (("ps", "ps.txt"), ("docker", "docker.txt")):
+        outil = tmp_path / nom
+        outil.write_text(f"#!/bin/sh\ncat {(tmp_path / fichier).as_posix()}\n")
+        outil.chmod(0o755)
+    return dict(os.environ, PATH=f"{tmp_path}:{os.environ.get('PATH', '')}")
+
+
+@pytest.mark.skipif(shutil.which("sh") is None or shutil.which("awk") is None,
+                    reason="sh absent")
+def test_restes_activite_et_filet_reels(tmp_path):
+    """Le script des restes lu par un vrai sh, avec de faux `ps` et `docker`."""
+    a = essai.nom_projet_test("20261229-150000")
+    b = essai.nom_projet_test("20261229-160000")
+    ps = (f"sh -c docker run --rm --label com.docker.compose.project={a} x tar\n"
+          f"sh -c P={b}; while sleep 300; do ... gs-filet-{b}\n"
+          "sshd: yannis\n")
+    env = _faux_outils(tmp_path, ps, f"nextcloud\n{a}\n{b}\n")
+    sortie = subprocess.run(essai.build_restes_cmd(), shell=True, env=env,
+                            capture_output=True, text=True).stdout
+    etats = essai.lire_etat_restes(sortie)
+    assert etats == {a: {"actif": True, "filet": False}, b: {"actif": False, "filet": True}}
+
+
+@pytest.mark.skipif(shutil.which("sh") is None or shutil.which("awk") is None,
+                    reason="sh absent")
+def test_activite_vue_par_le_filet_reelle(tmp_path):
+    projet = essai.nom_projet_test("20261229-150000")
+    test = f"ps -ww -eo args= | P={projet} {essai._awk_actif()}"
+    actif = _faux_outils(tmp_path, f"bash -c docker exec {projet}-db-1 psql\n")
+    assert subprocess.run(test, shell=True, env=actif).returncode == 0
+    # Le filet lui-même ne compte pas comme une activité.
+    seul = _faux_outils(tmp_path, f"sh -c P={projet}; while … gs-filet-{projet}\n")
+    assert subprocess.run(test, shell=True, env=seul).returncode == 1
+
+
+def test_diagnostic_et_verdict_non_concluant():
+    projet = essai.nom_projet_test("20261229-150000")
+    assert "State.OOMKilled" in essai.build_diagnostic_cmd(projet)
+    with pytest.raises(ValueError):
+        essai.build_diagnostic_cmd("nextcloud")
+    assert essai.lire_diagnostic("n|3\noom|x-app-1\n") == (3, ["x-app-1"])
+    assert essai.lire_diagnostic("") == (-1, [])
+    oom = essai.verdict({"demarree": False, "echec": "boum", "oom": ["x-app-1"]})
+    assert oom[0] == "danger" and "manqué de mémoire" in oom[1][0]
+    assert "PAS redémarré" not in oom[1][0]
+    partie = essai.verdict({"demarree": False, "echec": "boum", "disparue": True})
+    assert partie[0] == "danger" and "supprimée pendant le test" in partie[1][0]
+
+
+def test_surcharge_retire_les_reglages_memoire():
+    texte = essai.plan_copie(*_plan_args()).surcharge
+    for cle in ("memswap_limit", "mem_reservation", "oom_score_adj", "oom_kill_disable"):
+        assert texte.count(f"    {cle}: !reset null") == 3
+
+
+@pytest.mark.skipif(shutil.which("sh") is None or shutil.which("find") is None,
+                    reason="sh absent")
+def test_classement_lien_et_dossier_illisible(tmp_path):
+    import socket
+    cible = tmp_path / "cible"
+    cible.mkdir()
+    lien = tmp_path / "lien"
+    lien.symlink_to(cible, target_is_directory=True)
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock.bind((cible / "agent.sock").as_posix())
+        sortie = subprocess.run(essai.build_classer_cmd([lien.as_posix()]), shell=True,
+                                capture_output=True, text=True).stdout
+    finally:
+        sock.close()
+    assert essai.lire_classement(sortie)[lien.as_posix()] == "S"
+    if hasattr(os, "geteuid") and os.geteuid() != 0:   # root lit tout
+        ferme = tmp_path / "d" / "prive"
+        ferme.mkdir(parents=True)
+        ferme.chmod(0)
+        try:
+            sortie = subprocess.run(essai.build_classer_cmd([(tmp_path / "d").as_posix()]),
+                                    shell=True, capture_output=True, text=True).stdout
+        finally:
+            ferme.chmod(0o755)
+        assert essai.lire_classement(sortie)[(tmp_path / "d").as_posix()] == "S"
 
 
 @pytest.mark.skipif(shutil.which("bash") is None or shutil.which("timeout") is None,
@@ -472,14 +558,26 @@ def test_hote_injoignable_reel(tmp_path):
     serveur.listen(1)
     port = serveur.getsockname()[1]
     try:
-        ouvert = subprocess.run(["bash", "-c", script, "sonde", str(port), "127.0.0.1"],
-                                capture_output=True, text=True)
+        vide = tmp_path / "route-vide"
+        vide.write_text("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n")
+        ouvert = subprocess.run(["bash", "-c", script, "sonde", str(port), "127.0.0.1",
+                                 vide.as_posix()], capture_output=True, text=True)
     finally:
         serveur.close()
     assert ouvert.returncode == 1 and "isolement incomplet" in ouvert.stderr
-    ferme = subprocess.run(["bash", "-c", script.replace(" 80;", ";"), "sonde", str(port),
-                            "127.0.0.1"], capture_output=True)
+    # Sans route par défaut (table vide) et sans port ouvert : passe.
+    table = tmp_path / "route"
+    table.write_text("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+                     "eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\n")
+    ports = " ".join(str(p) for p in essai.PORTS_HOTE_ESSAYES)
+    ferme = subprocess.run(["bash", "-c", script.replace(f" {ports};", ";"), "sonde",
+                            str(port), "127.0.0.1", table.as_posix()], capture_output=True)
     assert ferme.returncode == 0
+    # Une route par défaut suffit à refuser.
+    table.write_text(table.read_text() + "eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\n")
+    route = subprocess.run(["bash", "-c", script, "sonde", str(port), "127.0.0.1",
+                            table.as_posix()], capture_output=True, text=True)
+    assert route.returncode == 1 and "route" in route.stderr
 
 
 def test_service_web():

@@ -34,11 +34,12 @@ import html
 import webbrowser
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -56,8 +57,11 @@ from common_styles import (
     FONT_PT_CARTE,
     FONT_PT_SM,
     GAP,
+    GAP_MD,
     GAP_SM,
+    LISERE,
     PAD_XS,
+    RADIUS,
     apply_button_style_to_widget,
     apply_title_style_to_label,
     get_table_style,
@@ -104,6 +108,8 @@ from ui.helpers import (
     BandeauEtat,
     CarteRepliable,
     DynamicTabWidget,
+    avatar_application,
+    etiquette,
     FlowLayout,
     StreamConsole,
     ZoneDefilante,
@@ -139,34 +145,30 @@ _STATUTS_AVEC_NUMERO = (
     "epingle_republiee",
 )
 
-_COL_ETAT, _COL_NOM, _COL_SERVICES, _COL_IMAGES, _COL_MAJ = range(5)
-_HEADERS = ["État", "Nom", "Services", "Images", "Mise à jour"]
-_ROLE_NAME = Qt.UserRole
-
-# Badge « MAJ ? » : (texte, couleur) selon le statut agrégé de la stack.
+# Pastille d'une application : (texte, niveau d'étiquette) selon le statut agrégé de la stack.
 _MAJ_BADGE = {
-    "maj_dispo": ("mise à jour disponible", COLORS["accent"]),
-    "recreation_requise": ("téléchargée · à redémarrer", COLORS["warning"]),
+    "maj_dispo": ("mise à jour disponible", "warning"),
+    "recreation_requise": ("téléchargée · à redémarrer", "warning"),
     # Images épinglées comparées à `:latest` : on n'accuse que sur preuve d'un
     # numéro de version plus grand (`core.updates.verdict_version_epinglee`).
-    "epingle_maj_dispo": ("épinglé · version plus récente disponible", COLORS["warning"]),
-    "epingle_correctif_dispo": ("épinglé · correctif disponible pour cette version", COLORS["warning"]),
-    "epingle_majeure_dispo": ("épinglé · nouvelle version majeure", COLORS["info"]),
-    "epingle_latest_differe": ("épinglé · version plus récente au numéro inconnu", COLORS["text_light"]),
-    "epingle_republiee": ("épinglé · même version (republiée)", COLORS["success"]),
-    "epingle_a_jour": ("épinglé · dernière version", COLORS["success"]),
+    "epingle_maj_dispo": ("épinglé · version plus récente disponible", "warning"),
+    "epingle_correctif_dispo": ("épinglé · correctif disponible pour cette version", "warning"),
+    "epingle_majeure_dispo": ("épinglé · nouvelle version majeure", "info"),
+    "epingle_latest_differe": ("épinglé · version plus récente au numéro inconnu", ""),
+    "epingle_republiee": ("épinglé · même version (republiée)", "ok"),
+    "epingle_a_jour": ("épinglé · dernière version", "ok"),
     # Raisons distinctes d'une comparaison qui n'a pas eu lieu (le tag
     # `latest` visé est rappelé dans l'infobulle).
-    "epingle_non_verifie": ("épinglé · pas encore vérifié", COLORS["warning"]),
-    "epingle_sans_latest": ("épinglé · rien à comparer, à vérifier soi-même", COLORS["warning"]),
-    "epingle_quota": ("épinglé · Docker Hub a limité les requêtes, réessayer plus tard", COLORS["text_light"]),
-    "epingle_echec": ("épinglé · site des images injoignable, réessayer plus tard", COLORS["text_light"]),
-    "epingle_absent_local": ("épinglé · image pas présente sur le serveur", COLORS["text_light"]),
-    "a_jour": ("à jour", COLORS["success"]),
+    "epingle_non_verifie": ("épinglé · pas encore vérifié", "warning"),
+    "epingle_sans_latest": ("épinglé · rien à comparer, à vérifier soi-même", "warning"),
+    "epingle_quota": ("épinglé · Docker Hub a limité les requêtes, réessayer plus tard", ""),
+    "epingle_echec": ("épinglé · site des images injoignable, réessayer plus tard", ""),
+    "epingle_absent_local": ("épinglé · image pas présente sur le serveur", ""),
+    "a_jour": ("à jour", "ok"),
     # Tag qui n'est pas un numéro de version (`java25`, `alpine`) : personne
     # ne peut le surveiller, ni le registre ni la comparaison à `:latest`.
-    "non_suivi": ("épinglé — à vérifier soi-même", COLORS["warning"]),
-    "inconnu": ("?", COLORS["text_light"]),
+    "non_suivi": ("épinglé — à vérifier soi-même", "warning"),
+    "inconnu": ("impossible à vérifier", ""),
 }
 
 # Cadre « Système » (brique 22).
@@ -200,6 +202,102 @@ _STATUTS_A_JOUR = ("a_jour", "epingle_a_jour", "epingle_republiee")
 _STATUTS_A_FAIRE = (
     "maj_dispo", "recreation_requise", "epingle_maj_dispo", "epingle_correctif_dispo",
 )
+
+
+class _LigneApplication(QFrame):
+    """Carte d'une application : avatar, nom, versions, état et bouton."""
+
+    demande = Signal(str, str)   # (nom de l'application, service ou "" pour tout)
+
+    def __init__(self, stack, texte: str, niveau: str, bulle: str,
+                 a_faire: bool, parent=None):
+        super().__init__(parent)
+        self.setObjectName("ligneApplication")
+        lisere = COLORS["warning"] if a_faire else COLORS["border"]
+        self.setStyleSheet(
+            f"QFrame#ligneApplication {{ background:{COLORS['card_bg']}; "
+            f"border:1px solid {COLORS['border']}; "
+            f"border-left:{LISERE}px solid {lisere}; border-radius:{RADIUS}px; }}"
+        )
+        rangee = QHBoxLayout(self)
+        rangee.setContentsMargins(GAP_MD, GAP_SM, GAP_MD, GAP_SM)
+        rangee.setSpacing(GAP_MD)
+
+        avatar = QLabel()
+        avatar.setPixmap(avatar_application(stack.name, 40, self.devicePixelRatioF()))
+        avatar.setStyleSheet("border:none; background:transparent;")
+        rangee.addWidget(avatar, 0, Qt.AlignVCenter)
+
+        textes = QVBoxLayout()
+        textes.setSpacing(PAD_XS)
+        titre = QHBoxLayout()
+        titre.setSpacing(GAP_SM)
+        nom = QLabel(stack.name)
+        nom.setStyleSheet(
+            f"font-size:{FONT_PT_CARTE}px; font-weight:600; border:none;"
+        )
+        titre.addWidget(nom)
+        etat = QLabel("● en cours" if stack.running else "○ arrêtée")
+        etat.setStyleSheet(
+            f"color:{COLORS['success_log' if stack.running else 'text_light']}; "
+            f"font-size:{FONT_PT_SM}px; border:none;"
+        )
+        titre.addWidget(etat)
+        titre.addStretch(1)
+        textes.addLayout(titre)
+
+        detail = " · ".join(stack.images) or "—"
+        if len(stack.services) > 1:
+            detail = f"{detail}   ({', '.join(stack.services)})"
+        images = QLabel(detail)
+        images.setWordWrap(True)
+        images.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        images.setStyleSheet(
+            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px; border:none;"
+        )
+        textes.addWidget(images)
+
+        if texte:
+            pastille_maj = etiquette(texte[0].upper() + texte[1:], niveau)
+            pastille_maj.setToolTip(bulle)
+            # Un libellé court tient sur une ligne, ajusté au texte. Un long
+            # (images nommées) prend toute la largeur : un retour à la ligne
+            # dans une pastille ajustée coupait son texte.
+            long = len(texte) > 60
+            pastille_maj.setWordWrap(long)
+            textes.addWidget(pastille_maj, 0, Qt.Alignment() if long else Qt.AlignLeft)
+        rangee.addLayout(textes, 1)
+
+        self.bouton = QPushButton("Mettre à jour")
+        apply_button_style_to_widget(
+            self.bouton, "success" if a_faire else "secondary"
+        )
+        self.bouton.clicked.connect(lambda: self.demande.emit(stack.name, ""))
+        rangee.addWidget(self.bouton, 0, Qt.AlignVCenter)
+
+        # Un seul service : menu utile seulement s'il y en a plusieurs. La
+        # place reste réservée pour que les boutons soient alignés.
+        self.menu_btn = QPushButton("⋯")
+        apply_button_style_to_widget(self.menu_btn, "subtle")
+        self.menu_btn.setToolTip("Mettre à jour un seul service")
+        menu = QMenu(self.menu_btn)
+        for service in stack.services:
+            menu.addAction(
+                service,
+                lambda checked=False, s=service: self.demande.emit(stack.name, s),
+            )
+        self.menu_btn.clicked.connect(
+            lambda: menu.exec(self.menu_btn.mapToGlobal(self.menu_btn.rect().bottomLeft()))
+        )
+        politique = self.menu_btn.sizePolicy()
+        politique.setRetainSizeWhenHidden(True)
+        self.menu_btn.setSizePolicy(politique)
+        rangee.addWidget(self.menu_btn, 0, Qt.AlignVCenter)
+        self.menu_btn.setVisible(len(stack.services) > 1)
+
+    def definir_actif(self, actif: bool) -> None:
+        self.bouton.setEnabled(actif)
+        self.menu_btn.setEnabled(actif)
 
 
 class UpdatesPage(QWidget):
@@ -475,36 +573,14 @@ class UpdatesPage(QWidget):
         self._buildx_btn.setVisible(False)
         layout.addLayout(self._buildx_bar)
 
-        # Action juste au-dessus du tableau qu'elle concerne.
-        actions_holder = QWidget()
-        actions = QHBoxLayout(actions_holder)
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(GAP_SM)
-        self._update_btn = QPushButton("Mettre à jour l'application")
-        apply_button_style_to_widget(self._update_btn, "success")
-        self._update_btn.clicked.connect(self._update_selected)
-        actions.addWidget(self._update_btn, 0, Qt.AlignLeft | Qt.AlignVCenter)
-        hint = QLabel("Sélectionnez une application · clic droit pour un seul service.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet(f"color:{COLORS['text_light']};")
-        actions.addWidget(hint, 1)
-        layout.addWidget(actions_holder)
-
-        # Tableau des stacks.
-        self._tree = QTreeWidget()
-        self._tree.setColumnCount(len(_HEADERS))
-        self._tree.setHeaderLabels(_HEADERS)
-        self._tree.setStyleSheet(get_table_style())
-        self._tree.setRootIsDecorated(False)
-        self._tree.setSelectionMode(QAbstractItemView.SingleSelection)
-        self._tree.setContextMenuPolicy(Qt.CustomContextMenu)
-        self._tree.customContextMenuRequested.connect(self._show_context_menu)
-        self._tree.itemSelectionChanged.connect(self._update_actions_enabled)
-        header = self._tree.header()
-        header.setSectionResizeMode(_COL_SERVICES, QHeaderView.Stretch)
-        header.setSectionResizeMode(_COL_IMAGES, QHeaderView.Stretch)
-        self._tree.setMinimumHeight(200)
-        layout.addWidget(self._tree)
+        # Une carte par application, chacune avec son propre bouton : plus
+        # besoin de sélectionner une ligne avant d'agir.
+        liste = QWidget()
+        self._liste = QVBoxLayout(liste)
+        self._liste.setContentsMargins(0, 0, 0, 0)
+        self._liste.setSpacing(GAP_SM)
+        self._lignes: list[_LigneApplication] = []
+        layout.addWidget(liste)
 
         # Console de la mise à jour (pull + up -d).
         self._console = StreamConsole()
@@ -915,26 +991,25 @@ class UpdatesPage(QWidget):
         webbrowser.open(f"http://localhost:{local_port}")
 
     def _rebuild_tree(self):
-        selected = self._selected_stack_name()
-        self._tree.clear()
+        """Reconstruit les cartes : les applications à mettre à jour en tête."""
+        for ligne in self._lignes:
+            self._liste.removeWidget(ligne)
+            ligne.hide()
+            ligne.deleteLater()
+        self._lignes = []
+
+        verifie = bool(self._digest_cache)
         a_faire = 0
         a_jour = 0
+        cartes = []
         for stack in self._stacks:
-            item = QTreeWidgetItem(self._tree)
-            if stack.running:
-                item.setText(_COL_ETAT, "● en cours")
-                item.setForeground(_COL_ETAT, QBrush(QColor(COLORS["success"])))
-            else:
-                item.setText(_COL_ETAT, "○ arrêtée")
-                item.setForeground(_COL_ETAT, QBrush(QColor(COLORS["text_light"])))
-            item.setText(_COL_NOM, stack.name)
-            item.setText(_COL_SERVICES, ", ".join(stack.services) or "—")
-            item.setText(_COL_IMAGES, ", ".join(stack.images) or "—")
-
             status = stack_update_status(stack, self._digest_cache)
             a_faire += status in _STATUTS_A_FAIRE
             a_jour += status in _STATUTS_A_JOUR
-            text, color = _MAJ_BADGE.get(status, _MAJ_BADGE["inconnu"])
+            text, niveau = _MAJ_BADGE.get(status, _MAJ_BADGE["inconnu"])
+            # Rien de vérifié : huit pastilles « inconnu » ne diraient rien.
+            if status == "inconnu" and not verifie:
+                text = ""
             # La sonde « majeur suivant » (core.updates.image_majeur_suivant)
             # est purement informative : elle ne prend le pas sur rien, elle
             # s'ajoute seulement quand le tag courant est déjà à jour — sinon
@@ -943,35 +1018,33 @@ class UpdatesPage(QWidget):
                 self._digest_cache_majeure.get(img) for img in stack.images
             ):
                 text = f"{text} · version majeure suivante disponible"
-                color = COLORS["info"]
-            # Quelles images ? Nommées dans le badge quand la stack en a
+                niveau = "info"
+            # Quelles images ? Nommées dans la pastille quand la stack en a
             # plusieurs ; le détail complet va dans l'infobulle.
             couples = statuts_par_image(stack, self._digest_cache)
-            # Le badge reste court (13 pouces) : les images ne sont nommées
-            # que si la stack en a plusieurs, le numéro va dans l'infobulle.
             if status in _STATUTS_NOMMES:
                 concernees = [img for img, s in couples if s == status]
                 if len(stack.images) > 1 and concernees:
                     text = f"{text} : {', '.join(concernees)}"
-            if couples:
-                lignes_tooltip: list[str] = []
-                for img, s in couples:
-                    lib = _MAJ_BADGE.get(s, _MAJ_BADGE["inconnu"])[0]
-                    if s in _STATUTS_AVEC_NUMERO and img in self._pinned_latest_version:
-                        lib = f"{lib} (dernière : {self._pinned_latest_version[img]})"
-                    elif s in _STATUTS_AVEC_CIBLE and (cible := image_tag_latest_cible(img)):
-                        lib = f"{lib} (version comparée : {cible})"
-                    lignes_tooltip.append(f"{img} — {lib}")
-                item.setToolTip(_COL_MAJ, "\n".join(lignes_tooltip))
-            item.setText(_COL_MAJ, text)
-            item.setForeground(_COL_MAJ, QBrush(QColor(color)))
-            if status == "maj_dispo":
-                font = item.font(_COL_MAJ)
-                font.setBold(True)
-                item.setFont(_COL_MAJ, font)
+            lignes_tooltip: list[str] = []
+            for img, s in couples:
+                lib = _MAJ_BADGE.get(s, _MAJ_BADGE["inconnu"])[0]
+                if s in _STATUTS_AVEC_NUMERO and img in self._pinned_latest_version:
+                    lib = f"{lib} (dernière : {self._pinned_latest_version[img]})"
+                elif s in _STATUTS_AVEC_CIBLE and (cible := image_tag_latest_cible(img)):
+                    lib = f"{lib} (version comparée : {cible})"
+                lignes_tooltip.append(f"{img} — {lib}")
+            cartes.append((
+                status not in _STATUTS_A_FAIRE, stack.name.lower(), stack,
+                text, niveau, "\n".join(lignes_tooltip) if verifie else "",
+            ))
 
-            item.setData(_COL_NOM, _ROLE_NAME, stack.name)
-        hauteur_selon_lignes(self._tree, lignes_max=12)
+        for calme, _cle, stack, text, niveau, bulle in sorted(cartes, key=lambda c: c[:2]):
+            ligne = _LigneApplication(stack, text, niveau, bulle, a_faire=not calme)
+            ligne.demande.connect(self._maj_demandee)
+            self._liste.addWidget(ligne)
+            self._lignes.append(ligne)
+
         self._compter_onglet("docker", a_faire)
         if a_faire:
             niveau = "warning"
@@ -980,8 +1053,6 @@ class UpdatesPage(QWidget):
         else:
             niveau = ""
         self._docker_bandeau.definir_niveau(niveau)
-        if selected:
-            self._reselect(selected)
         self._update_actions_enabled()
 
     def _update_summary(self):
@@ -993,62 +1064,19 @@ class UpdatesPage(QWidget):
             f"{actives} en cours · {arretees} arrêtée{'s' if arretees > 1 else ''}"
         )
 
-    # ------------------------------------------------- sélection / navigation
-    def _selected_stack_name(self):
-        items = self._tree.selectedItems()
-        if not items:
-            return None
-        return items[0].data(_COL_NOM, _ROLE_NAME)
+    # ------------------------------------------------------------- les cartes
+    def _update_actions_enabled(self):
+        libre = not self._operation_active()
+        for ligne in self._lignes:
+            ligne.definir_actif(libre)
 
-    def _selected_stack(self):
-        name = self._selected_stack_name()
-        if name is None:
-            return None
+    def _maj_demandee(self, name: str, service: str):
         for stack in self._stacks:
             if stack.name == name:
-                return stack
-        return None
-
-    def _reselect(self, name: str):
-        for i in range(self._tree.topLevelItemCount()):
-            item = self._tree.topLevelItem(i)
-            if item.data(_COL_NOM, _ROLE_NAME) == name:
-                self._tree.setCurrentItem(item)
+                self._update_stack(stack, service)
                 return
 
-    def _update_actions_enabled(self):
-        self._update_btn.setEnabled(
-            self._selected_stack() is not None and not self._operation_active()
-        )
-
-    def _show_context_menu(self, pos):
-        item = self._tree.itemAt(pos)
-        if item is None:
-            return
-        self._tree.setCurrentItem(item)
-        stack = self._selected_stack()
-        if stack is None or self._operation_active():
-            return
-        menu = QMenu(self._tree)
-        menu.addAction(
-            f"Mettre à jour l'application « {stack.name} »",
-            lambda: self._update_stack(stack),
-        )
-        if stack.services:
-            submenu = menu.addMenu("Mettre à jour un service")
-            for service in stack.services:
-                submenu.addAction(
-                    service,
-                    lambda checked=False, s=service: self._update_stack(stack, s),
-                )
-        menu.exec(self._tree.viewport().mapToGlobal(pos))
-
     # ------------------------------------------------------- mise à jour
-    def _update_selected(self):
-        stack = self._selected_stack()
-        if stack is not None:
-            self._update_stack(stack)
-
     def _update_stack(self, stack, service: str = ""):
         if self._operation_active() or not self._require_connected():
             return
@@ -2370,7 +2398,8 @@ class UpdatesPage(QWidget):
         if enabled:
             self._update_actions_enabled()
         else:
-            self._update_btn.setEnabled(False)
+            for ligne in self._lignes:
+                ligne.definir_actif(False)
 
     def _require_connected(self) -> bool:
         if self._ssh.is_connected():

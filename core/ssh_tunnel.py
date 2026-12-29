@@ -110,9 +110,11 @@ class SshTunnel:
                         client_sock.getpeername(),
                     )
                 except Exception as exc:  # noqa: BLE001
-                    journal.err(
-                        f"Échec d'ouverture du canal direct-tcpip vers {self.remote_host}:{self.remote_port} : {exc}"
-                    )
+                    # Code 2 : sshd n'a pas pu joindre ce port sur le serveur.
+                    raison = (f"rien ne répond sur le port {self.remote_port} du serveur "
+                              "(service arrêté ou encore en démarrage ?)"
+                              if getattr(exc, "code", None) == 2 else str(exc))
+                    journal.err(f"Tunnel SSH vers {self.remote_host}:{self.remote_port} : {raison}")
                     client_sock.close()
                     continue
 

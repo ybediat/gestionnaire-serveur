@@ -26,11 +26,12 @@ import socket
 import threading
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import paramiko
 from paramiko.common import (
     MSG_CHANNEL_CLOSE, MSG_CHANNEL_DATA, MSG_CHANNEL_EOF, MSG_CHANNEL_EXTENDED_DATA,
+    MSG_CHANNEL_REQUEST,
 )
 from PySide6.QtCore import (
     QCoreApplication, QObject, QRunnable, QThread, QThreadPool, QTimer, Signal,
@@ -40,6 +41,7 @@ from core.fake_fixtures import FIXTURES, appliquer_effets, load_fixture_body
 from core.fichiers_proteges import dossier_donnees, ecrire_json, fichier_mis_de_cote, lire_json
 from core.cles_hote import index_hote, magasin_normalise
 from core.cles_ssh import CleLocaleInutilisable, charger_cle_privee, phrase_cle_correcte
+from core.file_ssh import AUTO, GESTE, LONG, FileSsh
 from core.journal import journal
 from core.ssh_tunnel import (
     FakeSshTunnel,
@@ -59,12 +61,10 @@ _CONNECT_TIMEOUT = 15  # secondes pour l'établissement de la connexion
 # (set_keepalive(30)), sans y être asservi.
 _WATCHDOG_INTERVAL_MS = 20_000
 
-# Plafond de canaux SSH exécutés simultanément (voir SshService.run). Une seule
-# connexion SSH est partagée, et sshd limite les canaux concurrents (MaxSessions,
-# 10 par défaut). Au lancement, toutes les pages se rafraîchissent d'un coup :
-# sans ce plafond, les canaux en trop sont refusés (échecs « code -1 »). La marge
-# sous 10 est laissée aux flux (stream) et au SFTP, non comptés ici.
-_MAX_CONCURRENT_CHANNELS = 5
+# Fils du pool Qt. Une commande n'en prend un qu'une fois sa place obtenue dans
+# la file (`core/file_ssh.py`) ; le défaut (nombre de cœurs) laisserait quand
+# même un clic derrière quatre longues commandes sur un petit PC.
+_FILS_POOL = 16
 
 # Reconnexion automatique après une coupure subie. Au plus `_MAX_COUPURES_AUTO`
 # coupures rattrapées par période (voir `reconnexion_auto_permise`), et pour
@@ -86,6 +86,9 @@ class CommandResult:
     stdout: str
     stderr: str
     duration: float
+    # Vrai si le serveur a refusé d'ouvrir la commande : elle n'est JAMAIS
+    # partie, la relancer ne peut donc rien exécuter deux fois.
+    non_envoyee: bool = False
 
 
 # ============================================================================
@@ -315,6 +318,7 @@ class StreamHandle(QObject):
         self._finished = False
         self._stop_event = threading.Event()
         self._interactif = bool(interactif)
+        self.commande = ""            # pour dire au Journal ce qui occupe la connexion
 
     @property
     def interactif(self) -> bool:
@@ -408,6 +412,19 @@ class StreamHandle(QObject):
 # ============================================================================
 #                         UTILITAIRES DE THREADING
 # ============================================================================
+class _LecturePartagee:
+    """Une lecture en attente ou en cours, et tous ceux qui veulent sa réponse."""
+
+    __slots__ = ("client", "demande", "rappels", "version")
+
+    def __init__(self, client, on_done):
+        self.client = client
+        self.demande = None
+        self.rappels = [on_done]
+        # Numéro des modifications au départ de la lecture (None = pas partie).
+        self.version: int | None = None
+
+
 class _Runnable(QRunnable):
     """Enveloppe une fonction pour QThreadPool en absorbant les exceptions."""
 
@@ -871,8 +888,10 @@ class _StreamReader(QObject):
     done = Signal(int)
 
     def __init__(self, channel, stop_event: threading.Event,
-                 interactif: bool = False, ouvrir=None, handle=None):
+                 interactif: bool = False, ouvrir=None, handle=None,
+                 liberer=None):
         super().__init__()
+        self._liberer = liberer or (lambda: None)   # rend la place dans la file
         self._channel = channel
         self._stop = stop_event
         self._interactif = bool(interactif)
@@ -890,7 +909,8 @@ class _StreamReader(QObject):
         try:
             self._channel = self._ouvrir()
         except Exception as exc:  # noqa: BLE001
-            journal.err(f"↳ flux impossible : {exc or type(exc).__name__}")
+            if not self._stop.is_set():
+                journal.err(f"↳ flux impossible : {texte_erreur_canal(exc)}")
             return False
         if self._handle is not None:
             self._handle._channel = self._channel
@@ -905,6 +925,7 @@ class _StreamReader(QObject):
 
     def run(self):
         if not self._ouvrir_canal():
+            self._liberer()
             _rendre_au_thread_principal(self)
             self.done.emit(-1)
             return
@@ -972,6 +993,7 @@ class _StreamReader(QObject):
                 exit_code = chan.recv_exit_status()
         except Exception:
             exit_code = -1
+        self._liberer()
         # Avant `done` : voir `_rendre_au_thread_principal` (interblocage GIL / Qt).
         _rendre_au_thread_principal(self)
         self.done.emit(exit_code)
@@ -1164,6 +1186,54 @@ def message_delai_depasse(timeout) -> str:
             "continue peut-être sur le serveur : attendez avant de la relancer.")
 
 
+MSG_LECTURE_INTERROMPUE = (
+    "Pas de réponse du serveur depuis {delai} s : la lecture a été interrompue.")
+MSG_TROP_DE_COMMANDES = (
+    "Commande non envoyée : le serveur refuse d'en ouvrir une de plus, trop de "
+    "commandes occupent déjà cette connexion. Si cela dure, déconnectez-vous "
+    "puis reconnectez-vous.")
+
+# Lectures Docker sans aucun effet : les interrompre est sans risque.
+_RE_LECTURE_DOCKER = re.compile(r"^docker (?:stats|ps|inspect|images|version|info)\b[^;&|<>`$]*$")
+
+
+def est_refus_session(exc: Exception) -> bool:
+    """Le serveur refuse-t-il d'ouvrir une commande de plus (MaxSessions) ?
+
+    OpenSSH répond alors « open failed », avec le code 2 que paramiko nomme
+    « Connect failed » : le texte parle de connexion, à tort.
+    """
+    return isinstance(exc, paramiko.ChannelException) and exc.code == 2
+
+
+def texte_erreur_canal(exc: Exception) -> str:
+    """Erreur d'ouverture ou de lecture d'un canal, en clair."""
+    if est_refus_session(exc):
+        return MSG_TROP_DE_COMMANDES
+    return str(exc) or type(exc).__name__
+
+
+def _tuer_commande(canal) -> bool:
+    """Arrête sur le serveur la commande de `canal`. False si c'est impossible.
+
+    Fermer le canal ne suffit pas : sans terminal, sshd garde la place occupée
+    tant que le programme vit. Paramiko n'expose pas la demande « signal » du
+    protocole (OpenSSH 7.9 et suivants) : elle est donc écrite ici.
+    """
+    try:
+        message = paramiko.Message()
+        message.add_byte(MSG_CHANNEL_REQUEST.to_bytes(1, "big"))
+        message.add_int(canal.remote_chanid)
+        message.add_string("signal")
+        message.add_boolean(False)
+        message.add_string("KILL")
+        canal.transport._send_user_message(message)
+        canal.close()
+        return True
+    except Exception:  # noqa: BLE001 — connexion morte : plus rien à libérer
+        return False
+
+
 def est_echec_reseau(exc: Exception) -> bool:
     """Serveur injoignable pour l'instant (réessayer a un sens), par opposition
     à un refus : clé, mot de passe, clé d'hôte (réessayer mènerait au ban)."""
@@ -1236,8 +1306,19 @@ class SshService(QObject):
         self._cles_approuvees: dict[str, tuple[str, str]] = {}
         self._live_streams: set = set()
         self._tunnel_mgr = SshTunnelManager()
-        # Plafonne les canaux `run()` simultanés (rafale du démarrage → file d'attente).
-        self._channel_slots = threading.BoundedSemaphore(_MAX_CONCURRENT_CHANNELS)
+        self._pool.setMaxThreadCount(max(self._pool.maxThreadCount(), _FILS_POOL))
+        # File unique de tout ce qui occupe la connexion.
+        self._file = FileSsh()
+        # Lectures en attente ou en cours, par commande (dédoublonnage).
+        self._lectures: dict[str, _LecturePartagee] = {}
+        self._verrou_lectures = threading.Lock()
+        # Augmente au début ET à la fin de tout ce qui peut modifier le serveur :
+        # une lecture partie avant ne répond pas à une demande faite après.
+        self._version_modifs = 0
+        # Qui occupe les places du serveur (voir `_decrire_occupation`).
+        self._commandes_en_cours: dict[object, str] = {}
+        self._commandes_abandonnees: list[str] = []
+        self._occupation_dite_a = 0.0
 
         # None tant qu'on n'a pas demandé au serveur (voir `_detecter_root`).
         self._est_root = None
@@ -1369,6 +1450,9 @@ class SshService(QObject):
                 else:
                     echec(exc)
                     return
+            self._commandes_abandonnees = []   # connexion neuve, places libres
+            self._file.oublier_penalites()
+            self._occupation_dite_a = 0.0
             self._client = client
             self._connected = True
             self._cible_connectee = cible_connectee
@@ -1496,6 +1580,7 @@ class SshService(QObject):
                 client.close()
             except Exception:  # noqa: BLE001
                 pass
+        self._file.fermer()
 
     def is_connected(self) -> bool:
         if not self._connected or self._client is None:
@@ -1624,13 +1709,42 @@ class SshService(QObject):
                 journal.cmd(ligne_cmd)
             journal.err(f"↳ échec (non connecté) en {result.duration:.2f} s")
             return result
-        # Attend un créneau libre avant d'ouvrir un canal : les commandes en
-        # rafale font la queue au lieu d'être refusées par sshd (voir plus haut).
-        self._channel_slots.acquire()
+        # Attend sa place avant d'ouvrir un canal : les commandes en rafale font
+        # la queue au lieu d'être refusées par sshd.
+        demande = self._file.attendre(AUTO if auto else GESTE)
+        return self._executer(client, demande, start, cmd, timeout, input_data,
+                              resume, auto)
+
+    @staticmethod
+    def _est_lecture(cmd: str, auto: bool) -> bool:
+        """Commande dont on sait qu'elle ne change rien au serveur."""
+        return auto or bool(_RE_LECTURE_DOCKER.match(cmd))
+
+    def _noter_modification(self) -> None:
+        with self._verrou_lectures:
+            self._version_modifs += 1
+
+    def _executer(self, client, demande, start, cmd, timeout, input_data,
+                  resume, auto) -> CommandResult:
+        """Exécute `cmd`, place déjà obtenue, et rend toujours cette place."""
+        modifie = not self._est_lecture(cmd, auto)
+        if modifie:
+            self._noter_modification()
+        try:
+            return self._executer_commande(client, start, cmd, timeout, input_data,
+                                           resume, auto)
+        finally:
+            if modifie:
+                self._noter_modification()
+            self._file.rendre(demande)
+
+    def _executer_commande(self, client, start, cmd, timeout, input_data,
+                           resume, auto) -> CommandResult:
+        ligne_cmd = f"$ {resume or cmd}"
+        attente = time.monotonic() - start
         if client is not self._client or self._est_mort(client):
             # La connexion est tombée pendant l'attente : la commande n'est pas
             # partie, et ne sera JAMAIS rejouée sur la connexion suivante.
-            self._channel_slots.release()
             result = CommandResult(-1, "", "connexion au serveur perdue",
                                    time.monotonic() - start)
             if auto:
@@ -1638,6 +1752,9 @@ class SshService(QObject):
             journal.err("↳ non exécutée : connexion au serveur perdue")
             self._signaler_perte(client)
             return result
+        jeton = object()
+        self._commandes_en_cours[jeton] = resume or cmd
+        stdout = None
         try:
             stdin, stdout, stderr = self._ouvrir_commande(client, cmd, timeout)
             if input_data is not None:
@@ -1656,13 +1773,25 @@ class SshService(QObject):
             # paramiko lève `socket.timeout()` SANS message : sans ce texte, les
             # pages affichaient « Code de retour -1. ». Le délai porte sur le
             # SILENCE de la commande, qui continue peut-être sur le serveur.
-            result = CommandResult(-1, "", message_delai_depasse(timeout),
-                                   time.monotonic() - start)
+            # Une simple lecture est arrêtée là-bas : abandonnée, elle garderait
+            # sa place sur la connexion (27/12/2026). Une commande qui modifie le
+            # serveur n'est jamais tuée : elle pourrait s'arrêter au milieu.
+            texte = message_delai_depasse(timeout)
+            if (self._est_lecture(cmd, auto) and stdout is not None
+                    and _tuer_commande(stdout.channel)):
+                texte = MSG_LECTURE_INTERROMPUE.format(delai=int(timeout))
+            else:
+                self._commandes_abandonnees.append(resume or cmd)
+                self._file.penaliser()
+            result = CommandResult(-1, "", texte, time.monotonic() - start)
         except Exception as exc:  # noqa: BLE001
-            result = CommandResult(-1, "", str(exc) or type(exc).__name__,
-                                   time.monotonic() - start)
+            result = CommandResult(-1, "", texte_erreur_canal(exc),
+                                   time.monotonic() - start,
+                                   non_envoyee=est_refus_session(exc))
         finally:
-            self._channel_slots.release()
+            self._commandes_en_cours.pop(jeton, None)
+        if attente >= 1 and not auto:
+            journal.info(f"↳ a attendu {attente:.1f} s son tour dans la file")
         if auto:
             journal.log("auto" if result.exit_code == 0 else "cmd", ligne_cmd)
         if result.exit_code == 0:
@@ -1673,6 +1802,8 @@ class SshService(QObject):
             detail = _court_stderr(result.stderr)
             if detail:
                 journal.err(f"↳ {detail}")
+            if result.non_envoyee:
+                self._decrire_occupation()
             if est_refus_sudo(cmd, result.stderr):
                 self.sudo_refuse.emit()
             if result.exit_code == -1:
@@ -1682,28 +1813,121 @@ class SshService(QObject):
     def _ouvrir_commande(self, client, cmd, timeout):
         """`exec_command`, avec patience si le serveur n'a plus de session libre.
 
-        sshd accepte 10 sessions par connexion (MaxSessions). Les suivis en
-        direct en occupent sans être comptés par `_channel_slots` : la commande
-        de trop échouait aussitôt (« Connect failed », code -1), ce qui
-        ressemblait à une coupure. Un refus arrive AVANT l'envoi de la
+        La file compte tout ce que l'appli ouvre, mais pas ce qui traîne sur le
+        serveur ni un MaxSessions réglé plus bas : la commande de trop échouait
+        aussitôt (« Connect failed », code -1), comme une coupure. Un refus arrive AVANT l'envoi de la
         commande : réessayer ne peut donc pas l'exécuter deux fois.
         """
+        return self._avec_patience(
+            client, lambda: client.exec_command(cmd, timeout=timeout))
+
+    def _decrire_occupation(self) -> None:
+        """Dit au Journal ce qui occupe la connexion (au plus une fois par minute)."""
+        maintenant = time.monotonic()
+        if self._occupation_dite_a and maintenant - self._occupation_dite_a < 60:
+            return
+        self._occupation_dite_a = maintenant
+        flux = [getattr(h, "commande", "") for h, _t, _r in list(self._live_streams)]
+        for titre, commandes in (
+            ("en cours", list(self._commandes_en_cours.values())),
+            ("suivies en direct", flux),
+            ("sans réponse, peut-être encore actives", list(self._commandes_abandonnees)),
+        ):
+            if commandes:
+                # Le détail est celui des lignes déjà écrites au Journal.
+                extrait = " ; ".join(" ".join(c.split())[:80] for c in commandes[-10:])
+                journal.info(f"↳ commandes {titre} ({len(commandes)}) : {extrait}")
+
+    def _avec_patience(self, client, ouvrir):
+        """`ouvrir()`, réessayé tant que le serveur refuse une session de plus."""
         for pause in (0.3, 1.0, 2.5, None):
             try:
-                return client.exec_command(cmd, timeout=timeout)
+                return ouvrir()
             except paramiko.ChannelException:
+                if pause == 0.3:
+                    self._file.penaliser()   # une fois par commande refusée
                 if pause is None or self._est_mort(client):
                     raise
                 time.sleep(pause)   # worker : jamais le thread UI
 
     def run_async(self, cmd, on_done, timeout=60, input_data=None, resume=None,
                   auto=False):
-        """Exécute `cmd` hors thread UI, puis `on_done(result)` DANS le thread UI."""
-        def work():
-            result = self.run(cmd, timeout, input_data, resume, auto)
-            self._async_ready.emit(on_done, result)
+        """Exécute `cmd` hors thread UI, puis `on_done(result)` DANS le thread UI.
 
-        self._pool.start(_Runnable(work))
+        Une lecture déjà en attente ou en cours n'est pas relancée : tous ceux
+        qui la demandent reçoivent la même réponse (`_rejoindre_lecture`).
+
+        `auto=True` : réservé aux commandes qui ne modifient RIEN. Elles passent
+        après les gestes, sont partagées, et arrêtées si leur délai expire.
+        """
+        client = self._client
+        if client is None or not self._connected:
+            def non_connecte():
+                result = self.run(cmd, timeout, input_data, resume, auto)
+                self._async_ready.emit(on_done, result)
+
+            self._pool.start(_Runnable(non_connecte))
+            return
+
+        lecture = None
+        if input_data is None and self._est_lecture(cmd, auto):
+            if self._rejoindre_lecture(client, cmd, on_done, auto):
+                return
+            lecture = _LecturePartagee(client, on_done)
+            with self._verrou_lectures:
+                self._lectures[cmd] = lecture
+        if not auto:
+            journal.cmd(f"$ {resume or cmd}")
+        start = time.monotonic()
+        place = []      # rempli juste après `demander`, avant que `work` le lise
+        prete = threading.Event()
+
+        def work():
+            prete.wait()
+            if lecture is not None:
+                with self._verrou_lectures:
+                    lecture.version = self._version_modifs
+            result = self._executer(client, place[0], start, cmd, timeout,
+                                    input_data, resume, auto)
+            rappels = [on_done]
+            if lecture is not None:
+                with self._verrou_lectures:
+                    if self._lectures.get(cmd) is lecture:
+                        del self._lectures[cmd]
+                    rappels = list(lecture.rappels)
+            for rappel in rappels:
+                # Une copie chacun : une page ne doit pas voir les retouches d'une autre.
+                self._async_ready.emit(rappel, replace(result))
+
+        # Un fil du pool n'est pris qu'une fois la place obtenue.
+        demande = self._file.demander(
+            AUTO if auto else GESTE, lambda: self._pool.start(_Runnable(work)))
+        place.append(demande)
+        if lecture is not None:
+            lecture.demande = demande
+        prete.set()
+
+    def _rejoindre_lecture(self, client, cmd, on_done, auto) -> bool:
+        """Se joint à la même lecture si sa réponse sera assez fraîche.
+
+        Pas encore partie : toujours. Déjà partie : seulement pour un sondage,
+        et si rien n'a pu modifier le serveur depuis. Un clic, lui, obtient
+        toujours une lecture partie après lui.
+        """
+        with self._verrou_lectures:
+            lecture = self._lectures.get(cmd)
+            if lecture is None or lecture.client is not client:
+                return False
+            if lecture.version is not None and not (
+                    auto and lecture.version == self._version_modifs):
+                return False
+            lecture.rappels.append(on_done)
+            demande = lecture.demande
+        if not auto:
+            journal.info(f"↳ lecture déjà en attente, réponse partagée : {cmd}")
+            if demande is not None:
+                self._file.promouvoir(demande)
+        return True
 
     @property
     def supporte_interactif(self) -> bool:
@@ -1746,18 +1970,36 @@ class SshService(QObject):
                 "exige un pty, le second l'interdit (fuite du mot de passe)."
             )
         handle = StreamHandle(interactif=interactif)
+        handle.commande = cmd
         journal.cmd(f"$ {cmd}")
         client = self._client
         if client is None or not self._connected:
             journal.err("↳ flux impossible (non connecté)")
             QTimer.singleShot(0, lambda: handle._emit_finished(-1))
             return handle
+        places = []
+
+        def liberer():
+            # Dans le fil du flux, à sa fin : le serveur a pu changer.
+            if places:
+                self._noter_modification()
+                self._file.rendre(places.pop())
+
         def ouvrir():
             # Appelée dans le fil du flux, jamais dans celui de l'interface.
+            demande = self._file.attendre(
+                LONG, annule=handle._stop_event.is_set,
+                prevenir=lambda: journal.info(
+                    "↳ en attente d'une place : trop de suivis ou de transferts en cours"))
+            if demande is None:
+                raise paramiko.SSHException("arrêt demandé avant l'ouverture")
+            places.append(demande)
+            self._noter_modification()
             transport = client.get_transport()
             if transport is None:
                 raise paramiko.SSHException("connexion au serveur perdue")
-            channel = transport.open_session(timeout=_CONNECT_TIMEOUT)
+            channel = self._avec_patience(
+                client, lambda: transport.open_session(timeout=_CONNECT_TIMEOUT))
             try:
                 if interactif:
                     # `dumb` limite les séquences de couleur et de repositionnement
@@ -1782,7 +2024,7 @@ class SshService(QObject):
 
         thread = QThread()
         reader = _StreamReader(None, handle._stop_event, interactif=interactif,
-                               ouvrir=ouvrir, handle=handle)
+                               ouvrir=ouvrir, handle=handle, liberer=liberer)
         reader.moveToThread(thread)
         reader.line.connect(handle.line_received)
         reader.invite.connect(handle.invite_recue)
@@ -1846,8 +2088,11 @@ class SshService(QObject):
                 return
             temporaire = local + ".part"
             sftp = None
+            demande = self._file.attendre(LONG, annule=handle.is_cancelled)
             try:
-                sftp = client.open_sftp()
+                if demande is None:
+                    raise _TransferCancelled()
+                sftp = self._avec_patience(client, client.open_sftp)
 
                 def cb(done, total):
                     if handle.is_cancelled():
@@ -1874,15 +2119,16 @@ class SshService(QObject):
                     os.remove(temporaire)
                 except OSError:
                     pass
-                journal.err(f"↳ échec téléchargement : {exc}")
+                journal.err(f"↳ échec téléchargement : {texte_erreur_canal(exc)}")
                 self._signaler_perte(client)
-                self._sftp_done_ready.emit(on_done, False, str(exc))
+                self._sftp_done_ready.emit(on_done, False, texte_erreur_canal(exc))
             finally:
                 if sftp is not None:
                     try:
                         sftp.close()
                     except Exception:  # noqa: BLE001
                         pass
+                self._file.rendre(demande)
 
         self._pool.start(_Runnable(work))
         return handle
@@ -1899,8 +2145,12 @@ class SshService(QObject):
                 return
             temporaire = remote + ".part"
             sftp = None
+            demande = self._file.attendre(LONG, annule=handle.is_cancelled)
+            self._noter_modification()
             try:
-                sftp = client.open_sftp()
+                if demande is None:
+                    raise _TransferCancelled()
+                sftp = self._avec_patience(client, client.open_sftp)
 
                 def cb(done, total):
                     if handle.is_cancelled():
@@ -1929,10 +2179,16 @@ class SshService(QObject):
                 # comme toute autre commande serveur.
                 empreinte_cmd = f"sha256sum -- {shlex.quote(temporaire)}"
                 journal.cmd(f"$ {empreinte_cmd}")
-                _stdin, stdout, stderr = client.exec_command(empreinte_cmd)
-                empreinte_distante = stdout.read().decode("utf-8", errors="replace").split()
-                erreur_empreinte = stderr.read().decode("utf-8", errors="replace").strip()
-                code_empreinte = stdout.channel.recv_exit_status()
+                # Une commande de plus, en même temps que le transfert : elle
+                # demande donc sa propre place.
+                place_empreinte = self._file.attendre(GESTE)
+                try:
+                    _stdin, stdout, stderr = self._ouvrir_commande(client, empreinte_cmd, None)
+                    empreinte_distante = stdout.read().decode("utf-8", errors="replace").split()
+                    erreur_empreinte = stderr.read().decode("utf-8", errors="replace").strip()
+                    code_empreinte = stdout.channel.recv_exit_status()
+                finally:
+                    self._file.rendre(place_empreinte)
                 if code_empreinte == 0:
                     journal.ok(f"↳ code {code_empreinte} (réussite)")
                 else:
@@ -1947,6 +2203,7 @@ class SshService(QObject):
                 except (AttributeError, IOError):
                     sftp.rename(temporaire, remote)
                 journal.ok(f"↳ envoi terminé : {remote}")
+                self._noter_modification()   # avant de prévenir la page
                 self._sftp_done_ready.emit(on_done, True, "")
             except _TransferCancelled:
                 if sftp is not None:
@@ -1962,15 +2219,17 @@ class SshService(QObject):
                         sftp.remove(temporaire)
                     except Exception:  # noqa: BLE001
                         pass
-                journal.err(f"↳ échec envoi : {exc}")
+                journal.err(f"↳ échec envoi : {texte_erreur_canal(exc)}")
                 self._signaler_perte(client)
-                self._sftp_done_ready.emit(on_done, False, str(exc))
+                self._sftp_done_ready.emit(on_done, False, texte_erreur_canal(exc))
             finally:
                 if sftp is not None:
                     try:
                         sftp.close()
                     except Exception:  # noqa: BLE001
                         pass
+                self._noter_modification()
+                self._file.rendre(demande)
 
         self._pool.start(_Runnable(work))
         return handle

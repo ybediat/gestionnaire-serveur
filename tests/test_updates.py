@@ -640,6 +640,7 @@ def test_deconnexion_efface_les_donnees_du_serveur_precedent():
         _sys_tree=widget(),
         _sys_resume=widget(),
         _sys_index=widget(),
+        _sys_bandeau=widget(),
         _fwupd_handle=None,
         _fwupd_busy=True,
         _fwupd_etat=fwupd.EtatFwupd(lecture_valide=True),
@@ -647,6 +648,8 @@ def test_deconnexion_efface_les_donnees_du_serveur_precedent():
         _fw_tree=widget(),
         _fw_resume=widget(),
         _fw_meta=widget(),
+        _fw_bandeau=widget(),
+        _compter_onglet=lambda _nom, _nombre: None,
         _lastcheck_label=widget(),
         _dockge_btn=widget(),
         _rebuild_tree=lambda: None,
@@ -677,6 +680,8 @@ def test_page_nannonce_pas_fwupd_a_jour_si_la_lecture_est_invalide():
         _fwupd_busy=False,
         _fw_resume=resume,
         _fw_meta=meta,
+        _fw_bandeau=_WidgetMuet(),
+        _compter_onglet=lambda _nom, _nombre: None,
         _fwupd_remplir_liste=lambda _etat: None,
         _fwupd_set_controls_enabled=lambda _enabled: None,
     )
@@ -1074,3 +1079,10 @@ def test_stack_update_status_causes_de_non_verification():
     assert stack_update_status(
         deux, {"a/b:1.2.3": "epingle_echec", "c/d:4.5.6": "epingle_sans_latest"}
     ) == "epingle_sans_latest"
+
+
+def test_onglets_systeme_en_premier():
+    """Demande du 29/12/2026 : la mise à jour du système est la plus fréquente."""
+    from modules.updates import _ONGLETS
+
+    assert [nom for nom, _titre in _ONGLETS] == ["systeme", "docker", "firmware"]

@@ -349,15 +349,38 @@ def binds_a_classer(services: dict) -> list[str]:
     return list(dict.fromkeys(chemins))
 
 
+# Dossiers de l'hôte jamais prêtés à la copie, même en lecture seule : ils
+# contiennent (ou sont les parents de) l'accès à Docker et au système. Un
+# socket Unix se connecte très bien à travers un montage `:ro`.
+DOSSIERS_JAMAIS_PRETES = ("/", "/run", "/var", "/var/run", "/var/lib", "/var/lib/docker",
+                          "/proc", "/sys", "/dev", "/etc", "/root", "/home")
+
+# Profondeur de la recherche d'un socket dans un dossier prêté en lecture seule.
+PROFONDEUR_SOCKET = 4
+
+
+def jamais_prete(chemin: str) -> bool:
+    """Vrai pour un dossier système (ou un parent de l'accès à Docker)."""
+    c = posixpath.normpath(chemin or "/")
+    return c in DOSSIERS_JAMAIS_PRETES or any(
+        _dans(s, c) for s in ("/var/run/docker.sock", "/run/docker.sock", "/var/lib/docker"))
+
+
 def build_classer_cmd(chemins: list[str]) -> str:
-    """`nature|chemin` pour chaque chemin : s socket, d dossier, f fichier,
-    - autre ou absent. Lecture seule, aucun droit particulier."""
+    """`nature|chemin` pour chaque chemin : s socket, S dossier qui CONTIENT
+    un socket (jusqu'à `PROFONDEUR_SOCKET` niveaux, sans changer de disque),
+    d dossier, f fichier, - autre ou absent. Lecture seule, aucun droit
+    particulier ; un sous-dossier illisible n'est pas fouillé (le dossier
+    reste « d » : seuls les dossiers prêtés EN LECTURE SEULE en dépendent,
+    et les dossiers système ne le sont jamais, voir `jamais_prete`)."""
     if not chemins:
         return ""
     args = " ".join(shlex.quote(c) for c in chemins)
     script = (
         'for p in "$@"; do '
         'if [ -S "$p" ]; then n=s; elif [ -d "$p" ]; then n=d; '
+        f'[ -n "$(find "$p" -xdev -maxdepth {PROFONDEUR_SOCKET} -type s -print -quit '
+        '2>/dev/null)" ] && n=S; '
         'elif [ -f "$p" ]; then n=f; else n=-; fi; '
         'printf "%s|%s\\n" "$n" "$p"; done'
     )
@@ -368,7 +391,7 @@ def lire_classement(sortie: str) -> dict:
     natures: dict = {}
     for ligne in (sortie or "").replace("\r", "").splitlines():
         nature, _, chemin = ligne.partition("|")
-        if nature in ("s", "d", "f", "-") and chemin.startswith("/"):
+        if nature in ("s", "S", "d", "f", "-") and chemin.startswith("/"):
             natures[posixpath.normpath(chemin)] = nature
     return natures
 
@@ -407,11 +430,14 @@ def _q(texte: str) -> str:
 
 
 def plan_copie(services: dict, natures: dict, images: dict, zones: list[str],
-               service_archive: str, volumes_pris: set, reseaux_pris: set) -> PlanCopie:
+               service_archive: str, volumes_pris: set, reseaux_pris: set,
+               memoire: dict | None = None,
+               version_compose: tuple = VERSION_COMPOSE_MINIMALE) -> PlanCopie:
     """Décide, service par service, ce que la copie monte — et l'écrit.
 
     Règles (de la plus sûre à la moins) :
-      * socket de l'hôte → retiré (jamais la main sur Docker ou le système) ;
+      * socket de l'hôte, dossier qui en contient un, dossier système
+        (`jamais_prete`) → retiré (jamais la main sur Docker ou le système) ;
       * dossier ou fichier de l'hôte en lecture seule, hors des données
         restaurées → gardé EN LECTURE SEULE (réglages, médiathèque) ;
       * fichier de l'hôte monté en écriture → prêté en lecture seule, signalé ;
@@ -424,6 +450,11 @@ def plan_copie(services: dict, natures: dict, images: dict, zones: list[str],
     Deux services qui partagent un volume ou un dossier dans la vraie stack
     (l'application et sa tâche planifiée, par exemple) partagent le MÊME
     volume dans la copie : sinon l'un ne verrait pas les données de l'autre.
+
+    `memoire` : {service: octets} de limite mémoire par service (voir
+    `limites_memoire`) ; la copie qui en manque est arrêtée par le noyau,
+    jamais la vraie application. `version_compose` : la clé `gpus` n'est
+    connue qu'à partir de Compose 2.30.
     """
     reseau = _cle_libre(RESEAU_ESSAI, reseaux_pris)
     pris = set(volumes_pris)
@@ -486,6 +517,12 @@ def plan_copie(services: dict, natures: dict, images: dict, zones: list[str],
                     reserves.append(f"« {nom} » : le socket {m.source} n'est pas donné à la "
                                     "copie (il donnerait la main sur le serveur).")
                     continue
+                if nature == "S" or (nature == "d" and jamais_prete(m.source)):
+                    if not touche:
+                        reserves.append(
+                            f"« {nom} » : le dossier {m.source} n'est pas prêté à la copie "
+                            "(il donne accès à Docker ou au système du serveur).")
+                        continue
                 if nature == "f" and touche:
                     # Fichier recouvert par les données restaurées : la
                     # sauvegarde le contient déjà, il n'est pas prêté.
@@ -520,9 +557,20 @@ def plan_copie(services: dict, natures: dict, images: dict, zones: list[str],
             "    pid: !reset null",
             "    ipc: !reset null",
             "    cap_add: !reset []",
+            "    security_opt: !reset []",
+            "    userns_mode: !reset null",
+            "    uts: !reset null",
+            "    cgroup: !reset null",
+            "    sysctls: !reset {}",
+            "    extra_hosts: !reset []",
+            "    deploy: !reset {}",
             "    privileged: false",
             '    restart: "no"',
         ]
+        if tuple(version_compose) >= (2, 30, 0):
+            lignes.append("    gpus: !reset null")
+        if memoire and memoire.get(nom):
+            lignes.append(f'    mem_limit: "{int(memoire[nom]) // (1024 * 1024)}m"')
         if nom in images:
             lignes.append(f"    image: {_q(images[nom])}")
         lignes += ["    networks: !override", f"      - {reseau}"]
@@ -534,13 +582,78 @@ def plan_copie(services: dict, natures: dict, images: dict, zones: list[str],
     # Réseaux et volumes de la vraie stack RETIRÉS du projet de test (et pas
     # seulement inutilisés) : un volume qu'elle nomme elle-même (`name:`)
     # garderait ce nom dans la copie, et un `down -v` pourrait le viser.
-    lignes += ["networks: !override", f"  {reseau}:", "    internal: true"]
+    # `inhibit_ipv4` : le pont n'a pas d'adresse, donc ni passerelle ni
+    # serveur joignable depuis la copie (`internal` seul coupe internet, pas
+    # l'hôte). Vérifié à chaque test par `build_hote_injoignable_cmd`.
+    lignes += ["networks: !override", f"  {reseau}:", "    internal: true",
+               "    driver: bridge", "    driver_opts:",
+               '      com.docker.network.bridge.inhibit_ipv4: "true"']
     if volumes:
         lignes.append("volumes: !override")
         lignes += [f"  {cle}: {{}}" for cle in volumes]
     else:
         lignes.append("volumes: !reset {}")
     return PlanCopie("\n".join(lignes) + "\n", reserves, volumes, reseau)
+
+
+# ============================================================================
+#                               MÉMOIRE
+# ============================================================================
+# Limite d'un service de la copie : deux fois ce qu'il consomme dans la vraie
+# stack (un premier démarrage après restauration en demande davantage), au
+# moins `MEMOIRE_MIN_SERVICE`. La copie doit tenir dans la mémoire disponible
+# moins `MARGE_MEMOIRE` : sinon le noyau pourrait tuer un processus de la
+# VRAIE application pour faire de la place.
+MEMOIRE_MIN_SERVICE = 512 * 1024 ** 2
+MARGE_MEMOIRE = 512 * 1024 ** 2
+
+
+def build_memoire_cmd(projet: str) -> str:
+    """Mémoire disponible du serveur (Kio, 1re ligne), puis `service|usage`
+    de chaque conteneur EN MARCHE de la vraie stack (`docker stats`)."""
+    filtre = shlex.quote(f"label=com.docker.compose.project={projet}")
+    fmt_s = shlex.quote('{{index .Config.Labels "com.docker.compose.service"}}')
+    script = (
+        "awk '/^MemAvailable:/ { print $2 }' /proc/meminfo || exit 1; "
+        f"for i in $(docker ps -q --filter {filtre}); do "
+        f's=$(docker inspect -f {fmt_s} "$i"); '
+        "u=$(docker stats --no-stream --format '{{.MemUsage}}' \"$i\"); "
+        'printf "%s|%s\\n" "$s" "$u"; done'
+    )
+    return f"sh -c {shlex.quote(script)}"
+
+
+_UNITES = {"b": 1, "kb": 1000, "kib": 1024, "mb": 1000 ** 2, "mib": 1024 ** 2,
+           "gb": 1000 ** 3, "gib": 1024 ** 3, "tb": 1000 ** 4, "tib": 1024 ** 4}
+
+
+def octets_docker(texte: str) -> int:
+    """`1.234GiB` → octets ; -1 si illisible."""
+    m = re.fullmatch(r"\s*([0-9]+(?:[.,][0-9]+)?)\s*([A-Za-z]+)\s*", texte or "")
+    if not m or m.group(2).lower() not in _UNITES:
+        return -1
+    return int(float(m.group(1).replace(",", ".")) * _UNITES[m.group(2).lower()])
+
+
+def limites_memoire(sortie: str, services: list[str]) -> tuple[dict, int, int]:
+    """({service: limite en octets}, total demandé, mémoire disponible).
+
+    Un service sans conteneur en marche reçoit le minimum. Disponible = -1
+    si la mémoire du serveur est illisible (l'appelant refuse alors)."""
+    lignes = [l.strip() for l in (sortie or "").replace("\r", "").splitlines() if l.strip()]
+    dispo = int(lignes[0]) * 1024 if lignes and lignes[0].isdigit() else -1
+    usage: dict = {}
+    for ligne in lignes[1:]:
+        service, _, texte = ligne.partition("|")
+        octets = octets_docker(texte.split("/")[0])
+        if service and octets >= 0:
+            usage[service] = usage.get(service, 0) + octets
+    limites = {s: max(2 * usage.get(s, 0), MEMOIRE_MIN_SERVICE) for s in services}
+    return limites, sum(limites.values()), dispo
+
+
+def memoire_suffisante(total: int, dispo: int) -> bool:
+    return dispo >= 0 and total + MARGE_MEMOIRE <= dispo
 
 
 # ============================================================================
@@ -622,6 +735,81 @@ def lire_etats(sortie: str) -> list[tuple[str, str]]:
     return etats
 
 
+def etiqueter(cmd: str, projet: str) -> str:
+    """Pose l'étiquette du projet de test sur le conteneur jetable de `cmd`
+    (`docker run --rm …`) : s'il reste (coupure, délai dépassé), le
+    nettoyage le trouve et le supprime avec le reste de la copie."""
+    if not est_projet_test(projet) or "docker run --rm " not in cmd:
+        raise ValueError("commande ou projet de test invalide")
+    etiquette = shlex.quote(f"com.docker.compose.project={projet}")
+    return cmd.replace("docker run --rm ", f"docker run --rm --label {etiquette} ", 1)
+
+
+def build_hote_injoignable_cmd(projet: str, image: str, port_ssh: int = 22) -> str:
+    """Vérifie, depuis le réseau de la copie, que le SERVEUR n'y répond pas.
+
+    Essaie chacune de ses adresses (`hostname -I`) sur le port SSH et le port
+    web (80) : la moindre connexion acceptée fait échouer (code 1, adresse
+    écrite), et le test s'arrête avant que la copie démarre."""
+    if not 0 < int(port_ssh) < 65536:
+        raise ValueError("port invalide")
+    script = (
+        'for p in "$1" 80; do for h in $2; do '
+        'if timeout 3 bash -c \'exec 3<>"/dev/tcp/$0/$1"\' "$h" "$p" 2>/dev/null; then '
+        'echo "Le serveur répond à la copie ($h, port $p) : isolement incomplet." >&2; '
+        "exit 1; fi; done; done; exit 0"
+    )
+    run = etiqueter(f"docker run --rm --network {shlex.quote(reseau_essai(projet))} "
+                    f"{shlex.quote(image)} bash -c {shlex.quote(script)} sonde", projet)
+    return (f'A=$(hostname -I 2>/dev/null); [ -n "$A" ] || A=127.0.0.1; '
+            f'{run} {int(port_ssh)} "$A"')
+
+
+# Délai du filet de sécurité : au-delà, la copie est supprimée côté serveur,
+# même si l'application a perdu la connexion pendant le test.
+DELAI_FILET_S = 6 * 3600
+
+
+def build_filet_cmd(projet: str) -> str:
+    """Lance, détaché sur le serveur, le nettoyage de la copie dans
+    `DELAI_FILET_S` secondes. Sans effet si la copie a déjà été supprimée
+    (il ne vise que les objets portant l'étiquette de CE projet de test)."""
+    script = f"sleep {DELAI_FILET_S}; {build_nettoyage_cmd(projet)}"
+    return (f"nohup setsid sh -c {shlex.quote(script)} </dev/null >/dev/null 2>&1 & "
+            "echo filet")
+
+
+def heure_filet(projet: str):
+    """Heure (datetime naïve, heure du PC qui a lancé le test) à laquelle le
+    filet supprimera la copie ; None si le nom ne porte pas d'horodatage."""
+    from datetime import datetime, timedelta
+    if not est_projet_test(projet):
+        return None
+    try:
+        debut = datetime.strptime(projet[len(PREFIXE_PROJET_TEST):], "%Y%m%d-%H%M%S")
+    except ValueError:
+        return None
+    return debut + timedelta(seconds=DELAI_FILET_S)
+
+
+# Noms de services qui servent souvent le web DEVANT l'application
+# (Nextcloud-fpm derrière nginx, par exemple).
+_NOMS_WEB = ("web", "nginx", "caddy", "httpd", "apache", "proxy", "front", "frontend")
+
+
+def service_web(services: dict, service_archive: str) -> str:
+    """Le service à interroger : celui de l'application s'il a un port, sinon
+    un service au nom de serveur web, sinon le premier qui a un port ; ""
+    si aucun n'en a."""
+    if service_archive in services and services[service_archive].ports:
+        return service_archive
+    avec_port = [n for n in sorted(services) if services[n].ports]
+    for nom in avec_port:
+        if any(m in nom.lower() for m in _NOMS_WEB):
+            return nom
+    return avec_port[0] if avec_port else ""
+
+
 def build_sonde_http_cmd(projet: str, service: str, port: int, image: str) -> str:
     """Interroge l'application DEPUIS le réseau de la copie (aucun port publié).
 
@@ -641,14 +829,14 @@ def build_sonde_http_cmd(projet: str, service: str, port: int, image: str) -> st
     script = (
         f'h="$1"; p="$2"; n=0; d=""; while [ "$n" -lt {TOURS_REPONSE} ]; do '
         f"r=$(timeout 10 bash -c {shlex.quote(interne)} \"$h\" \"$p\" 2>/dev/null | tr -d '\\r'); "
-        'case "$r" in HTTP/*) d="$r"; c=$(printf "%s" "$r" | cut -d " " -f 2); '
+        'case "$r" in HTTP/*) d="$r"; c=${r#* }; c=${c%% *}; '
         'case "$c" in [1234][0-9][0-9]) printf "%s\\n" "$r"; exit 0;; esac;; esac; '
         'n=$((n+1)); sleep 3; done; '
         '[ -n "$d" ] && { printf "%s\\n" "$d"; exit 3; }; exit 1'
     )
-    return (f"docker run --rm --network {shlex.quote(reseau_essai(projet))} "
-            f"{shlex.quote(image)} bash -c {shlex.quote(script)} sonde "
-            f"{shlex.quote(service)} {int(port)}")
+    return etiqueter(f"docker run --rm --network {shlex.quote(reseau_essai(projet))} "
+                     f"{shlex.quote(image)} bash -c {shlex.quote(script)} sonde "
+                     f"{shlex.quote(service)} {int(port)}", projet)
 
 
 def code_http(sortie: str) -> int:
@@ -661,15 +849,15 @@ def code_http(sortie: str) -> int:
 
 
 def build_compter_fichiers_cmd(conteneur: str, base: str, chemins: list[str],
-                               image: str) -> str:
+                               image: str, projet: str) -> str:
     """Nombre de fichiers et taille (Kio) des dossiers restaurés, vus par un
     conteneur jetable qui monte les volumes de la copie."""
     args = " ".join(shlex.quote(c) for c in chemins)
     script = (f"cd {shlex.quote(base)} || exit 1; "
               f"find {args} -type f 2>/dev/null | wc -l; "
               f"du -sk {args} 2>/dev/null | awk '{{s+=$1}} END {{print s+0}}'")
-    return (f"docker run --rm --network none --volumes-from {shlex.quote(conteneur)} "
-            f"{shlex.quote(image)} sh -c {shlex.quote(script)}")
+    return etiqueter(f"docker run --rm --network none --volumes-from {shlex.quote(conteneur)} "
+                     f"{shlex.quote(image)} sh -c {shlex.quote(script)}", projet)
 
 
 def lire_compte_fichiers(sortie: str) -> tuple[int, int]:
@@ -722,23 +910,20 @@ def build_journaux_cmd(projet: str, stack: Stack, surcharge: str) -> str:
 
 
 def build_nettoyage_cmd(projet: str) -> str:
-    """Détruit la copie : `down -v` du projet de test, puis tout objet qui
-    porterait encore son étiquette (conteneur, volume, réseau).
+    """Détruit la copie : tout objet Docker qui porte l'étiquette du projet de
+    test (conteneurs d'abord, puis volumes et réseau).
 
-    Volontairement SANS les fichiers compose de la vraie stack : Docker
-    Compose ne s'appuie alors que sur ce qui porte l'étiquette du projet de
-    test, jamais sur un volume que la vraie stack nommerait elle-même. Les
-    suppressions par étiquette ne visent que le projet de test (garde
-    `est_projet_test`), jamais un nom approché. Code 0 seulement si plus rien
-    du projet n'existe à la fin."""
+    Volontairement SANS Docker Compose : un `down` sans fichier irait chercher
+    un compose.yaml dans le dossier courant ou ses parents, et pourrait viser
+    un volume qu'un autre projet nomme lui-même. Ici, seule l'étiquette compte,
+    et seulement celle du projet de test (garde `est_projet_test`), jamais un
+    nom approché. Code 0 seulement si plus rien du projet n'existe à la fin."""
     if not est_projet_test(projet):
         raise ValueError(
             f"nettoyage refusé : « {projet} » n'est pas un projet de test "
             f"(préfixe attendu : {PREFIXE_PROJET_TEST})")
-    q = shlex.quote(projet)
     filtre = shlex.quote(f"label=com.docker.compose.project={projet}")
     return (
-        f"docker compose -p {q} down -v --remove-orphans >/dev/null 2>&1; "
         f"docker ps -aq --filter {filtre} | xargs -r docker rm -f >/dev/null; "
         f"docker volume ls -q --filter {filtre} | xargs -r docker volume rm >/dev/null; "
         f"docker network ls -q --filter {filtre} | xargs -r docker network rm >/dev/null; "
@@ -761,10 +946,21 @@ def build_effacer_surcharge_cmd(dossier: str, surcharge: str) -> str:
 #                       RESTES D'UN TEST PRÉCÉDENT
 # ============================================================================
 def build_restes_cmd() -> str:
-    """Noms des projets compose présents sur le serveur (conteneurs et volumes)."""
+    """Noms des projets compose présents sur le serveur (conteneurs, volumes, réseaux)."""
     fmt = shlex.quote('{{.Label "com.docker.compose.project"}}')
-    return (f"{{ docker ps -a --format {fmt}; docker volume ls --format {fmt}; }} "
-            "2>/dev/null | sort -u")
+    return (f"{{ docker ps -a --format {fmt}; docker volume ls --format {fmt}; "
+            f"docker network ls --format {fmt}; }} 2>/dev/null | sort -u")
+
+
+def restes_peut_etre_en_cours(restes: list[str], maintenant) -> list[str]:
+    """Ceux qui ont pu être lancés depuis un autre PC il y a moins que le
+    délai du filet : peut-être encore en cours, ils se suppriment seuls."""
+    recents = []
+    for projet in restes:
+        fin = heure_filet(projet)
+        if fin is not None and fin > maintenant:
+            recents.append(projet)
+    return recents
 
 
 def lire_restes(sortie: str) -> list[str]:
@@ -848,8 +1044,19 @@ def verdict(resultats: dict) -> tuple[str, list[str]]:
         elif http >= 500:
             niveau = "danger"
             lignes.append(f"✖ Elle répond, mais par une erreur (code {http}).")
-        else:
+        elif http < 400 or http in (401, 403):
             lignes.append(f"✔ Elle répond sur son port web (code {http}).")
+        else:
+            # 400, 404, 421… : le serveur web tourne, mais refuse la demande.
+            # Souvent le nom d'accès (la copie est interrogée par le nom de
+            # son service, pas par votre adresse habituelle) : un indice,
+            # pas une preuve que l'application marche.
+            if niveau == "ok":
+                niveau = "warning"
+            lignes.append(
+                f"⚠ Son serveur web répond, mais refuse la demande (code {http}). Souvent "
+                "parce que la copie est appelée par un autre nom que votre adresse "
+                "habituelle : vérifiez le jour d'une vraie restauration.")
         fichiers = resultats.get("fichiers")
         if fichiers is not None:
             nombre, kio = fichiers

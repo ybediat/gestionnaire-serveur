@@ -163,6 +163,7 @@ _Dest = namedtuple("_Dest", "dir kind avert check_cmd")
 # Préfixe STRICT du projet compose de test : la garde de démontage ne laisse
 # passer que lui. Ne jamais le raccourcir. Défini une seule fois, avec le test
 # complet (`core/essai_restauration.py`), qui monte ses copies sous le même.
+from core import essai_restauration  # noqa: E402
 from core.essai_restauration import PREFIXE_PROJET_TEST  # noqa: E402
 
 # Dossier de travail serveur (compose du bac à sable), sous le dossier de
@@ -1294,6 +1295,9 @@ class _Etape:
     apres_ecriture: bool = False
     input_data: str | None = None
     timeout: int = 600
+    # `longue` + `capturer` : les lignes du flux sont AUSSI gardées et
+    # données à `traiter` (une attente longue reste interruptible par Stop).
+    capturer: bool = False
 
 
 # ============================================================================
@@ -1423,6 +1427,27 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         self._effacer_marques_btn.clicked.connect(self._effacer_marques)
         layout.addWidget(self._effacer_marques_btn)
         self._effacer_marques_btn.setVisible(False)
+
+        # Copie d'un « Test complet » restée sur le serveur (coupure, appli
+        # fermée) : le serveur la supprime seul au bout de quelques heures,
+        # mais on peut le faire tout de suite.
+        self._restes_essai: list[str] = []
+        self._bandeau_restes = QLabel("")
+        self._bandeau_restes.setWordWrap(True)
+        self._bandeau_restes.setStyleSheet(
+            f"background:{COLORS['bg_alt']}; color:{COLORS['text_primary']}; "
+            f"border:2px solid {COLORS['warning']}; border-radius:6px; padding:10px;"
+        )
+        layout.addWidget(self._bandeau_restes)
+        self._bandeau_restes.setVisible(False)
+        self._restes_btn = QPushButton("Supprimer la copie de test…")
+        apply_button_style_to_widget(self._restes_btn, "secondary")
+        self._restes_btn.setToolTip(
+            "Ne supprime que les conteneurs, volumes et réseaux du projet de test, "
+            "jamais la vraie application.")
+        self._restes_btn.clicked.connect(self._nettoyer_restes_essai)
+        layout.addWidget(self._restes_btn)
+        self._restes_btn.setVisible(False)
 
         # Panneau pédagogique repliable.
         self._peda_toggle = QPushButton("▸ Pourquoi tester ses sauvegardes ?")
@@ -1647,6 +1672,26 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         backup_dir = self._destination().dir
         self._ssh.run_async(build_find_cmd(backup_dir), self._on_find)
         self._ssh.run_async(restauration_suivi.build_lire_cmd(), self._on_marques)
+        self._ssh.run_async(essai_restauration.build_restes_cmd(), self._on_restes_essai)
+
+    # ------------------------------------------ copies de test complet restées
+    def _on_restes_essai(self, result):
+        self._restes_essai = (essai_restauration.lire_restes(result.stdout)
+                              if result.exit_code == 0 else [])
+        visible = bool(self._restes_essai)
+        if visible:
+            self._bandeau_restes.setText(
+                "⚠ Une copie de test est encore sur le serveur ("
+                + ", ".join(self._restes_essai) + ") : un test a été interrompu avant "
+                "de la supprimer. Le serveur la supprime de lui-même au bout de "
+                f"{essai_restauration.DELAI_FILET_S // 3600} heures ; vous pouvez le faire "
+                "tout de suite.")
+        self._bandeau_restes.setVisible(visible)
+        self._restes_btn.setVisible(visible)
+
+    def _nettoyer_restes_essai(self):
+        from modules import restauration_essai
+        restauration_essai.nettoyer_restes(self, list(self._restes_essai))
 
     # ------------------------------------- restaurations coupées en route (G1)
     def _on_marques(self, result):
@@ -2201,8 +2246,11 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
                       else self._ssh.stream(etape.cmd, input_data=etape.input_data))
             self._stream = handle
             handle.line_received.connect(self._console.append_line)
+            lignes: list[str] = []
+            if etape.capturer:
+                handle.line_received.connect(lignes.append)
             handle.finished.connect(
-                lambda code, e=etape: self._settle(e, code, "", "")
+                lambda code, e=etape, l=lignes: self._settle(e, code, "\n".join(l), "")
             )
             return
         self._ssh.run_async(

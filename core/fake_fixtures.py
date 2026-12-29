@@ -126,12 +126,17 @@ FIXTURES: list[tuple[str, object, int]] = [
     (r"^sh -c 'stat -c %s -- ", "1048576\n53687091200\n", 0),
     (r"^\{ sh -c 'n=0; ok=0; L=", "gs-test-restauration-20260101-000000-app-1|running|Up 20 seconds\n"
      "CODE=0\n", 0),
-    (r"^\{ docker run --rm --network gs-test-restauration-", "HTTP/1.1 302 Found\nCODE=0\n", 0),
-    (r"^docker run --rm --network none --volumes-from gs-test-restauration-\S+ \S+ sh -c 'cd ",
+    (r"^\{ docker run --rm --label \S+ --network gs-test-restauration-", "HTTP/1.1 302 Found\nCODE=0\n", 0),
+    (r"^docker run --rm --label \S+ --network none --volumes-from gs-test-restauration-\S+ \S+ sh -c 'cd ",
      "1520\n204800\n", 0),
     (r"^docker exec gs-test-restauration-\S+ sh -lc .*pg_database_size", "nextcloud|52428800\n", 0),
     (r"^docker exec gs-test-restauration-\S+ sh -lc .*data_length", "wordpress|10485760\n", 0),
     (r"docker (start|exec) gs-test-restauration-", "", 0),
+    # Mémoire : disponible (Kio) puis service|usage de la vraie stack.
+    (r"^sh -c 'awk '\"'\"'/\^MemAvailable:/", "6291456\napp|412.5MiB / 7.6GiB\ndb|96MiB / 7.6GiB\n", 0),
+    (r"^nohup setsid sh -c 'sleep \d+; docker ps -aq --filter label=com\.docker\.compose\.project=gs-test-", "filet\n", 0),
+    (r"^A=\$\(hostname -I 2>/dev/null\)", "", 0),
+    (r"^docker ps -aq --filter label=com\.docker\.compose\.project=gs-test-restauration-", "", 0),
     (r"^mkdir -p \S+/essai-\d{8}-\d{6} && chmod 700 ", "", 0),
     (r"^rm -f -- \S+/essai-\d{8}-\d{6}/copie\.override\.yaml; rmdir", "", 0),
     # ── Restauration suivie côté serveur (relecture bêta du 21/12/2026) ──

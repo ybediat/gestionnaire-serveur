@@ -247,8 +247,10 @@ def test_commandes_de_la_copie_visent_le_projet_de_test():
 def test_nettoyage_garde_et_etiquette():
     projet = essai.nom_projet_test("20261229-150000")
     cmd = essai.build_nettoyage_cmd(projet)
-    assert cmd.startswith(f"docker compose -p {projet} down -v")
-    assert f"label=com.docker.compose.project={projet}" in cmd
+    # Plus de `docker compose down` : il relirait les fichiers compose de la
+    # vraie stack. Seule l'étiquette du projet de test désigne ce qui part.
+    assert "docker compose" not in cmd
+    assert cmd.startswith(f"docker ps -aq --filter label=com.docker.compose.project={projet} ")
     # Jamais les fichiers de la vraie stack : seul le nom du projet de test compte.
     assert "compose.yaml" not in cmd and "--project-directory" not in cmd
     assert "rm -r" not in cmd and "prune" not in cmd
@@ -363,3 +365,136 @@ def test_textes_sans_mot_interne():
                                      "nettoyee": True})
     texte = json.dumps(lignes, ensure_ascii=False).lower()
     assert "brique" not in texte
+
+
+# ------------------------------------------------- corrections de relecture
+def test_dossier_systeme_ou_a_socket_jamais_prete():
+    services = {"app": essai.Service("app", [
+        essai.Montage("bind", "/var/run", "/var/run", False),
+        essai.Montage("bind", "/opt/agent", "/agent", True),
+        essai.Montage("bind", "/opt/conf", "/conf", True),
+    ], [80], False)}
+    natures = {"/var/run": "d", "/opt/agent": "S", "/opt/conf": "d"}
+    plan = essai.plan_copie(services, natures, {"app": "x:1"}, [], "app", set(), set())
+    assert '"/var/run"' not in plan.surcharge and '"/opt/agent"' not in plan.surcharge
+    assert '"/opt/conf"' in plan.surcharge
+    assert len([r for r in plan.reserves if "/var/run" in r or "/opt/agent" in r]) == 2
+    assert essai.jamais_prete("/var/lib/docker") and not essai.jamais_prete("/opt/conf")
+    assert essai.lire_classement("S|/opt/agent\n") == {"/opt/agent": "S"}
+
+
+@pytest.mark.skipif(shutil.which("sh") is None or shutil.which("find") is None,
+                    reason="sh absent")
+def test_classement_reel_dossier_a_socket(tmp_path):
+    import socket
+    dossier = tmp_path / "s"
+    dossier.mkdir()
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock.bind((dossier / "agent.sock").as_posix())
+        sortie = subprocess.run(essai.build_classer_cmd([dossier.as_posix()]), shell=True,
+                                capture_output=True, text=True).stdout
+    finally:
+        sock.close()
+    assert essai.lire_classement(sortie)[dossier.as_posix()] == "S"
+
+
+def test_reseau_sans_acces_au_serveur_et_limites():
+    plan = essai.plan_copie(*_plan_args(), memoire={"app": 1024 ** 3, "db": 512 * 1024 ** 2},
+                            version_compose=(2, 24, 4))
+    texte = plan.surcharge
+    assert 'com.docker.network.bridge.inhibit_ipv4: "true"' in texte
+    assert 'mem_limit: "1024m"' in texte and 'mem_limit: "512m"' in texte
+    for cle in ("security_opt", "sysctls", "extra_hosts", "userns_mode", "cgroup"):
+        assert f"{cle}: !reset" in texte
+    assert "gpus:" not in texte
+    assert "gpus: !reset" in essai.plan_copie(*_plan_args(), version_compose=(2, 30, 0)).surcharge
+
+
+def _plan_args():
+    services = essai.lire_config(_fixture("essai_compose_config.json"))[0]
+    natures = essai.lire_classement(_fixture("essai_classement.txt"))
+    return (services, natures, {"app": "nextcloud:31-apache", "db": "postgres:17",
+                                "cron": "nextcloud:31-apache"},
+            essai.zones_restaurees(_source_nextcloud()), "app", {"nc_html"}, {"proxy"})
+
+
+def test_memoire():
+    sortie = "6291456\napp|412.5MiB / 7.6GiB\ndb|1.5GiB / 7.6GiB\n"
+    limites, total, dispo = essai.limites_memoire(sortie, ["app", "cron", "db"])
+    assert dispo == 6291456 * 1024
+    assert limites["cron"] == essai.MEMOIRE_MIN_SERVICE        # pas en marche
+    assert limites["app"] == 2 * int(412.5 * 1024 ** 2)
+    assert limites["db"] == 3 * 1024 ** 3
+    assert essai.memoire_suffisante(total, dispo)
+    assert not essai.memoire_suffisante(total, total)
+    assert not essai.memoire_suffisante(1, -1)
+    assert essai.octets_docker("12kB") == 12000 and essai.octets_docker("?") == -1
+    assert "MemAvailable" in essai.build_memoire_cmd("nextcloud")
+
+
+def test_conteneurs_jetables_etiquetes():
+    projet = essai.nom_projet_test("20261229-150000")
+    etiquette = f"--label com.docker.compose.project={projet}"
+    assert etiquette in essai.build_sonde_http_cmd(projet, "app", 80, "debian:bookworm-slim")
+    assert etiquette in essai.build_compter_fichiers_cmd(f"{projet}-app-1", "/var/www/html",
+                                                         ["data"], "debian", projet)
+    assert etiquette in essai.build_hote_injoignable_cmd(projet, "debian", 2222)
+    with pytest.raises(ValueError):
+        essai.etiqueter("docker run --rm x", "nextcloud")
+
+
+def test_filet_de_securite():
+    projet = essai.nom_projet_test("20261229-150000")
+    cmd = essai.build_filet_cmd(projet)
+    assert cmd.startswith("nohup setsid sh -c ")
+    assert f"sleep {essai.DELAI_FILET_S}; " in cmd and essai.build_nettoyage_cmd(projet)[:40] in cmd
+    from datetime import datetime
+    fin = essai.heure_filet(projet)
+    assert fin == datetime(2026, 12, 29, 21, 0, 0)
+    assert essai.restes_peut_etre_en_cours([projet], datetime(2026, 12, 29, 16, 0)) == [projet]
+    assert essai.restes_peut_etre_en_cours([projet], datetime(2026, 12, 30, 9, 0)) == []
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("timeout") is None,
+                    reason="bash absent")
+def test_hote_injoignable_reel(tmp_path):
+    """Le script de la sonde, lu par un vrai bash, sans Docker : un port qui
+    écoute fait échouer, un port fermé passe."""
+    import socket
+    projet = essai.nom_projet_test("20261229-150000")
+    cmd = essai.build_hote_injoignable_cmd(projet, "debian", 2222)
+    script = cmd.split("bash -c ", 1)[1].rsplit(" sonde ", 1)[0]
+    import shlex as _shlex
+    script = _shlex.split(script)[0]
+    serveur = socket.socket()
+    serveur.bind(("127.0.0.1", 0))
+    serveur.listen(1)
+    port = serveur.getsockname()[1]
+    try:
+        ouvert = subprocess.run(["bash", "-c", script, "sonde", str(port), "127.0.0.1"],
+                                capture_output=True, text=True)
+    finally:
+        serveur.close()
+    assert ouvert.returncode == 1 and "isolement incomplet" in ouvert.stderr
+    ferme = subprocess.run(["bash", "-c", script.replace(" 80;", ";"), "sonde", str(port),
+                            "127.0.0.1"], capture_output=True)
+    assert ferme.returncode == 0
+
+
+def test_service_web():
+    s = {"app": essai.Service("app", [], [], False), "db": essai.Service("db", [], [5432], False),
+         "web": essai.Service("web", [], [80], False)}
+    assert essai.service_web(s, "app") == "web"
+    s["app"] = essai.Service("app", [], [9000], False)
+    assert essai.service_web(s, "app") == "app"
+    assert essai.service_web({"x": essai.Service("x", [], [], False)}, "x") == ""
+
+
+def test_verdict_codes_http():
+    base = {"demarree": True, "reserves": [], "nettoyee": True}
+    assert essai.verdict(dict(base, http=302))[0] == "ok"
+    assert essai.verdict(dict(base, http=401))[0] == "ok"
+    avert = essai.verdict(dict(base, http=400))
+    assert avert[0] == "warning" and any("refuse la demande" in l for l in avert[1])
+    assert essai.verdict(dict(base, http=503))[0] == "danger"

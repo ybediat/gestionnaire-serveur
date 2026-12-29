@@ -409,10 +409,13 @@ Depuis le coffre hors-site, cette sauvegarde est un envoi au coffre (section pr�
 `docker compose down -v` est autorisé **uniquement** sur le projet temporaire de test de
 restauration (préfixe dédié, vérifié par une garde). Le **test complet** (`core/essai_restauration.py`) monte sous ce même préfixe une
 copie de l'application avec les fichiers compose de la vraie stack plus une surcharge
-(`!reset`/`!override`, Compose 2.24.4 minimum) : aucun port, réseau interne, étiquettes
-retirées, aucun dossier de la vraie stack en écriture, jamais un socket. Son nettoyage ne
-passe que par le nom du projet de test (`down -v` sans les fichiers de la vraie stack, puis
-`docker rm -f` / `volume rm` / `network rm` des seuls objets portant son étiquette). Après une restauration, l'appli doit
+(`!reset`/`!override`, Compose 2.24.4 minimum) : aucun port, réseau interne sans accès au
+serveur (`inhibit_ipv4`, contrôlé avant tout démarrage), étiquettes et privilèges retirés,
+limite de mémoire par service, aucun dossier de la vraie stack en écriture, jamais un socket
+ni un dossier système ou contenant un socket. Son nettoyage n'utilise **jamais** `docker
+compose` : seulement `docker rm -f` / `volume rm` / `network rm` des objets portant
+l'étiquette du projet de test (conteneurs jetables compris). Un nettoyage différé, détaché
+sur le serveur (`DELAI_FILET_S`), rattrape une coupure ; la page signale les copies restées. Après une restauration, l'appli doit
 toujours rappeler à l'utilisateur d'aller **vérifier lui-même** que le service fonctionne (voir
 brique 20).
 

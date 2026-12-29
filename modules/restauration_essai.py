@@ -64,6 +64,14 @@ def _code(sortie: str) -> tuple[int, str]:
     return -1, "\n".join(lignes)
 
 
+def _port_ssh(page) -> int:
+    try:
+        port = int(page._config.get("port") or 22)
+    except (TypeError, ValueError):
+        return 22
+    return port if 0 < port < 65536 else 22
+
+
 # ============================================================================
 #                                ENTRÉE
 # ============================================================================
@@ -132,6 +140,10 @@ def _analyser(page, ctx: dict, home: str) -> None:
 
     def lire_version(out, c):
         ok, version = essai.version_compose_suffisante(out)
+        try:
+            c["version_compose"] = tuple(int(x) for x in version.split("."))
+        except ValueError:
+            c["version_compose"] = essai.VERSION_COMPOSE_MINIMALE
         page._console.append_line(f"… Docker Compose {version or 'inconnu'}")
         if not ok:
             mini = ".".join(str(n) for n in essai.VERSION_COMPOSE_MINIMALE)
@@ -149,6 +161,18 @@ def _analyser(page, ctx: dict, home: str) -> None:
 
     def lire_images(out, c):
         c["images"] = essai.lire_images(out)
+        return None
+
+    def lire_memoire(out, c):
+        limites, total, dispo = essai.limites_memoire(out, sorted(c["services"]))
+        c["memoire"] = limites
+        page._console.append_line(
+            f"… mémoire disponible : {essai.taille_lisible(dispo) if dispo >= 0 else 'illisible'}"
+            f" (la copie peut en prendre jusqu'à {essai.taille_lisible(total)})")
+        if not essai.memoire_suffisante(total, dispo):
+            return ("pas assez de mémoire libre pour faire tourner une copie de l'application "
+                    "à côté de la vraie : le serveur pourrait arrêter la vraie pour faire de "
+                    "la place")
         return None
 
     def lire_config(out, c):
@@ -191,6 +215,11 @@ def _analyser(page, ctx: dict, home: str) -> None:
         _Etape("Configuration de la stack",
                preparer=lambda c: essai.build_config_cmd(c["stack"]),
                traiter=lire_config),
+        _Etape("Mémoire du serveur",
+               preparer=lambda c: essai.build_memoire_cmd(c["stack"].projet),
+               traiter=lire_memoire, timeout=120,
+               pourquoi="Chaque service de la copie reçoit une limite de mémoire : s'il "
+                        "en manque, c'est lui qui s'arrête, jamais la vraie application."),
         _Etape("Dossiers montés par la stack",
                preparer=lambda c: essai.build_classer_cmd(essai.binds_a_classer(c["services"])),
                traiter=lire_natures),
@@ -214,7 +243,9 @@ def _fin_analyse(page, ctx: dict, echec) -> None:
     try:
         plan = essai.plan_copie(
             ctx["services"], ctx.get("natures") or {}, ctx.get("images") or {},
-            ctx["zones"], service_archive, ctx["volumes_pris"], ctx["reseaux_pris"])
+            ctx["zones"], service_archive, ctx["volumes_pris"], ctx["reseaux_pris"],
+            memoire=ctx.get("memoire"),
+            version_compose=ctx.get("version_compose", essai.VERSION_COMPOSE_MINIMALE))
     except ValueError as exc:
         page._afficher_verdict("danger", [f"✖ Test complet impossible : {exc}"])
         return
@@ -230,8 +261,11 @@ def _fin_analyse(page, ctx: dict, echec) -> None:
         f"Une copie de « {libelle} » va être montée à part sous le nom « {projet} », "
         f"avec les données de la sauvegarde du {_date(ctx['entry'])}.\n\n"
         "La vraie application continue de tourner : la copie n'a aucun port ouvert, "
-        "aucun accès à internet, et aucun dossier de la vraie application en écriture. "
-        "Elle est supprimée à la fin, même en cas d'échec.\n\n"
+        "aucun accès à internet ni au serveur lui-même (vérifié avant qu'elle démarre), "
+        "aucun dossier de la vraie application en écriture, et une limite de mémoire. "
+        "Elle est supprimée à la fin, même en cas d'échec. Si la connexion tombe en "
+        "route, le serveur la supprime de lui-même au bout de "
+        f"{essai.DELAI_FILET_S // 3600} heures.\n\n"
         "Cela peut prendre du temps (le temps de remettre toutes les données) et "
         "occupe de la place sur le disque de Docker pendant le test."
         + ("\n\nNon reproduit dans la copie :\n• " + "\n• ".join(ctx["reserves"])
@@ -281,6 +315,9 @@ def _etapes_copie(page, ctx: dict) -> list:
                                  longue=True,
                                  pourquoi="Relue en entier et comparée à son empreinte."))
     etapes += [
+        _Etape("Filet de sécurité sur le serveur", essai.build_filet_cmd(projet),
+               pourquoi=f"Si la connexion tombe pendant le test, le serveur supprime la copie "
+                        f"de lui-même dans {essai.DELAI_FILET_S // 3600} heures."),
         _Etape("Écriture de la copie (surcharge)",
                f"mkdir -p {shlex.quote(dossier)} && chmod 700 {shlex.quote(dossier)} && "
                f"cat > {shlex.quote(surcharge)}",
@@ -291,13 +328,19 @@ def _etapes_copie(page, ctx: dict) -> list:
                essai.build_creer_cmd(projet, stack, surcharge), longue=True,
                pourquoi="Conteneurs et volumes neufs, rien ne tourne encore : l'application "
                         "ne s'initialise pas à vide avant d'avoir ses données."),
+        _Etape("Le serveur est-il injoignable depuis la copie ?",
+               essai.build_hote_injoignable_cmd(projet, IMAGE_TAR_XATTRS,
+                                                _port_ssh(page)),
+               timeout=300,
+               pourquoi="Avant tout démarrage : depuis le réseau de la copie, aucune adresse "
+                        "du serveur ne doit répondre (ni SSH, ni le web)."),
     ]
     if composantes.archive:
         spec = source.archive
         etapes.append(_Etape(
             "Remise des fichiers dans la copie",
-            build_restore_archive_a_froid_cmd(membre(composantes.archive), cont(spec.conteneur),
-                                              spec.base),
+            essai.etiqueter(build_restore_archive_a_froid_cmd(
+                membre(composantes.archive), cont(spec.conteneur), spec.base), projet),
             longue=True,
             pourquoi="Les dossiers sauvegardés sont dépliés dans les volumes de la copie."))
     compte = backup_manifest.compte_postgres(ctx["manifeste"])
@@ -348,7 +391,7 @@ def _etapes_copie(page, ctx: dict) -> list:
                longue=True),
         _Etape("La copie tourne-t-elle de façon stable ?",
                _non_bloquant(essai.build_attendre_stabilite_cmd(projet)),
-               timeout=essai.TOURS_STABILITE * 6 + 60, traiter=lire_stabilite,
+               longue=True, capturer=True, traiter=lire_stabilite,
                pourquoi="Trois relevés de suite sans conteneur arrêté, en boucle ou malade."),
     ]
 
@@ -373,13 +416,12 @@ def _etapes_copie(page, ctx: dict) -> list:
                 build_occ_cmd(page._config, ["maintenance:mode", "--off"], c_nc)
                 + " >/dev/null 2>&1; " + build_occ_cmd(page._config, ["status", "--output=json"],
                                                        c_nc)),
-            timeout=180, traiter=lire_nextcloud,
+            longue=True, capturer=True, traiter=lire_nextcloud,
             pourquoi="La sauvegarde a été prise en maintenance : la copie en sort, comme le "
                      "ferait une vraie restauration."))
 
-    cible_http = service_archive or next(
-        (n for n in sorted(ctx["services"]) if ctx["services"][n].ports), "")
-    ports = ctx["services"][cible_http].ports if cible_http in ctx["services"] else []
+    cible_http = essai.service_web(ctx["services"], service_archive)
+    ports = ctx["services"][cible_http].ports if cible_http else []
     if cible_http and ports:
         def lire_http(out, c):
             _c, texte = _code(out)
@@ -391,7 +433,7 @@ def _etapes_copie(page, ctx: dict) -> list:
             f"L'application répond-elle ? ({cible_http}, port {ports[0]})",
             _non_bloquant(essai.build_sonde_http_cmd(projet, cible_http, ports[0],
                                                      IMAGE_TAR_XATTRS)),
-            timeout=essai.TOURS_REPONSE * 14 + 60, traiter=lire_http,
+            longue=True, capturer=True, traiter=lire_http,
             pourquoi="Interrogée depuis le réseau interne de la copie : aucun port n'est ouvert."))
     if composantes.archive:
         chemins = shlex.split(source.archive.chemins or "")
@@ -405,7 +447,7 @@ def _etapes_copie(page, ctx: dict) -> list:
         etapes.append(_Etape(
             "Fichiers retrouvés dans la copie",
             essai.build_compter_fichiers_cmd(cont(source.archive.conteneur), source.archive.base,
-                                             chemins, IMAGE_TAR_XATTRS),
+                                             chemins, IMAGE_TAR_XATTRS, projet),
             timeout=1800, traiter=lire_fichiers))
 
     def lire_bases(out, c):
@@ -461,18 +503,30 @@ def _fin_copie(page, ctx: dict, echec) -> None:
         page._console.append_line(ligne)
     source = ctx.get("source")
     libelle = (source.libelle or source.id) if source is not None else "application"
-    page._evenement(
-        f"{TITRE_EVENEMENT} : {libelle}",
-        "probleme" if niveau == "danger" else "reussite",
-        "l'application a redémarré à part avec la sauvegarde" if niveau != "danger"
-        else "la copie n'a pas redémarré correctement — voir la page Restauration",
-    )
+    # Seul un test qui a abouti compte pour l'Audit (titre « Test de
+    # restauration… ») : un échec ne prouve rien, il a son propre titre.
+    if niveau == "danger":
+        page._evenement(f"Échec du test complet de restauration : {libelle}", "probleme",
+                        "la copie n'a pas redémarré correctement — voir la page Restauration")
+    else:
+        page._evenement(
+            f"{TITRE_EVENEMENT} : {libelle}",
+            "reussite" if niveau == "ok" else "info",
+            "l'application a redémarré à part avec la sauvegarde"
+            + ("" if niveau == "ok" else ", avec des réserves"))
 
 
 # ============================================================================
 #                     RESTES D'UN TEST INTERROMPU
 # ============================================================================
-def _proposer_nettoyage(page, restes: list[str]) -> None:
+def nettoyer_restes(page, restes: list[str]) -> None:
+    """Supprime des copies restées (bandeau de la page ou début d'un test).
+
+    Une copie lancée il y a moins que le délai du filet a pu l'être depuis un
+    AUTRE PC, et tourner encore : elle n'est proposée qu'avec un avertissement
+    et « Non » par défaut ; elle se supprimera de toute façon toute seule."""
+    if page._busy or not page._require_connected():
+        return
     etapes = []
     for projet in restes:
         try:
@@ -482,16 +536,21 @@ def _proposer_nettoyage(page, restes: list[str]) -> None:
             continue
     if not etapes:
         return
-    if QMessageBox.question(
-        page, "Copie de test restée sur le serveur",
-        "Un test précédent a été interrompu avant d'avoir supprimé sa copie : "
-        + ", ".join(restes) + ".\n\nLa supprimer maintenant ? Cela ne touche qu'aux "
-        "conteneurs, volumes et réseaux de ce projet de test, jamais à la vraie application.",
-        QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
-    ) != QMessageBox.Yes:
-        page._afficher_verdict("warning", [
-            "⚠ Test complet non lancé : une copie d'un test précédent est encore sur le "
-            "serveur. Relancez le test pour la supprimer."])
+    recents = essai.restes_peut_etre_en_cours(restes, datetime.now())
+    texte = ("Un test complet a été interrompu avant d'avoir supprimé sa copie : "
+             + ", ".join(restes) + ".")
+    defaut = QMessageBox.Yes
+    if recents:
+        fins = ", ".join(essai.heure_filet(p).strftime("%d/%m/%Y à %H:%M") for p in recents)
+        texte += ("\n\nAttention : elle date de moins de "
+                  f"{essai.DELAI_FILET_S // 3600} heures. Si un test complet est en cours "
+                  "depuis un autre PC, la supprimer le ferait échouer. Sinon, le serveur la "
+                  f"supprimera de lui-même ({fins}).")
+        defaut = QMessageBox.No
+    texte += ("\n\nLa supprimer maintenant ? Cela ne touche qu'aux conteneurs, volumes et "
+              "réseaux de ce projet de test, jamais à la vraie application.")
+    if QMessageBox.question(page, "Copie de test restée sur le serveur", texte,
+                            QMessageBox.Yes | QMessageBox.No, defaut) != QMessageBox.Yes:
         return
     commande = "\n\n".join(e.cmd for e in etapes)
     if not confirm_action(page, "Supprimer la copie de test",
@@ -501,9 +560,15 @@ def _proposer_nettoyage(page, restes: list[str]) -> None:
     def fin(echec):
         if echec:
             show_error(page, "Copie de test", f"Suppression incomplète : {echec}")
-            return
-        page._afficher_verdict("ok", [
-            "✔ La copie restée d'un test précédent est supprimée. Vous pouvez relancer "
-            "le test complet."])
+        else:
+            page._afficher_verdict("ok", [
+                "✔ La copie restée d'un test complet est supprimée."])
+        page.refresh()
 
-    page._run_suite(etapes, "Suppression d'une copie de test restée", fin, clear=False)
+    page._run_suite(etapes, "Suppression d'une copie de test restée", fin)
+
+
+def _proposer_nettoyage(page, restes: list[str]) -> None:
+    page._afficher_verdict("warning", [
+        "⚠ Test complet non lancé : la copie d'un test précédent est encore sur le serveur."])
+    nettoyer_restes(page, restes)

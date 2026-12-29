@@ -1,0 +1,3 @@
+d|/opt/stacks/nextcloud/html
+f|/etc/localtime
+s|/var/run/docker.sock

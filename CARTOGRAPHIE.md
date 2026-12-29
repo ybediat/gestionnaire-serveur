@@ -133,6 +133,7 @@ erreur coûte le plus cher.
 | Le serveur fait foi : réglages repris de son programme | `core/reprise_programme.py` |
 | Réplication vers un second serveur | `core/backup_distant.py`, `parcours/sauvegarde_distante.py` |
 | **Restauration** (test isolé + restauration réelle très gardée) | `modules/restauration.py` |
+| Test complet : copie de l'application démarrée avec une sauvegarde, puis supprimée | `modules/restauration_essai.py`, `core/essai_restauration.py` |
 
 **Tests** : `test_backups.py`, `test_backups_progression.py`, `test_backup_sources.py`,
 `test_backup_config.py`, `test_backup_distant.py`, `test_planificateur*.py`, `test_disque.py`,

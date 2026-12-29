@@ -1,0 +1,2 @@
+/nextcloud-app|nextcloud|app|/opt/stacks/nextcloud|/opt/stacks/nextcloud/compose.yaml
+/nextcloud-db|nextcloud|db|/opt/stacks/nextcloud|/opt/stacks/nextcloud/compose.yaml

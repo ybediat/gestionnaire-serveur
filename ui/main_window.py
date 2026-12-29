@@ -2908,19 +2908,25 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._update_ssh_chip(self._ssh_state)
 
-    def _demander_bascule(self, nom_actuel: str, nom: str) -> str | None:
+    def _demander_bascule(self, nom_actuel: str, nom: str,
+                          connecte: bool = True) -> str | None:
         """Fenêtre du changement de serveur, à trois choix (29/12/2026).
 
         Remplace l'ancienne confirmation générique (avec sa zone de commande
         vide : rien n'est envoyé au serveur). Retourne « connecter » (bascule
         puis connexion aussitôt), « voir » (bascule sans se connecter, comme
         avant) ou None (Annuler / Échap : on reste sur le serveur actuel).
+        `connecte` faux : seuls des suivis tournent encore, il n'y a pas de
+        connexion à couper (le texte le dit).
         """
         gestes = self._gestes_en_cours()
         boite = QMessageBox(self)
         boite.setWindowTitle("Changer de serveur")
         boite.setIcon(QMessageBox.Warning if gestes else QMessageBox.Question)
-        boite.setText(f"Vous allez être déconnecté de « {nom_actuel} ».")
+        if connecte:
+            boite.setText(f"Vous allez être déconnecté de « {nom_actuel} ».")
+        else:
+            boite.setText(f"Les suivis en cours sur « {nom_actuel} » seront arrêtés.")
         detail = "Voulez-vous :"
         if gestes:
             detail = ("ATTENTION, ce changement couperait :\n"
@@ -2933,8 +2939,10 @@ class MainWindow(QMainWindow):
         voir.setToolTip(f"Bascule sur « {nom} » sans s'y connecter : ses pages "
                         "restent consultables hors connexion.")
         annuler.setToolTip(f"Ferme cette fenêtre et reste sur « {nom_actuel} ».")
-        apply_button_style_to_widget(connecter, "primary")
-        apply_button_style_to_widget(voir, "secondary")
+        # Un geste serait coupé : les deux boutons de bascule passent en rouge,
+        # comme une confirmation dangereuse de `confirm_action`.
+        apply_button_style_to_widget(connecter, "danger" if gestes else "primary")
+        apply_button_style_to_widget(voir, "danger" if gestes else "secondary")
         apply_button_style_to_widget(annuler, "secondary")
         # Un geste en cours serait coupé : on ne propose pas d'office la bascule.
         boite.setDefaultButton(annuler if gestes else connecter)
@@ -2962,7 +2970,8 @@ class MainWindow(QMainWindow):
             actif = self._config.profil_actif_id()
             nom_actuel = next((p["nom"] for p in self._config.profils()
                                if p["id"] == actif), "") or self._config.get("host") or "ce serveur"
-            choix = self._demander_bascule(nom_actuel, nom)
+            choix = self._demander_bascule(nom_actuel, nom,
+                                           connecte=self._ssh.is_connected())
             if choix is None:
                 self._sync_server_combo()   # revenir sur le serveur resté actif
                 return

@@ -25,9 +25,12 @@
 > compose (ou dans le `.env` si l'image est `…:${VAR}`), son existence est vérifiée sur le
 > registre, puis la confirmation montre la ligne changée ; l'écriture reprend le script de
 > l'éditeur (brique 70 : empreinte, copie `.bak-…`, `docker compose config`), puis pull/up du
-> seul service (toute l'appli si l'image sert à plusieurs). Aussi pour une étiquette « majeure
+> des seuls services dont la ligne `image:` change (jamais toute l'appli). Si pull/up échoue,
+> la page le dit et propose de remettre l'ancien fichier. Aussi pour une étiquette « majeure
 > seule » quand la sonde du majeur suivant a trouvé mieux (`dockge:1` → `2`). **Jamais pour une
-> base de données qui change de version majeure.** Chaque carte a aussi « Modifier le
+> base de données qui change de version majeure** (nom d'image, nom du service, mots du
+> dépôt ou volume de données : `core.version_epinglee.ressemble_a_une_base`). Un seul fichier
+> est réécrit ; une variable qui sert ailleurs est refusée. Chaque carte a aussi « Modifier le
 > compose… », qui ouvre l'éditeur : l'édition des fichiers compose n'est plus hors périmètre.
 
 ## Objectif

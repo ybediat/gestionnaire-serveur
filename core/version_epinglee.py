@@ -102,6 +102,7 @@ _LIGNE_IMAGE = re.compile(
 _TAG_VARIABLE = re.compile(
     r"^\$(?:\{(?P<nom>[A-Za-z_]\w*)(?::?-(?P<defaut>[^}]*))?\}|(?P<nu>[A-Za-z_]\w*))$"
 )
+_CLE_YAML = re.compile(r"^(?P<indent>\s*)(?P<cle>[\w.-]+)\s*:\s*(?:#.*)?$")
 
 
 @dataclass(frozen=True)
@@ -120,10 +121,84 @@ class Changement:
     image_avant: str
     image_apres: str
     fichiers: list[FichierModifie] = field(default_factory=list)
-    # Nombre de lignes `image:` touchées : plus d'une = image partagée par
-    # plusieurs services (Nextcloud + cron…), on met alors toute l'appli à jour.
-    occurrences: int = 0
+    # Services dont l'image change : SEULS eux sont téléchargés et recréés
+    # (`pull`/`up --no-deps` nommés), jamais toute l'application.
+    services: list[str] = field(default_factory=list)
     variable: str = ""
+    # Une empreinte `@sha256:…` épinglait l'image : elle disparaît (la nouvelle
+    # étiquette n'a pas la même), la confirmation le dit.
+    digest_retire: bool = False
+
+    @property
+    def occurrences(self) -> int:
+        return len(self.services)
+
+
+def services_par_ligne(texte: str) -> list[str]:
+    """Pour chaque ligne du compose, le service qui la contient ("" hors service).
+
+    Lecture « à la main » de l'indentation, sans analyseur YAML : la clé
+    `services:` en colonne 0, puis ses enfants directs (première indentation
+    rencontrée) sont les noms de service. Suffisant pour les composes écrits
+    à la main ou par Dockge ; un doute rend "" et l'appelant refuse.
+    """
+    resultat = []
+    dans_services = False
+    indent_service = None
+    courant = ""
+    for brut in texte.splitlines():
+        ligne = brut.rstrip("\r")
+        nue = ligne.strip()
+        if nue and not nue.startswith("#") and not ligne[0].isspace():
+            dans_services = nue.split("#", 1)[0].strip() == "services:"
+            indent_service, courant = None, ""
+        elif dans_services and nue and not nue.startswith("#"):
+            indent = len(ligne) - len(ligne.lstrip())
+            if indent_service is None:
+                indent_service = indent
+            if indent == indent_service:
+                m = _CLE_YAML.match(ligne)
+                courant = m.group("cle") if m else ""
+        resultat.append(courant if dans_services else "")
+    return resultat
+
+
+def bloc_service(texte: str, service: str) -> str:
+    """Les lignes du service `service` (pour y chercher ses volumes)."""
+    lignes = texte.splitlines()
+    noms = services_par_ligne(texte)
+    return "\n".join(l for l, n in zip(lignes, noms) if n == service)
+
+
+# Indices qu'un service est une base de données, au-delà du nom exact de
+# l'image (core.updates.role_logiciel) : `bitnami/mongodb`, `alpine-mariadb`,
+# `elasticsearch`… se ratent sinon, et ce sont eux qui ne relisent pas leurs
+# données d'une version majeure à l'autre.
+_MOTS_BASE = (
+    "postgres", "postgis", "pgvector", "timescale", "mariadb", "mysql", "percona",
+    "mongo", "influx", "elasticsearch", "opensearch", "clickhouse", "couchdb",
+    "couchbase", "neo4j", "cockroach", "cassandra", "scylla", "questdb",
+    "surrealdb", "rethinkdb", "arangodb", "dgraph", "etcd", "meilisearch",
+    "typesense", "solr", "qdrant", "milvus", "weaviate",
+)
+_SERVICES_BASE = re.compile(r"(^|[-_])(db|database|bdd|sql)($|[-_])", re.IGNORECASE)
+_VOLUMES_BASE = (
+    "/var/lib/postgresql", "/var/lib/mysql", "/var/lib/mariadb", "/data/db",
+    "/bitnami/", "/usr/share/elasticsearch/data", "/var/lib/clickhouse",
+    "/opt/couchdb/data", "/var/lib/influxdb", "/var/lib/neo4j",
+)
+
+
+def ressemble_a_une_base(service: str, image: str, bloc: str = "") -> bool:
+    """Un indice suffit : nom du service, mot du dépôt, ou volume de données."""
+    depot = depot_normalise(separer_image(image)[0])
+    nom = (service or "").strip().lower()
+    if any(mot in depot for mot in _MOTS_BASE) or any(mot in nom for mot in _MOTS_BASE):
+        return True
+    if _SERVICES_BASE.search(nom):
+        return True
+    texte = (bloc or "").lower()
+    return any(chemin in texte for chemin in _VOLUMES_BASE)
 
 
 def _remplacer_ligne(lignes: list[str], index: int, nouvelle_valeur: str) -> None:
@@ -138,25 +213,17 @@ def _remplacer_ligne(lignes: list[str], index: int, nouvelle_valeur: str) -> Non
     )
 
 
-def _lignes_image(texte: str, depot: str):
-    """(index, valeur, tag) des lignes `image:` qui visent ce dépôt."""
-    cible = depot_normalise(depot)
-    lignes = texte.splitlines(keepends=True)
-    trouvees = []
-    for i, brut in enumerate(lignes):
-        m = _LIGNE_IMAGE.match(brut.rstrip("\r\n"))
-        if not m:
-            continue
-        valeur = m.group("valeur")
-        dep, tag = separer_image(valeur)
-        if "$" in dep:
-            # Image entière en variable : on ne sait pas si c'est la nôtre.
-            if "$" in valeur and not tag:
-                trouvees.append((i, valeur, None))
-            continue
-        if depot_normalise(dep) == cible:
-            trouvees.append((i, valeur, tag))
-    return lignes, trouvees
+def _valeur_env(texte_env: str, nom: str):
+    """Dernière valeur de `NOM=` dans le `.env` (Compose retient la dernière), None si absente."""
+    motif = re.compile(
+        r"^\s*(?:export\s+)?" + re.escape(nom) + r"\s*=\s*(?P<q>[\"']?)(?P<valeur>[^\"'#\s]*)(?P=q)"
+    )
+    valeur = None
+    for brut in (texte_env or "").splitlines():
+        m = motif.match(brut)
+        if m:
+            valeur = m.group("valeur")
+    return valeur
 
 
 def _remplacer_env(texte_env: str, nom: str, ancien: str, nouveau: str) -> str:
@@ -189,36 +256,81 @@ def _remplacer_env(texte_env: str, nom: str, ancien: str, nouveau: str) -> str:
     return "".join(lignes)
 
 
+def _usages_variable(texte: str, nom: str) -> int:
+    """Nombre d'utilisations de `${NOM…}` / `$NOM` dans un texte."""
+    return len(re.findall(r"\$(?:\{" + re.escape(nom) + r"(?=[:}?-])|" + re.escape(nom) + r"\b)", texte or ""))
+
+
 def preparer_changement(
     image: str, nouvelle_etiquette: str,
     composes: list[tuple[str, str]], env: tuple[str, str] | None = None,
+    service: str = "",
 ) -> Changement:
-    """Trouve l'étiquette de `image` et prépare les fichiers modifiés.
+    """Trouve l'étiquette de `image` et prépare LE fichier modifié.
 
     `composes` : (chemin, contenu) des fichiers compose de l'application ;
     `env` : (chemin, contenu) de son `.env` (contenu "" s'il n'existe pas), ou
     None s'il n'a pas encore été lu : une variable trouvée est alors rendue dans
     `Changement.variable`, et la page lit le `.env` avant de rappeler.
+    `service` : le service visé ; une image entièrement en variable ailleurs ne
+    le concerne pas.
+
+    Un seul fichier est réécrit : deux écritures successives pourraient laisser
+    la première faite et la seconde refusée. Au-delà, on renvoie vers l'éditeur.
     """
     depot, tag = separer_image(image)
     if not tag or not nouvelle_etiquette:
         raise ChangementImpossible("Cette image n'a pas d'étiquette de version.")
     image_apres = f"{depot}:{nouvelle_etiquette}"
     changement = Changement(image, image_apres)
+    cible = depot_normalise(depot)
+    queue = "/" + cible.rsplit("/", 1)[-1]
 
-    variables: set[str] = set()
+    variables: dict[str, str] = {}      # nom → valeur par défaut éventuelle
+    lignes_variable: dict[str, int] = {}
     for chemin, texte in composes:
-        lignes, trouvees = _lignes_image(texte or "", depot)
+        texte = texte or ""
+        lignes = texte.splitlines(keepends=True)
+        noms = services_par_ligne(texte)
         modifie = False
-        for i, valeur, tag_ecrit in trouvees:
-            if tag_ecrit is None:
+        for i, brut in enumerate(lignes):
+            m = _LIGNE_IMAGE.match(brut.rstrip("\r\n"))
+            if not m:
+                continue
+            valeur = m.group("valeur")
+            dep, tag_ecrit = separer_image(valeur)
+            nom_service = noms[i] if i < len(noms) else ""
+            if "$" in dep:
+                if not tag_ecrit:
+                    # Image entièrement en variable : bloquant seulement si
+                    # c'est le service visé (on ne sait pas ce qu'elle vaut).
+                    if not service or nom_service == service:
+                        raise ChangementImpossible(
+                            f"L'image est entièrement donnée par une variable "
+                            f"({valeur}) dans le compose : à changer à la main."
+                        )
+                    continue
+                if dep.lower().endswith(queue) and tag_ecrit == tag:
+                    # `${REG}/vendor/app:1.2` : sans doute la même image, mais on
+                    # ne sait pas la vérifier. La laisser derrière créerait
+                    # deux versions différentes dans la même application.
+                    raise ChangementImpossible(
+                        f"Une autre ligne écrit l'image avec une variable ({valeur}) : "
+                        "à changer à la main pour garder les deux services ensemble."
+                    )
+                continue
+            if depot_normalise(dep) != cible:
+                continue
+            if not nom_service:
                 raise ChangementImpossible(
-                    f"L'image est entièrement donnée par une variable ({valeur}) "
-                    "dans le compose : à changer à la main."
+                    "Le compose n'a pas pu être lu service par service : à changer "
+                    "à la main."
                 )
+            if "@" in valeur:
+                changement.digest_retire = True
             if tag_ecrit == tag:
-                _remplacer_ligne(lignes, i, f"{separer_image(valeur)[0]}:{nouvelle_etiquette}")
-                changement.occurrences += 1
+                _remplacer_ligne(lignes, i, f"{dep}:{nouvelle_etiquette}")
+                changement.services.append(nom_service)
                 modifie = True
                 continue
             var = _TAG_VARIABLE.match(tag_ecrit)
@@ -226,23 +338,22 @@ def preparer_changement(
                 continue   # même dépôt, autre étiquette : un autre service
             nom = var.group("nom") or var.group("nu")
             defaut = var.group("defaut")
-            if env is None:
-                # .env pas encore lu : la page le lit puis rappelle.
-                variables.add(nom)
-                changement.occurrences += 1
-            elif re.search(
-                r"^\s*(?:export\s+)?" + re.escape(nom) + r"\s*=", env[1], re.MULTILINE
-            ):
-                variables.add(nom)
-                changement.occurrences += 1
+            valeur_env = _valeur_env(env[1], nom) if env is not None else None
+            if env is None or valeur_env:
+                variables[nom] = defaut
+                lignes_variable[nom] = lignes_variable.get(nom, 0) + 1
+                changement.services.append(nom_service)
             elif defaut == tag:
-                # Pas dans le .env : c'est la valeur par défaut qui s'applique.
-                dep_ecrit = separer_image(valeur)[0]
-                _remplacer_ligne(
-                    lignes, i, f"{dep_ecrit}:${{{nom}:-{nouvelle_etiquette}}}"
-                )
-                changement.occurrences += 1
+                # Absente du .env (ou vide : `:-` prend alors aussi la valeur
+                # par défaut) : c'est la valeur par défaut qui s'applique.
+                _remplacer_ligne(lignes, i, f"{dep}:${{{nom}:-{nouvelle_etiquette}}}")
+                changement.services.append(nom_service)
                 modifie = True
+            elif valeur_env == "":
+                raise ChangementImpossible(
+                    f"La variable {nom} est vide dans le .env et le compose n'a pas "
+                    f"la valeur par défaut {tag} : à changer à la main."
+                )
             else:
                 raise ChangementImpossible(
                     f"L'étiquette vient de la variable {nom}, introuvable dans le "
@@ -257,18 +368,41 @@ def preparer_changement(
             f"({', '.join(sorted(variables))}) : à changer à la main."
         )
     if variables:
-        changement.variable = variables.pop()
+        nom = next(iter(variables))
+        changement.variable = nom
+        # La variable ne doit servir qu'aux lignes `image:` de ce dépôt :
+        # ailleurs (autre image, APP_VERSION=${TAG}…), on changerait aussi ce
+        # qu'on n'a ni vérifié ni montré.
+        usages = sum(_usages_variable(t or "", nom) for _c, t in composes)
+        if env is not None:
+            usages += _usages_variable(env[1], nom)
+        if usages != lignes_variable[nom]:
+            raise ChangementImpossible(
+                f"La variable {nom} sert aussi ailleurs dans l'application : la "
+                "changer modifierait autre chose que cette image. À changer à la main."
+            )
         if env is None:
             return changement   # la page doit d'abord lire le .env
         changement.fichiers.append(FichierModifie(
-            env[0], env[1], _remplacer_env(env[1], changement.variable, tag,
-                                           nouvelle_etiquette),
+            env[0], env[1], _remplacer_env(env[1], nom, tag, nouvelle_etiquette),
         ))
-    if not changement.occurrences:
+    if not changement.services:
         raise ChangementImpossible(
             f"L'étiquette « {tag} » de {depot} n'a pas été trouvée dans le compose "
             "de l'application : à changer à la main."
         )
+    if len(changement.fichiers) > 1:
+        raise ChangementImpossible(
+            "L'étiquette est écrite dans plusieurs fichiers "
+            f"({', '.join(f.chemin for f in changement.fichiers)}) : à changer à la "
+            "main, pour ne pas laisser un fichier modifié et l'autre non."
+        )
+    if service and service not in changement.services:
+        raise ChangementImpossible(
+            f"L'étiquette du service « {service} » n'a pas été trouvée dans le "
+            "compose : à changer à la main."
+        )
+    changement.services = list(dict.fromkeys(changement.services))
     return changement
 
 

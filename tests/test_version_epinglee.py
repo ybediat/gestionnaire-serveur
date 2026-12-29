@@ -159,3 +159,94 @@ def test_est_majeure():
     assert est_majeure("1", "2")
     assert est_majeure("0.14.0", "0.15.0")      # en 0.x, le 2e numéro compte
     assert not est_majeure("v0.14", "0.14.3")
+
+
+def test_pull_up_de_plusieurs_services():
+    from core.updates import build_compose_pull_cmd, build_compose_up_cmd
+    pull = build_compose_pull_cmd("/s/c.yaml", "/s", ["app", "cron"], "nc")
+    up = build_compose_up_cmd("/s/c.yaml", "/s", ["app", "cron"], "nc")
+    assert pull.endswith("pull --ignore-buildable app cron")
+    assert "--no-deps" in up and up.endswith(" app cron")
+    assert build_compose_up_cmd("/s/c.yaml", "/s", [], "nc").endswith("--wait-timeout 120")
+
+
+def test_seuls_les_services_reecrits_sont_vises():
+    texte = ("services:\n  app:\n    image: nextcloud:30.0.1\n"
+             "  cron:\n    image: nextcloud:30.0.1\n"
+             "  db:\n    image: postgres:alpine\n")
+    c = preparer_changement("nextcloud:30.0.1", "30.0.4", [("/c.yaml", texte)], service="app")
+    assert c.services == ["app", "cron"]
+
+
+def test_variable_partagee_refusee():
+    texte = ("services:\n  app:\n    image: vendor/app:${TAG}\n"
+             "  worker:\n    image: other/worker:${TAG}\n")
+    with pytest.raises(ChangementImpossible):
+        preparer_changement("vendor/app:1.2", "1.3", [("/c.yaml", texte)],
+                            ("/.env", "TAG=1.2\n"), service="app")
+    texte2 = ("services:\n  app:\n    image: vendor/app:${TAG}\n"
+              "    environment:\n      APP_VERSION: ${TAG}\n")
+    with pytest.raises(ChangementImpossible):
+        preparer_changement("vendor/app:1.2", "1.3", [("/c.yaml", texte2)],
+                            ("/.env", "TAG=1.2\n"), service="app")
+
+
+def test_deux_fichiers_refuses():
+    texte = ("services:\n  app:\n    image: vendor/app:1.2\n"
+             "  worker:\n    image: vendor/app:${T}\n")
+    with pytest.raises(ChangementImpossible):
+        preparer_changement("vendor/app:1.2", "1.3", [("/c.yaml", texte)],
+                            ("/.env", "T=1.2\n"), service="app")
+
+
+def test_image_en_variable_sur_un_autre_service_ignoree():
+    texte = ("services:\n  app:\n    image: vendor/app:1.2\n"
+             "  autre:\n    image: ${AUTRE_IMAGE}\n")
+    c = preparer_changement("vendor/app:1.2", "1.3", [("/c.yaml", texte)], service="app")
+    assert c.services == ["app"]
+
+
+def test_registre_en_variable_refuse():
+    texte = ("services:\n  app:\n    image: vendor/app:1.2\n"
+             "  copie:\n    image: ${REG}/vendor/app:1.2\n")
+    with pytest.raises(ChangementImpossible):
+        preparer_changement("vendor/app:1.2", "1.3", [("/c.yaml", texte)], service="app")
+
+
+def test_variable_vide_et_valeur_par_defaut():
+    texte = "services:\n  app:\n    image: vendor/app:${TAG:-1.2}\n"
+    c = preparer_changement("vendor/app:1.2", "1.3", [("/c.yaml", texte)],
+                            ("/.env", "TAG=\n"), service="app")
+    assert "${TAG:-1.3}" in c.fichiers[0].apres
+
+
+def test_digest_retire_signale():
+    texte = "services:\n  app:\n    image: vendor/app:1.2@sha256:abc\n"
+    c = preparer_changement("vendor/app:1.2", "1.3", [("/c.yaml", texte)], service="app")
+    assert c.digest_retire and "vendor/app:1.3\n" in c.fichiers[0].apres
+
+
+@pytest.mark.parametrize("service, image, bloc", [
+    ("mariadb", "yobasystems/alpine-mariadb:10.11", ""),
+    ("mongo", "bitnami/mongodb:7.0", ""),
+    ("search", "elasticsearch:8.15.0", ""),
+    ("app-db", "vendor/custom:1", ""),
+    ("stockage", "vendor/custom:1", "    volumes:\n      - ./d:/var/lib/postgresql/data\n"),
+])
+def test_ressemble_a_une_base(service, image, bloc):
+    from core.version_epinglee import ressemble_a_une_base
+    assert ressemble_a_une_base(service, image, bloc)
+
+
+def test_pas_une_base():
+    from core.version_epinglee import ressemble_a_une_base
+    assert not ressemble_a_une_base("vaultwarden", "vaultwarden/server:1.37.1",
+                                    "    volumes:\n      - ./data:/data\n")
+
+
+def test_services_par_ligne():
+    from core.version_epinglee import bloc_service
+    texte = ("name: x\nservices:\n  app:\n    image: a:1\n    volumes:\n      - ./d:/d\n"
+             "  db:\n    image: b:2\nvolumes:\n  d:\n")
+    assert "image: b:2" in bloc_service(texte, "db")
+    assert "image: a:1" in bloc_service(texte, "app") and "b:2" not in bloc_service(texte, "app")

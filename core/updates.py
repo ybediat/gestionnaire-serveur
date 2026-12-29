@@ -596,30 +596,36 @@ def _compose_base(compose_file: str, compose_dir: str, project_name: str = "",
     )
 
 
+def _services_cmd(service) -> str:
+    """` svc` ou ` svc1 svc2` (liste : image partagée par plusieurs services)."""
+    noms = [service] if isinstance(service, str) else list(service or ())
+    return "".join(f" {shlex.quote(n)}" for n in noms if n)
+
+
 def build_compose_pull_cmd(
-    compose_file: str, compose_dir: str, service: str = "", project_name: str = ""
+    compose_file: str, compose_dir: str, service="", project_name: str = ""
 ) -> str:
     # Une stack peut contenir des services construits localement. Ils ne doivent
     # pas condamner la mise à jour des services réellement fondés sur une image.
     cmd = (f"{_compose_base(compose_file, compose_dir, project_name, True)} "
            "pull --ignore-buildable")
-    return cmd + (f" {shlex.quote(service)}" if service else "")
+    return cmd + _services_cmd(service)
 
 
 def build_compose_up_cmd(
-    compose_file: str, compose_dir: str, service: str = "", project_name: str = ""
+    compose_file: str, compose_dir: str, service="", project_name: str = ""
 ) -> str:
     cmd = f"{_compose_base(compose_file, compose_dir, project_name, True)} up -d"
-    if service:
+    if _services_cmd(service):
         cmd += " --no-deps"
     # Le code 0 signifie désormais « running/healthy », pas seulement « la
     # recréation a été demandée ». Les stacks sans HEALTHCHECK attendent running.
     cmd += " --wait --wait-timeout 120"
-    return cmd + (f" {shlex.quote(service)}" if service else "")
+    return cmd + _services_cmd(service)
 
 
 def build_compose_update_cmd(
-    compose_file: str, compose_dir: str, service: str = "", project_name: str = ""
+    compose_file: str, compose_dir: str, service="", project_name: str = ""
 ) -> str:
     """pull puis up -d (recréation), enchaînés seulement si le pull réussit.
 

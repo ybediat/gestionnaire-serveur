@@ -12,6 +12,12 @@
 > le nombre de mises à jour en attente ; la console n'apparaît qu'à la première sortie.
 > `set_params(cadre=…)` accepte `systeme`, `docker` et `firmware`. Les commandes ne changent pas.
 
+> **Révision du 29/12/2026 (bis) : une carte par application.** Le tableau de l'onglet
+> Applications est remplacé par des cartes (avatar, images, état, pastille de mise à jour),
+> chacune avec son bouton « Mettre à jour ». Une application à plusieurs services se déplie :
+> une ligne par logiciel (rôle, image, état, bouton pour lui seul), « Tout mettre à jour » sur la carte.
+> Les applications à mettre à jour sont en tête. Les commandes ne changent pas.
+
 ## Objectif
 
 Mettre à jour une stack Dockge (pull des images + recréation) en un clic avec sortie en direct,

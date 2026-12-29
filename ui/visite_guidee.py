@@ -182,7 +182,7 @@ DIAPOSITIVES: list[Diapositive] = [
             "Trois onglets, avec le nombre de mises à jour en attente — et jamais de redémarrage sans vous.\n"
             "\n"
             "•  Système (Ubuntu), en premier : l'état se lit sans mot de passe ; « Tout mettre à jour », « Sécurité seulement » ou « Actualiser l'index »\n"
-            "•  Applications (Docker) : « Vérifier les mises à jour » cherche une version plus récente de chaque application ; « Mettre à jour l'application » la télécharge puis la redémarre, sortie en direct\n"
+            "•  Applications (Docker) : « Vérifier les mises à jour » cherche une version plus récente de chaque application ; une carte par application, avec son bouton de mise à jour ; si elle réunit plusieurs logiciels, la carte se déplie pour les mettre à jour un par un\n"
             "•  Les applications épinglées sur une version précise sont signalées quand une nouvelle version existe, sans jamais être installées d'elles-mêmes\n"
             "•  Micrologiciels : le firmware du matériel (BIOS, disques…), via fwupd"
         ),

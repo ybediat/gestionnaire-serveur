@@ -34,17 +34,19 @@ import html
 import webbrowser
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMenu,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -56,14 +58,18 @@ from common_styles import (
     FONT_PT_CARTE,
     FONT_PT_SM,
     GAP,
+    GAP_MD,
     GAP_SM,
+    LISERE,
     PAD_XS,
+    RADIUS,
     apply_button_style_to_widget,
     apply_title_style_to_label,
     get_table_style,
 )
 from core import apt, fwupd
 from core.redemarrage import DESTINATION_REDEMARRAGE
+from core.texte import normaliser_comparaison
 from core.docker_api import extract_web_ports, parse_docker_ps
 from core.updates import (
     build_compose_pull_cmd,
@@ -91,7 +97,11 @@ from core.updates import (
     parse_index_digest,
     parse_latest_version,
     parse_local_images_state,
+    logiciels_stack,
+    parse_compose_images_par_service,
     parse_compose_services,
+    StackInfo,
+    base_a_tag_flottant,
     parse_runtime_image_ids,
     stack_update_status,
     statuts_par_image,
@@ -104,6 +114,8 @@ from ui.helpers import (
     BandeauEtat,
     CarteRepliable,
     DynamicTabWidget,
+    avatar_application,
+    etiquette,
     FlowLayout,
     StreamConsole,
     ZoneDefilante,
@@ -139,34 +151,30 @@ _STATUTS_AVEC_NUMERO = (
     "epingle_republiee",
 )
 
-_COL_ETAT, _COL_NOM, _COL_SERVICES, _COL_IMAGES, _COL_MAJ = range(5)
-_HEADERS = ["État", "Nom", "Services", "Images", "Mise à jour"]
-_ROLE_NAME = Qt.UserRole
-
-# Badge « MAJ ? » : (texte, couleur) selon le statut agrégé de la stack.
+# Pastille d'une application : (texte, niveau d'étiquette) selon le statut agrégé de la stack.
 _MAJ_BADGE = {
-    "maj_dispo": ("mise à jour disponible", COLORS["accent"]),
-    "recreation_requise": ("téléchargée · à redémarrer", COLORS["warning"]),
+    "maj_dispo": ("mise à jour disponible", "warning"),
+    "recreation_requise": ("téléchargée · à redémarrer", "warning"),
     # Images épinglées comparées à `:latest` : on n'accuse que sur preuve d'un
     # numéro de version plus grand (`core.updates.verdict_version_epinglee`).
-    "epingle_maj_dispo": ("épinglé · version plus récente disponible", COLORS["warning"]),
-    "epingle_correctif_dispo": ("épinglé · correctif disponible pour cette version", COLORS["warning"]),
-    "epingle_majeure_dispo": ("épinglé · nouvelle version majeure", COLORS["info"]),
-    "epingle_latest_differe": ("épinglé · version plus récente au numéro inconnu", COLORS["text_light"]),
-    "epingle_republiee": ("épinglé · même version (republiée)", COLORS["success"]),
-    "epingle_a_jour": ("épinglé · dernière version", COLORS["success"]),
+    "epingle_maj_dispo": ("épinglé · version plus récente disponible", "warning"),
+    "epingle_correctif_dispo": ("épinglé · correctif disponible pour cette version", "warning"),
+    "epingle_majeure_dispo": ("épinglé · nouvelle version majeure", "info"),
+    "epingle_latest_differe": ("épinglé · version plus récente au numéro inconnu", ""),
+    "epingle_republiee": ("épinglé · même version (republiée)", "ok"),
+    "epingle_a_jour": ("épinglé · dernière version", "ok"),
     # Raisons distinctes d'une comparaison qui n'a pas eu lieu (le tag
     # `latest` visé est rappelé dans l'infobulle).
-    "epingle_non_verifie": ("épinglé · pas encore vérifié", COLORS["warning"]),
-    "epingle_sans_latest": ("épinglé · rien à comparer, à vérifier soi-même", COLORS["warning"]),
-    "epingle_quota": ("épinglé · Docker Hub a limité les requêtes, réessayer plus tard", COLORS["text_light"]),
-    "epingle_echec": ("épinglé · site des images injoignable, réessayer plus tard", COLORS["text_light"]),
-    "epingle_absent_local": ("épinglé · image pas présente sur le serveur", COLORS["text_light"]),
-    "a_jour": ("à jour", COLORS["success"]),
+    "epingle_non_verifie": ("épinglé · pas encore vérifié", "warning"),
+    "epingle_sans_latest": ("épinglé · rien à comparer, à vérifier soi-même", "warning"),
+    "epingle_quota": ("épinglé · Docker Hub a limité les requêtes, réessayer plus tard", ""),
+    "epingle_echec": ("épinglé · site des images injoignable, réessayer plus tard", ""),
+    "epingle_absent_local": ("épinglé · image pas présente sur le serveur", ""),
+    "a_jour": ("à jour", "ok"),
     # Tag qui n'est pas un numéro de version (`java25`, `alpine`) : personne
     # ne peut le surveiller, ni le registre ni la comparaison à `:latest`.
-    "non_suivi": ("épinglé — à vérifier soi-même", COLORS["warning"]),
-    "inconnu": ("?", COLORS["text_light"]),
+    "non_suivi": ("épinglé — à vérifier soi-même", "warning"),
+    "inconnu": ("impossible à vérifier", ""),
 }
 
 # Cadre « Système » (brique 22).
@@ -200,6 +208,214 @@ _STATUTS_A_JOUR = ("a_jour", "epingle_a_jour", "epingle_republiee")
 _STATUTS_A_FAIRE = (
     "maj_dispo", "recreation_requise", "epingle_maj_dispo", "epingle_correctif_dispo",
 )
+
+
+# Avertissements sur les bases de données, repris dans la confirmation.
+_AVIS_BASE_FLOTTANTE = (
+    "Base sans numéro de version : la mise à jour peut changer de version majeure "
+    "et rendre ses données illisibles. Sauvegardez-les d'abord."
+)
+_AVIS_BASE_MAJEURE = (
+    "Ne changez pas de version majeure d'une base sans migrer ses données."
+)
+
+
+def _lien_etat(actif: bool, feminin: bool) -> QLabel:
+    """« ● en cours » ou « ○ arrêté(e) »."""
+    arret = "○ arrêtée" if feminin else "○ arrêté"
+    etat = QLabel("● en cours" if actif else arret)
+    etat.setStyleSheet(
+        f"color:{COLORS['success_log' if actif else 'text_light']}; "
+        f"font-size:{FONT_PT_SM}px; border:none;"
+    )
+    return etat
+
+
+def _pastille_maj(texte: str, niveau: str, bulle: str) -> QLabel:
+    """Pastille d'état de mise à jour.
+
+    Un libellé court tient sur une ligne, ajusté au texte. Un long prend toute
+    la largeur : un retour à la ligne dans une pastille ajustée coupait son texte.
+    """
+    pastille = etiquette(texte[0].upper() + texte[1:], niveau)
+    pastille.setToolTip(bulle)
+    if len(texte) > 60:
+        pastille.setWordWrap(True)
+        # `etiquette()` fige la taille : il faut la libérer pour que le texte
+        # sur plusieurs lignes ne soit pas rogné.
+        pastille.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+    return pastille
+
+
+def _texte_secondaire(texte: str) -> QLabel:
+    lab = QLabel(texte)
+    lab.setWordWrap(True)
+    lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    lab.setStyleSheet(
+        f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px; border:none;"
+    )
+    return lab
+
+
+def _avis_base(logiciel, niveau: str) -> str:
+    """Avertissement à afficher pour une base de données, "" sinon."""
+    if base_a_tag_flottant(logiciel.image):
+        return _AVIS_BASE_FLOTTANTE
+    if logiciel.role == "base de données" and niveau == "info":
+        return _AVIS_BASE_MAJEURE
+    return ""
+
+
+class _LigneApplication(QFrame):
+    """Carte d'une application : avatar, nom, état et bouton.
+
+    Une application faite de plusieurs logiciels se déplie : une ligne par
+    logiciel (rôle, version, état, bouton pour lui seul). Le bouton de la carte
+    les met tous à jour.
+    """
+
+    demande = Signal(str, str)     # (nom de l'application, service ou "" pour tout)
+    depliee = Signal(str, bool)    # (nom, dépliée ?) — retenu d'un rendu à l'autre
+
+    def __init__(self, stack, texte: str, niveau: str, bulle: str, a_faire: bool,
+                 logiciels=(), ouverte: bool = False, avis: str = "",
+                 risque: bool = False, parent=None):
+        """`logiciels` : tuples (LogicielStack, texte, niveau, bulle, a_faire)."""
+        super().__init__(parent)
+        self.setObjectName("ligneApplication")
+        lisere = COLORS["warning"] if a_faire else COLORS["border"]
+        self.setStyleSheet(
+            f"QFrame#ligneApplication {{ background:{COLORS['card_bg']}; "
+            f"border:1px solid {COLORS['border']}; "
+            f"border-left:{LISERE}px solid {lisere}; border-radius:{RADIUS}px; }}"
+        )
+        self.boutons: list[QPushButton] = []
+        self._nom = stack.name
+        self._nombre = len(logiciels)
+        boite = QVBoxLayout(self)
+        boite.setContentsMargins(GAP_MD, GAP_SM, GAP_MD, GAP_SM)
+        boite.setSpacing(GAP_SM)
+        rangee = QHBoxLayout()
+        rangee.setSpacing(GAP_MD)
+        boite.addLayout(rangee)
+
+        avatar = QLabel()
+        avatar.setPixmap(avatar_application(stack.name, 40, self.devicePixelRatioF()))
+        avatar.setStyleSheet("border:none; background:transparent;")
+        rangee.addWidget(avatar, 0, Qt.AlignVCenter)
+
+        textes = QVBoxLayout()
+        textes.setSpacing(PAD_XS)
+        titre = QHBoxLayout()
+        titre.setSpacing(GAP_SM)
+        nom = QLabel(stack.name)
+        nom.setStyleSheet(f"font-size:{FONT_PT_CARTE}px; font-weight:600; border:none;")
+        titre.addWidget(nom)
+        titre.addWidget(_lien_etat(stack.running, feminin=True))
+        titre.addStretch(1)
+        textes.addLayout(titre)
+        if not logiciels:
+            textes.addWidget(_texte_secondaire(" · ".join(stack.images) or "—"))
+        if texte:
+            pastille = _pastille_maj(texte, niveau, bulle)
+            textes.addWidget(
+                pastille, 0, Qt.Alignment() if pastille.wordWrap() else Qt.AlignLeft
+            )
+        if avis:
+            textes.addWidget(_texte_secondaire(avis))
+        rangee.addLayout(textes, 1)
+
+        if logiciels:
+            self.bascule = QPushButton()
+            apply_button_style_to_widget(self.bascule, "subtle")
+            self.bascule.setCheckable(True)
+            self.bascule.setCursor(Qt.PointingHandCursor)
+            rangee.addWidget(self.bascule, 0, Qt.AlignVCenter)
+
+        self.bouton = self._bouton(
+            "Tout mettre à jour" if logiciels else "Mettre à jour",
+            a_faire and not risque, ""
+        )
+        rangee.addWidget(self.bouton, 0, Qt.AlignVCenter)
+
+        if not logiciels:
+            return
+        self._detail = QWidget()
+        lignes = QVBoxLayout(self._detail)
+        lignes.setContentsMargins(0, 0, 0, 0)
+        lignes.setSpacing(0)
+        for logiciel, txt, niv, info, maj in logiciels:
+            lignes.addWidget(self._ligne_logiciel(logiciel, txt, niv, info, maj))
+        boite.addWidget(self._detail)
+        self.bascule.setChecked(ouverte)
+        self._appliquer_bascule(ouverte)
+        self.bascule.toggled.connect(self._appliquer_bascule)
+        self.bascule.clicked.connect(
+            lambda etat: self.depliee.emit(self._nom, etat)
+        )
+
+    def _bouton(self, texte: str, en_avant: bool, service: str) -> QPushButton:
+        bouton = QPushButton(texte)
+        apply_button_style_to_widget(bouton, "success" if en_avant else "secondary")
+        bouton.clicked.connect(lambda: self.demande.emit(self._nom, service))
+        # Plusieurs boutons au même libellé : l'infobulle et le nom lu par un
+        # lecteur d'écran disent lequel.
+        cible = f"le logiciel « {service} » de " if service else ""
+        libelle = f"Mettre à jour {cible}« {self._nom} »"
+        bouton.setToolTip(libelle)
+        bouton.setAccessibleName(libelle)
+        bouton.setProperty("cible", f"{self._nom}/{service}")
+        self.boutons.append(bouton)
+        return bouton
+
+    def _ligne_logiciel(self, logiciel, texte, niveau, bulle, a_faire) -> QWidget:
+        ligne = QFrame()
+        ligne.setObjectName("ligneLogiciel")
+        ligne.setStyleSheet(
+            f"QFrame#ligneLogiciel {{ border:none; "
+            f"border-top:1px solid {COLORS['border']}; }}"
+        )
+        rangee = QHBoxLayout(ligne)
+        # Aligné sous le nom de l'application (largeur de l'avatar + écart).
+        rangee.setContentsMargins(40 + GAP_MD, GAP_SM, 0, GAP_SM)
+        rangee.setSpacing(GAP_MD)
+        textes = QVBoxLayout()
+        textes.setSpacing(PAD_XS)
+        titre = QHBoxLayout()
+        titre.setSpacing(GAP_SM)
+        nom = QLabel(logiciel.service)
+        nom.setStyleSheet("font-weight:600; border:none;")
+        titre.addWidget(nom)
+        if logiciel.role:
+            titre.addWidget(_texte_secondaire(logiciel.role))
+        titre.addWidget(_lien_etat(logiciel.running, feminin=False))
+        titre.addStretch(1)
+        textes.addLayout(titre)
+        textes.addWidget(_texte_secondaire(logiciel.image or "—"))
+        if texte:
+            pastille = _pastille_maj(texte, niveau, bulle)
+            textes.addWidget(
+                pastille, 0, Qt.Alignment() if pastille.wordWrap() else Qt.AlignLeft
+            )
+        flottante = base_a_tag_flottant(logiciel.image)
+        avis = _avis_base(logiciel, niveau)
+        if avis:
+            textes.addWidget(_texte_secondaire(avis))
+        rangee.addLayout(textes, 1)
+        rangee.addWidget(
+            self._bouton("Mettre à jour", a_faire and not flottante, logiciel.service),
+            0, Qt.AlignVCenter
+        )
+        return ligne
+
+    def _appliquer_bascule(self, ouverte: bool) -> None:
+        fleche = "▾" if ouverte else "▸"
+        self.bascule.setText(f"{fleche} {self._nombre} logiciels")
+        self._detail.setVisible(ouverte)
+
+    def definir_actif(self, actif: bool) -> None:
+        for bouton in self.boutons:
+            bouton.setEnabled(actif)
 
 
 class UpdatesPage(QWidget):
@@ -475,36 +691,16 @@ class UpdatesPage(QWidget):
         self._buildx_btn.setVisible(False)
         layout.addLayout(self._buildx_bar)
 
-        # Action juste au-dessus du tableau qu'elle concerne.
-        actions_holder = QWidget()
-        actions = QHBoxLayout(actions_holder)
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(GAP_SM)
-        self._update_btn = QPushButton("Mettre à jour l'application")
-        apply_button_style_to_widget(self._update_btn, "success")
-        self._update_btn.clicked.connect(self._update_selected)
-        actions.addWidget(self._update_btn, 0, Qt.AlignLeft | Qt.AlignVCenter)
-        hint = QLabel("Sélectionnez une application · clic droit pour un seul service.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet(f"color:{COLORS['text_light']};")
-        actions.addWidget(hint, 1)
-        layout.addWidget(actions_holder)
-
-        # Tableau des stacks.
-        self._tree = QTreeWidget()
-        self._tree.setColumnCount(len(_HEADERS))
-        self._tree.setHeaderLabels(_HEADERS)
-        self._tree.setStyleSheet(get_table_style())
-        self._tree.setRootIsDecorated(False)
-        self._tree.setSelectionMode(QAbstractItemView.SingleSelection)
-        self._tree.setContextMenuPolicy(Qt.CustomContextMenu)
-        self._tree.customContextMenuRequested.connect(self._show_context_menu)
-        self._tree.itemSelectionChanged.connect(self._update_actions_enabled)
-        header = self._tree.header()
-        header.setSectionResizeMode(_COL_SERVICES, QHeaderView.Stretch)
-        header.setSectionResizeMode(_COL_IMAGES, QHeaderView.Stretch)
-        self._tree.setMinimumHeight(200)
-        layout.addWidget(self._tree)
+        # Une carte par application, chacune avec son propre bouton : plus
+        # besoin de sélectionner une ligne avant d'agir.
+        liste = QWidget()
+        self._liste = QVBoxLayout(liste)
+        self._liste.setContentsMargins(0, 0, 0, 0)
+        self._liste.setSpacing(GAP_SM)
+        self._lignes: list[_LigneApplication] = []
+        # Cartes dépliées ou repliées à la main : gardé d'un rendu à l'autre.
+        self._depliees: dict[str, bool] = {}
+        layout.addWidget(liste)
 
         # Console de la mise à jour (pull + up -d).
         self._console = StreamConsole()
@@ -871,6 +1067,7 @@ class UpdatesPage(QWidget):
             services, images = parse_compose_services(result.stdout)
             stack.services = services
             stack.images = images
+            stack.images_services = parse_compose_images_par_service(result.stdout)
         self._enrichir_stack_suivante(generation)
 
     def _finaliser_inventaire(self):
@@ -915,26 +1112,31 @@ class UpdatesPage(QWidget):
         webbrowser.open(f"http://localhost:{local_port}")
 
     def _rebuild_tree(self):
-        selected = self._selected_stack_name()
-        self._tree.clear()
+        """Reconstruit les cartes : les applications à mettre à jour en tête."""
+        # Le bouton qui a le focus clavier le retrouve après reconstruction.
+        courant = QApplication.focusWidget()
+        focus = next(
+            (b.property("cible") for l in self._lignes for b in l.boutons
+             if b is courant), None,
+        )
+        for ligne in self._lignes:
+            self._liste.removeWidget(ligne)
+            ligne.hide()
+            ligne.deleteLater()
+        self._lignes = []
+
+        verifie = bool(self._digest_cache)
         a_faire = 0
         a_jour = 0
+        cartes = []
         for stack in self._stacks:
-            item = QTreeWidgetItem(self._tree)
-            if stack.running:
-                item.setText(_COL_ETAT, "● en cours")
-                item.setForeground(_COL_ETAT, QBrush(QColor(COLORS["success"])))
-            else:
-                item.setText(_COL_ETAT, "○ arrêtée")
-                item.setForeground(_COL_ETAT, QBrush(QColor(COLORS["text_light"])))
-            item.setText(_COL_NOM, stack.name)
-            item.setText(_COL_SERVICES, ", ".join(stack.services) or "—")
-            item.setText(_COL_IMAGES, ", ".join(stack.images) or "—")
-
             status = stack_update_status(stack, self._digest_cache)
             a_faire += status in _STATUTS_A_FAIRE
             a_jour += status in _STATUTS_A_JOUR
-            text, color = _MAJ_BADGE.get(status, _MAJ_BADGE["inconnu"])
+            text, niveau = _MAJ_BADGE.get(status, _MAJ_BADGE["inconnu"])
+            # Rien de vérifié : huit pastilles « inconnu » ne diraient rien.
+            if status == "inconnu" and not verifie:
+                text = ""
             # La sonde « majeur suivant » (core.updates.image_majeur_suivant)
             # est purement informative : elle ne prend le pas sur rien, elle
             # s'ajoute seulement quand le tag courant est déjà à jour — sinon
@@ -943,35 +1145,60 @@ class UpdatesPage(QWidget):
                 self._digest_cache_majeure.get(img) for img in stack.images
             ):
                 text = f"{text} · version majeure suivante disponible"
-                color = COLORS["info"]
-            # Quelles images ? Nommées dans le badge quand la stack en a
+                niveau = "info"
+            # Quelles images ? Nommées dans la pastille quand la stack en a
             # plusieurs ; le détail complet va dans l'infobulle.
             couples = statuts_par_image(stack, self._digest_cache)
-            # Le badge reste court (13 pouces) : les images ne sont nommées
-            # que si la stack en a plusieurs, le numéro va dans l'infobulle.
-            if status in _STATUTS_NOMMES:
+            services = logiciels_stack(stack)
+            logiciels = []
+            if len(services) > 1:
+                logiciels = [self._etat_logiciel(stack, l, verifie) for l in services]
+                concernes = [l for l, *_reste, maj in logiciels if maj]
+                nombre = len(concernes)
+                if nombre:
+                    images = len({l.image for l in concernes})
+                    pluriel = "s" if images > 1 else ""
+                    # Une image partagée par deux services : une seule mise à
+                    # jour, qui concerne les deux.
+                    text = (
+                        f"{images} mise{pluriel} à jour, {nombre} logiciels concernés"
+                        if images < nombre else
+                        f"{nombre} mise{pluriel} à jour sur {len(logiciels)} logiciels"
+                    )
+                    niveau = "warning"
+            elif status in _STATUTS_NOMMES:
                 concernees = [img for img, s in couples if s == status]
                 if len(stack.images) > 1 and concernees:
                     text = f"{text} : {', '.join(concernees)}"
-            if couples:
-                lignes_tooltip: list[str] = []
-                for img, s in couples:
-                    lib = _MAJ_BADGE.get(s, _MAJ_BADGE["inconnu"])[0]
-                    if s in _STATUTS_AVEC_NUMERO and img in self._pinned_latest_version:
-                        lib = f"{lib} (dernière : {self._pinned_latest_version[img]})"
-                    elif s in _STATUTS_AVEC_CIBLE and (cible := image_tag_latest_cible(img)):
-                        lib = f"{lib} (version comparée : {cible})"
-                    lignes_tooltip.append(f"{img} — {lib}")
-                item.setToolTip(_COL_MAJ, "\n".join(lignes_tooltip))
-            item.setText(_COL_MAJ, text)
-            item.setForeground(_COL_MAJ, QBrush(QColor(color)))
-            if status == "maj_dispo":
-                font = item.font(_COL_MAJ)
-                font.setBold(True)
-                item.setFont(_COL_MAJ, font)
+            bulle = "\n".join(
+                f"{img} — {self._libelle_image(img, s)}" for img, s in couples
+            )
+            cartes.append((
+                status not in _STATUTS_A_FAIRE, normaliser_comparaison(stack.name), stack,
+                text, niveau, bulle if verifie else "", logiciels,
+                _avis_base(services[0], niveau) if len(services) == 1 else "",
+                any(base_a_tag_flottant(l.image) for l in services),
+            ))
 
-            item.setData(_COL_NOM, _ROLE_NAME, stack.name)
-        hauteur_selon_lignes(self._tree, lignes_max=12)
+        for calme, _cle, stack, text, niveau, bulle, logiciels, avis, risque in sorted(
+            cartes, key=lambda c: c[:2]
+        ):
+            ligne = _LigneApplication(
+                stack, text, niveau, bulle, a_faire=not calme, logiciels=logiciels,
+                ouverte=self._depliees.get(stack.name, not calme),
+                avis=avis, risque=risque,
+            )
+            ligne.demande.connect(self._maj_demandee)
+            ligne.depliee.connect(self._depliees.__setitem__)
+            self._liste.addWidget(ligne)
+            self._lignes.append(ligne)
+
+        if focus:
+            for ligne in self._lignes:
+                for bouton in ligne.boutons:
+                    if bouton.property("cible") == focus:
+                        bouton.setFocus()
+
         self._compter_onglet("docker", a_faire)
         if a_faire:
             niveau = "warning"
@@ -980,9 +1207,31 @@ class UpdatesPage(QWidget):
         else:
             niveau = ""
         self._docker_bandeau.definir_niveau(niveau)
-        if selected:
-            self._reselect(selected)
         self._update_actions_enabled()
+
+    def _libelle_image(self, image: str, statut: str) -> str:
+        """Statut d'une image, avec le numéro ou le tag comparé quand il aide."""
+        lib = _MAJ_BADGE.get(statut, _MAJ_BADGE["inconnu"])[0]
+        if statut in _STATUTS_AVEC_NUMERO and image in self._pinned_latest_version:
+            return f"{lib} (dernière : {self._pinned_latest_version[image]})"
+        if statut in _STATUTS_AVEC_CIBLE and (cible := image_tag_latest_cible(image)):
+            return f"{lib} (version comparée : {cible})"
+        return lib
+
+    def _etat_logiciel(self, stack, logiciel, verifie: bool):
+        """(logiciel, texte, niveau, bulle, à mettre à jour) pour sa ligne."""
+        seul = StackInfo(stack.name, "", "", images=[logiciel.image] if logiciel.image else [])
+        statut = stack_update_status(seul, self._digest_cache)
+        texte, niveau = _MAJ_BADGE.get(statut, _MAJ_BADGE["inconnu"])
+        if statut == "inconnu" and (not verifie or not logiciel.image):
+            texte = ""
+        if statut in ("a_jour", "epingle_a_jour") and self._digest_cache_majeure.get(
+            logiciel.image
+        ):
+            texte = f"{texte} · version majeure suivante disponible"
+            niveau = "info"
+        bulle = self._libelle_image(logiciel.image, statut) if verifie else ""
+        return logiciel, texte, niveau, bulle, statut in _STATUTS_A_FAIRE
 
     def _update_summary(self):
         total = len(self._stacks)
@@ -993,62 +1242,19 @@ class UpdatesPage(QWidget):
             f"{actives} en cours · {arretees} arrêtée{'s' if arretees > 1 else ''}"
         )
 
-    # ------------------------------------------------- sélection / navigation
-    def _selected_stack_name(self):
-        items = self._tree.selectedItems()
-        if not items:
-            return None
-        return items[0].data(_COL_NOM, _ROLE_NAME)
+    # ------------------------------------------------------------- les cartes
+    def _update_actions_enabled(self):
+        libre = not self._operation_active()
+        for ligne in self._lignes:
+            ligne.definir_actif(libre)
 
-    def _selected_stack(self):
-        name = self._selected_stack_name()
-        if name is None:
-            return None
+    def _maj_demandee(self, name: str, service: str):
         for stack in self._stacks:
             if stack.name == name:
-                return stack
-        return None
-
-    def _reselect(self, name: str):
-        for i in range(self._tree.topLevelItemCount()):
-            item = self._tree.topLevelItem(i)
-            if item.data(_COL_NOM, _ROLE_NAME) == name:
-                self._tree.setCurrentItem(item)
+                self._update_stack(stack, service)
                 return
 
-    def _update_actions_enabled(self):
-        self._update_btn.setEnabled(
-            self._selected_stack() is not None and not self._operation_active()
-        )
-
-    def _show_context_menu(self, pos):
-        item = self._tree.itemAt(pos)
-        if item is None:
-            return
-        self._tree.setCurrentItem(item)
-        stack = self._selected_stack()
-        if stack is None or self._operation_active():
-            return
-        menu = QMenu(self._tree)
-        menu.addAction(
-            f"Mettre à jour l'application « {stack.name} »",
-            lambda: self._update_stack(stack),
-        )
-        if stack.services:
-            submenu = menu.addMenu("Mettre à jour un service")
-            for service in stack.services:
-                submenu.addAction(
-                    service,
-                    lambda checked=False, s=service: self._update_stack(stack, s),
-                )
-        menu.exec(self._tree.viewport().mapToGlobal(pos))
-
     # ------------------------------------------------------- mise à jour
-    def _update_selected(self):
-        stack = self._selected_stack()
-        if stack is not None:
-            self._update_stack(stack)
-
     def _update_stack(self, stack, service: str = ""):
         if self._operation_active() or not self._require_connected():
             return
@@ -1069,6 +1275,22 @@ class UpdatesPage(QWidget):
 
         preview_lines: list[str] = []
         note = self._update_note(stack.name)
+        # `up -d` démarre ce qui était arrêté : le dire avant.
+        arretes = [
+            l.service for l in logiciels_stack(stack)
+            if not l.running and (not service or l.service == service)
+        ]
+        if arretes:
+            note = "\n".join(filter(None, (
+                note, f"Sera aussi démarré (arrêté pour l'instant) : {', '.join(arretes)}."
+            )))
+        for logiciel in logiciels_stack(stack):
+            if service and logiciel.service != service:
+                continue
+            majeure = self._digest_cache_majeure.get(logiciel.image)
+            avis = _avis_base(logiciel, "info" if majeure else "")
+            if avis:
+                note = "\n".join(filter(None, (note, f"{logiciel.service} : {avis}")))
         if note:
             preview_lines += [f"# {line}" for line in note.splitlines()]
             preview_lines.append("")
@@ -2370,7 +2592,8 @@ class UpdatesPage(QWidget):
         if enabled:
             self._update_actions_enabled()
         else:
-            self._update_btn.setEnabled(False)
+            for ligne in self._lignes:
+                ligne.definir_actif(False)
 
     def _require_connected(self) -> bool:
         if self._ssh.is_connected():

@@ -17,10 +17,15 @@ class _Canal:
 
     def __init__(self):
         self.envoyes, self.ferme = [], False
+        self.closed = False
+        self.obeit = True           # False : sshd ignore la demande (root)
         self.transport = self
 
     def _send_user_message(self, message):
         self.envoyes.append(message.asbytes())
+
+    def exit_status_ready(self):
+        return self.obeit and bool(self.envoyes)
 
     def close(self):
         self.ferme = True
@@ -82,6 +87,7 @@ def test_refus_du_serveur_explique_et_marque_non_envoye(lignes):
     ("cat /proc/uptime", True, True),
     ("docker compose up -d", False, False),
     ("docker ps; rm fichier", False, False),
+    ("docker ps\ndocker rm web", False, False),
 ])
 def test_delai_depasse_n_arrete_que_les_lectures(lignes, cmd, auto, tuee):
     client = _Client()
@@ -93,6 +99,33 @@ def test_delai_depasse_n_arrete_que_les_lectures(lignes, cmd, auto, tuee):
     assert service._commandes_abandonnees == ([] if tuee else [cmd])
     if tuee:
         assert b"signal" in canal.envoyes[0] and b"KILL" in canal.envoyes[0]
+
+
+def test_arret_refuse_par_le_serveur_compte_la_place_comme_perdue(lignes, monkeypatch):
+    """Connexion root : sshd ignore la demande d'arrêt sans le dire."""
+    client = _Client()
+    client.sortie.channel.obeit = False
+    monkeypatch.setattr(cs._tuer_commande, "__defaults__", (0.0,))
+    service = _service(client)
+    resultat = service.run("docker ps", timeout=1)
+    assert resultat.stderr == cs.message_delai_depasse(1)
+    assert service._commandes_abandonnees == ["docker ps"]
+    assert len(service._file._penalites) == 1
+
+
+def test_en_root_seules_les_lectures_sont_bornees(lignes, monkeypatch):
+    service, envoyees = _service(_Client()), []
+    service._est_root = True
+
+    def ouvrir(_client, cmd, _timeout):
+        envoyees.append(cmd)
+        raise OSError("arrêt du test")
+
+    monkeypatch.setattr(service, "_ouvrir_commande", ouvrir)
+    service.run("echo 'a b'", timeout=60, auto=True)
+    service.run("docker compose up -d")
+    assert envoyees[0].startswith('timeout -s KILL 300 "$SHELL" -c ')
+    assert envoyees[1] == "docker compose up -d"
 
 
 # ------------------------------------------------ enregistrement de l'état

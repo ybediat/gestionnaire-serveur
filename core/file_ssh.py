@@ -22,6 +22,9 @@ MAX_LONG = 6        # laisse toujours 3 places aux commandes
 # Une commande abandonnée, ou un refus du serveur, retire une place pendant ce
 # temps : on ne sait pas quand elle se libère vraiment là-bas.
 DUREE_PENALITE = 600.0
+# Au-delà, les lectures automatiques s'arrêteraient et l'affichage se figerait
+# sans un mot : mieux vaut essayer et montrer le refus du serveur.
+MAX_PENALITES = 4
 
 
 class Demande:
@@ -100,6 +103,7 @@ class FileSsh:
         """Une place est sans doute prise sur le serveur sans qu'on la tienne."""
         with self._verrou:
             self._penalites.append(self._horloge() + DUREE_PENALITE)
+            del self._penalites[:-MAX_PENALITES]     # garde les plus récentes
 
     def oublier_penalites(self) -> None:
         """Connexion neuve : toutes les places du serveur sont libres."""

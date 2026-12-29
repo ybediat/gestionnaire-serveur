@@ -46,10 +46,13 @@ def test_places_perdues_puis_retrouvees():
     file = fs.FileSsh(horloge=lambda: heure[0])
     for _ in range(fs.PLACES):
         file.penaliser()
-    assert _occuper(file, fs.AUTO, 1) == 0
-    assert _occuper(file, fs.GESTE, 3) == 2      # jamais bloqué tout à fait
+    # Plafonnées : les sondages ralentissent, sans jamais s'arrêter.
+    assert len(file._penalites) == fs.MAX_PENALITES
+    assert _occuper(file, fs.AUTO, 1) == 1
+    _occuper(file, fs.LONG, fs.MAX_LONG)
+    assert _occuper(file, fs.GESTE, 3) == 1      # jamais bloqué tout à fait
     file.oublier_penalites()                     # connexion neuve
-    assert len(file._occupees) == 4 and file.en_attente() == 0
+    assert len(file._occupees) == 9 and file.en_attente() == 1
     file.penaliser()
     heure[0] = fs.DUREE_PENALITE + 1
     file.demander(fs.GESTE, lambda: None)
@@ -145,8 +148,24 @@ def test_lecture_en_attente_rejointe_par_un_clic_passe_devant(service):
               for _ in range(fs.MAX_COMMANDES)]
     _demander(service, "docker ps")
     _demander(service, "docker ps", auto=False)
-    assert service._lectures["docker ps"].demande.genre == fs.GESTE
+    assert service._lectures["docker ps", 60].demande.genre == fs.GESTE
     service.feu.set()
     service._file.rendre(prises[0])
     _attendre(lambda: len(service.recus) == 2)
     assert service.lancees == ["docker ps"]
+
+
+def test_lecture_qui_plante_repond_quand_meme(service, monkeypatch):
+    def planter(*_a):
+        raise RuntimeError("imprévu")
+
+    monkeypatch.setattr(service, "_executer_commande", planter)
+    _demander(service, "df")
+    _attendre(lambda: len(service.recus) == 1)
+    assert service.recus[0].exit_code == -1
+    assert service._lectures == {} and service._file._occupees == []
+
+
+def test_commande_demandee_sans_connexion_ne_part_pas_sur_la_suivante(service):
+    resultat = service.run("docker stop web", _client_vise=None)
+    assert resultat.exit_code == -1 and service.lancees == []

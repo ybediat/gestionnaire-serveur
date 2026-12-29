@@ -64,7 +64,7 @@ _WATCHDOG_INTERVAL_MS = 20_000
 # Fils du pool Qt. Une commande n'en prend un qu'une fois sa place obtenue dans
 # la file (`core/file_ssh.py`) ; le défaut (nombre de cœurs) laisserait quand
 # même un clic derrière quatre longues commandes sur un petit PC.
-_FILS_POOL = 16
+_FILS_POOL = 32
 
 # Reconnexion automatique après une coupure subie. Au plus `_MAX_COUPURES_AUTO`
 # coupures rattrapées par période (voir `reconnexion_auto_permise`), et pour
@@ -1194,7 +1194,7 @@ MSG_TROP_DE_COMMANDES = (
     "puis reconnectez-vous.")
 
 # Lectures Docker sans aucun effet : les interrompre est sans risque.
-_RE_LECTURE_DOCKER = re.compile(r"^docker (?:stats|ps|inspect|images|version|info)\b[^;&|<>`$]*$")
+_RE_LECTURE_DOCKER = re.compile(r"^docker (?:stats|ps|inspect|images|version|info)\b[^;&|<>`$\r\n]*$")
 
 
 def est_refus_session(exc: Exception) -> bool:
@@ -1213,8 +1213,18 @@ def texte_erreur_canal(exc: Exception) -> str:
     return str(exc) or type(exc).__name__
 
 
-def _tuer_commande(canal) -> bool:
-    """Arrête sur le serveur la commande de `canal`. False si c'est impossible.
+def _borner_pour_root(cmd: str, timeout) -> str:
+    """Lecture lancée en root : `timeout` l'arrête là-bas si elle se bloque.
+
+    sshd refuse la demande « signal » aux connexions root (voir
+    `_tuer_commande`). La limite est large, car elle porte sur la durée totale
+    et non sur le silence. Même shell que d'habitude, choisi par sshd.
+    """
+    return f'timeout -s KILL {int(timeout) * 5} "$SHELL" -c {shlex.quote(cmd)}'
+
+
+def _tuer_commande(canal, attente: float = 2.0) -> bool:
+    """Arrête sur le serveur la commande de `canal`. True si c'est confirmé.
 
     Fermer le canal ne suffit pas : sans terminal, sshd garde la place occupée
     tant que le programme vit. Paramiko n'expose pas la demande « signal » du
@@ -1228,10 +1238,21 @@ def _tuer_commande(canal) -> bool:
         message.add_boolean(False)
         message.add_string("KILL")
         canal.transport._send_user_message(message)
-        canal.close()
+        # Un refus ne se voit pas (en root, sshd l'écrit seulement chez lui) :
+        # seule la fin de la commande prouve que la place est libre.
+        fin = time.monotonic() + attente
+        while not (canal.exit_status_ready() or canal.closed):
+            if time.monotonic() >= fin:
+                return False
+            time.sleep(0.05)
         return True
     except Exception:  # noqa: BLE001 — connexion morte : plus rien à libérer
         return False
+    finally:
+        try:
+            canal.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def est_echec_reseau(exc: Exception) -> bool:
@@ -1255,6 +1276,11 @@ def est_echec_auth(exc: Exception) -> bool:
     silence, sans jamais rouvrir la saisie).
     """
     return isinstance(exc, paramiko.AuthenticationException)
+
+
+# Valeur par défaut de `SshService.run(_client_vise=…)` : aucune connexion
+# imposée (appel direct depuis un worker).
+_TOUT_CLIENT = object()
 
 
 class SshService(QObject):
@@ -1680,8 +1706,13 @@ class SshService(QObject):
 
     # ------------------------------------------------------------ exécution
     def run(self, cmd, timeout=60, input_data=None, resume=None,
-            auto=False) -> CommandResult:
+            auto=False, _client_vise=_TOUT_CLIENT) -> CommandResult:
         """BLOQUANT — à n'appeler QUE depuis un worker. Trace dans le journal.
+
+        `_client_vise` (posé par `run_async`, 29/12/2026) : la connexion en
+        place au moment de la mise en file. Si elle a changé quand le travail
+        démarre (changement de serveur puis connexion aussitôt), la commande
+        n'est pas envoyée : elle visait l'ancien serveur.
 
         `input_data` (str|bytes) est écrit sur l'entrée standard de la commande
         puis l'écriture est close : sert à passer un secret (passphrase LUKS via
@@ -1708,6 +1739,15 @@ class SshService(QObject):
             if auto:
                 journal.cmd(ligne_cmd)
             journal.err(f"↳ échec (non connecté) en {result.duration:.2f} s")
+            return result
+        if _client_vise is not _TOUT_CLIENT and _client_vise is not client:
+            # Mise en file sous une autre connexion (l'ancien serveur, ou aucune) :
+            # elle ne doit pas partir sur celle-ci. Pas de perte à signaler.
+            result = CommandResult(-1, "", "connexion au serveur changée",
+                                   time.monotonic() - start)
+            if auto:
+                journal.cmd(ligne_cmd)
+            journal.err("↳ non exécutée : la connexion a changé entre-temps")
             return result
         # Attend sa place avant d'ouvrir un canal : les commandes en rafale font
         # la queue au lieu d'être refusées par sshd.
@@ -1756,7 +1796,10 @@ class SshService(QObject):
         self._commandes_en_cours[jeton] = resume or cmd
         stdout = None
         try:
-            stdin, stdout, stderr = self._ouvrir_commande(client, cmd, timeout)
+            envoyee = cmd
+            if self._est_root is True and self._est_lecture(cmd, auto):
+                envoyee = _borner_pour_root(cmd, timeout)
+            stdin, stdout, stderr = self._ouvrir_commande(client, envoyee, timeout)
             if input_data is not None:
                 payload = input_data.encode("utf-8") if isinstance(input_data, str) else input_data
                 try:
@@ -1844,8 +1887,10 @@ class SshService(QObject):
             try:
                 return ouvrir()
             except paramiko.ChannelException:
-                if pause == 0.3:
-                    self._file.penaliser()   # une fois par commande refusée
+                # Au second refus seulement : le serveur libère parfois une
+                # place un instant après nous. Une fois par commande refusée.
+                if pause == 1.0:
+                    self._file.penaliser()
                 if pause is None or self._est_mort(client):
                     raise
                 time.sleep(pause)   # worker : jamais le thread UI
@@ -1863,19 +1908,21 @@ class SshService(QObject):
         client = self._client
         if client is None or not self._connected:
             def non_connecte():
-                result = self.run(cmd, timeout, input_data, resume, auto)
+                result = self.run(cmd, timeout, input_data, resume, auto,
+                                  _client_vise=client)
                 self._async_ready.emit(on_done, result)
 
             self._pool.start(_Runnable(non_connecte))
             return
 
         lecture = None
+        cle = (cmd, timeout)    # délais différents = lectures différentes
         if input_data is None and self._est_lecture(cmd, auto):
-            if self._rejoindre_lecture(client, cmd, on_done, auto):
+            if self._rejoindre_lecture(client, cle, on_done, auto):
                 return
             lecture = _LecturePartagee(client, on_done)
             with self._verrou_lectures:
-                self._lectures[cmd] = lecture
+                self._lectures[cle] = lecture
         if not auto:
             journal.cmd(f"$ {resume or cmd}")
         start = time.monotonic()
@@ -1887,13 +1934,19 @@ class SshService(QObject):
             if lecture is not None:
                 with self._verrou_lectures:
                     lecture.version = self._version_modifs
-            result = self._executer(client, place[0], start, cmd, timeout,
-                                    input_data, resume, auto)
+            try:
+                result = self._executer(client, place[0], start, cmd, timeout,
+                                        input_data, resume, auto)
+            except Exception as exc:  # noqa: BLE001
+                # Imprévu : ceux qui partagent la lecture attendent une réponse.
+                journal.err(f"↳ échec inattendu : {type(exc).__name__}")
+                result = CommandResult(-1, "", str(exc) or type(exc).__name__,
+                                       time.monotonic() - start)
             rappels = [on_done]
             if lecture is not None:
                 with self._verrou_lectures:
-                    if self._lectures.get(cmd) is lecture:
-                        del self._lectures[cmd]
+                    if self._lectures.get(cle) is lecture:
+                        del self._lectures[cle]
                     rappels = list(lecture.rappels)
             for rappel in rappels:
                 # Une copie chacun : une page ne doit pas voir les retouches d'une autre.
@@ -1907,7 +1960,7 @@ class SshService(QObject):
             lecture.demande = demande
         prete.set()
 
-    def _rejoindre_lecture(self, client, cmd, on_done, auto) -> bool:
+    def _rejoindre_lecture(self, client, cle, on_done, auto) -> bool:
         """Se joint à la même lecture si sa réponse sera assez fraîche.
 
         Pas encore partie : toujours. Déjà partie : seulement pour un sondage,
@@ -1915,7 +1968,7 @@ class SshService(QObject):
         toujours une lecture partie après lui.
         """
         with self._verrou_lectures:
-            lecture = self._lectures.get(cmd)
+            lecture = self._lectures.get(cle)
             if lecture is None or lecture.client is not client:
                 return False
             if lecture.version is not None and not (
@@ -1924,7 +1977,7 @@ class SshService(QObject):
             lecture.rappels.append(on_done)
             demande = lecture.demande
         if not auto:
-            journal.info(f"↳ lecture déjà en attente, réponse partagée : {cmd}")
+            journal.info(f"↳ lecture déjà en attente, réponse partagée : {cle[0]}")
             if demande is not None:
                 self._file.promouvoir(demande)
         return True
@@ -1983,6 +2036,10 @@ class SshService(QObject):
             # Dans le fil du flux, à sa fin : le serveur a pu changer.
             if places:
                 self._noter_modification()
+                if input_data is not None and handle._stop_event.is_set():
+                    # Sans terminal, l'arrêt ferme le canal mais ne tue pas le
+                    # programme : le serveur garde sans doute la place.
+                    self._file.penaliser()
                 self._file.rendre(places.pop())
 
         def ouvrir():
@@ -2180,7 +2237,9 @@ class SshService(QObject):
                 empreinte_cmd = f"sha256sum -- {shlex.quote(temporaire)}"
                 journal.cmd(f"$ {empreinte_cmd}")
                 # Une commande de plus, en même temps que le transfert : elle
-                # demande donc sa propre place.
+                # demande sa propre place. Pas de blocage croisé : au plus
+                # MAX_LONG transferts attendent ainsi, loin des `_FILS_POOL`
+                # fils dont les commandes en cours ont besoin pour finir.
                 place_empreinte = self._file.attendre(GESTE)
                 try:
                     _stdin, stdout, stderr = self._ouvrir_commande(client, empreinte_cmd, None)

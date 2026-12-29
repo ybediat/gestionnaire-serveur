@@ -120,8 +120,8 @@ _CMD_DANGLING = "docker image ls -f dangling=true --format '{{.ID}} {{.Size}}'"
 _CMD_PRUNE_IMAGES = "docker image prune -f"
 
 # Nombre maximal d'appels registre en vol simultanément. Reste sous
-# `_MAX_CONCURRENT_CHANNELS` (5) de `core/ssh.py` pour laisser de la marge aux
-# autres opérations (inventaire, APT/fwupd, stream, SFTP).
+# `MAX_COMMANDES` (6) de `core/file_ssh.py` pour laisser de la marge aux autres
+# commandes (inventaire, APT/fwupd…).
 _MAX_CONCURRENT_CHECKS = 4
 
 # Statuts dont le badge nomme les images concernées (stack à plusieurs images).

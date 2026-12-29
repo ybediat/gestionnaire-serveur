@@ -86,6 +86,8 @@ CLES_SERVEUR: tuple[str, ...] = (
     "disques_donnees_chiffres",
     # Applications écartées de la page Sauvegardes (« Pas besoin »).
     "sauvegarde_ignorees",
+    # Script de sauvegarde dont les réglages sont partis (commun aux PC).
+    "programme_reference", "programme_non_reprises",
     # Médiathèque, et déplacement en cours (un autre PC doit le savoir).
     "mediatheque_dir", "mediatheque_deplacement",
     # Horaire voulu des sauvegardes automatiques (la crontab dit s'il est posé).
@@ -379,6 +381,8 @@ def valeur_acceptable(cle: str, valeur: Any) -> bool:
         return bool(re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", valeur))
     if cle == "backup_target":
         return valeur in ("interne", "disque_externe")
+    if cle == "programme_reference":
+        return bool(re.fullmatch(r"([0-9a-f]{64})?", valeur))
     if cle == "auto_backup_days":
         return bool(_RE_JOURS.fullmatch(valeur))
     if cle == "kuma_push_url":

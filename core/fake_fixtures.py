@@ -355,6 +355,8 @@ FIXTURES: list[tuple[str, object, int]] = [
     # Formatage d'un disque par la page Stockage (26/11/2026) : script sur
     # plusieurs lignes (garde, wipefs, puis mkfs ou luksFormat), d'où `[\s\S]`.
     (SUDO + r"sh -c 'D=[\s\S]*wipefs -a [\s\S]*(?:mkfs\.ext4|cryptsetup luksFormat)", "", 0),
+    # La même garde, seule, avant de démonter l'ancien disque.
+    (SUDO + r"sh -c 'D=[\s\S]*ensemble actif", "", 0),
     # Éjection d'un disque externe (26/11/2026) : garde puis mise hors tension.
     (SUDO + r"sh -c 'D=[\s\S]*udisksctl power-off ", "", 0),
     (SUDO + r"sh -c .*cryptsetup-keys\.d", "", 0),             # fichier-clé

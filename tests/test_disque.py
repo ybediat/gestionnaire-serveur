@@ -9,8 +9,8 @@ Importer `modules.disque` charge PySide6 mais n'instancie aucun widget.
 """
 import os
 
+from core.backup_storage import AVERTISSEMENT_DISQUE_CLAIR as AVERT_CLAIR
 from modules.disque import (
-    AVERT_CLAIR,
     Destination,
     build_chown_mount_cmd,
     build_findmnt_root_cmd,

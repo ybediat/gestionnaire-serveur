@@ -905,7 +905,7 @@ def garde_cle_distante_reconstruction(
         "serveur » (Installation & guides) : il régénère une clé et la "
         "réautorise sur le second serveur sans rien perdre de ce qui y est "
         "déjà. Récupérez ensuite les données depuis « Récupérer depuis le "
-        "second serveur » (page Sauvegardes → onglet Destination).\n\n"
+        "second serveur » (page Sauvegardes → Où vont les copies).\n\n"
         "Si vous êtes certain que vos sauvegardes locales sont complètes, utilisez "
         "plutôt la reprise manuelle : fiche « Reprendre après avoir perdu son "
         "serveur »."

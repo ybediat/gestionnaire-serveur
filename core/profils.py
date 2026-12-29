@@ -93,6 +93,12 @@ PROFIL_DEFAULTS: dict[str, Any] = {
     "disques_donnees_chiffres": [],
     # Applications que l'utilisateur a choisi de ne pas sauvegarder.
     "sauvegarde_ignorees": [],
+    # Empreinte du script de sauvegarde du serveur dont ces réglages sont
+    # partis : distingue « le serveur a changé » de « réglage à appliquer »
+    # (core/reprise_programme.py).
+    "programme_reference": "",
+    # Applications de ce script que les réglages n'ont pas pu reprendre.
+    "programme_non_reprises": [],
     # Médiathèque déplacée par la page Stockage (26/11/2026) : son chemin, que
     # les parcours d'installation suivants reprennent ; et le déplacement en
     # cours (source, arrivée, conteneurs arrêtés), pour reprendre la suite
@@ -266,6 +272,9 @@ CHAMPS_OUBLIES = (
     # Disques de données chiffrés : des disques physiques de l'ancienne machine.
     "disques_donnees_chiffres",
     "sauvegarde_ignorees",
+    # Script de sauvegarde de l'ancienne machine.
+    "programme_reference",
+    "programme_non_reprises",
     # Chemins de la médiathèque de l'ancienne machine.
     "mediatheque_dir",
     "mediatheque_deplacement",

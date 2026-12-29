@@ -152,6 +152,11 @@ Une carte (`QGroupBox`) rafraîchie par le `refresh()` existant, via `build_etat
 **système** (paquets Ubuntu) » et porte la mention « les images Docker sont suivies séparément
 dans la page Mises à jour ». C'est le point qui motive la brique — ne pas l'omettre.
 
+> **Révision du 29/12/2026 : onglet au lieu de cadre.** Le « cadre Système » ci-dessous
+> est désormais le premier onglet de la page Mises à jour (voir la révision du même jour dans
+> la brique 05). « Mettre à jour (sécurité seulement) » s'appelle « Sécurité seulement » ;
+> il est mis en avant (style d'alerte) quand `securite > 0`, discret sinon.
+
 ### 4. Page **Mises à jour** (05) — second cadre, clairement séparé
 
 La page devient deux cadres visuellement distincts, chacun avec son titre et sa phrase

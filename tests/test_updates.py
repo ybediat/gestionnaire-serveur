@@ -1086,3 +1086,26 @@ def test_onglets_systeme_en_premier():
     from modules.updates import _ONGLETS
 
     assert [nom for nom, _titre in _ONGLETS] == ["systeme", "docker", "firmware"]
+
+
+def test_selecteur_refuse_un_onglet_masque():
+    """APT éteint : ni le sélecteur ni la liste déroulante ne rouvrent son onglet."""
+    from modules.updates import UpdatesPage
+
+    ouverts = []
+    remis = []
+    tabs = SimpleNamespace(
+        count=lambda: 3,
+        isTabVisible=lambda i: i != 0,
+        setCurrentIndex=ouverts.append,
+        currentIndex=lambda: 1,
+    )
+    page = SimpleNamespace(
+        _tabs=tabs,
+        _onglets_switch=SimpleNamespace(set_index=remis.append),
+        _onglets_combo=SimpleNamespace(setCurrentIndex=remis.append),
+    )
+    UpdatesPage._choisir_onglet(page, 0)
+    assert ouverts == [] and remis == [1, 1]
+    UpdatesPage._choisir_onglet(page, 2)
+    assert ouverts == [2]

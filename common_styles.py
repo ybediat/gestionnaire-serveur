@@ -270,6 +270,7 @@ GAP_SM = 8          # petit espacement (éléments d'une même ligne, pastilles)
 GAP_MD = 12         # espacement moyen
 GAP_LG = 16         # espacement large (marge d'un bloc mis en avant)
 GAP_XL = 18         # entre deux rangées de cartes
+LISERE = 4          # liseré gauche coloré d'un encart d'état (verdict, bandeau)
 FONT_PT_XS = 12     # mentions, compteurs, pastilles
 FONT_PT_CARTE = 15  # titre d'une carte
 FONT_PT_MOYEN = 16  # titre d'une carte mise en avant, texte de lecture agrandi

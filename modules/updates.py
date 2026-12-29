@@ -39,7 +39,6 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -55,13 +54,10 @@ from PySide6.QtWidgets import (
 from common_styles import (
     COLORS,
     FONT_PT_CARTE,
-    FONT_PT_MOYEN,
     FONT_PT_SM,
     GAP,
-    GAP_MD,
     GAP_SM,
     PAD_XS,
-    RADIUS,
     apply_button_style_to_widget,
     apply_title_style_to_label,
     get_table_style,
@@ -105,6 +101,7 @@ from core.updates import (
 from ui.console_interactive import ConsoleInteractive
 from custom_widgets import SafeComboBox, SegmentedSwitch
 from ui.helpers import (
+    BandeauEtat,
     CarteRepliable,
     DynamicTabWidget,
     FlowLayout,
@@ -195,68 +192,14 @@ _ONGLETS = (
     ("firmware", "Micrologiciels"),
 )
 
+# Statuts Docker « à jour » : liseré vert quand TOUTES les applications en sont,
+# après une vérification (avant, on ne sait rien : liseré neutre).
+_STATUTS_A_JOUR = ("a_jour", "epingle_a_jour", "epingle_republiee")
+
 # Statuts Docker qui comptent comme « quelque chose à faire » dans le sélecteur.
 _STATUTS_A_FAIRE = (
     "maj_dispo", "recreation_requise", "epingle_maj_dispo", "epingle_correctif_dispo",
 )
-
-
-class _BandeauEtat(QFrame):
-    """En-tête d'un onglet : l'état en une phrase, ses détails, l'action principale.
-
-    Le liseré gauche prend la couleur du niveau (`ok` / `warning` / `danger`),
-    neutre sinon : on voit d'un coup d'œil s'il y a quelque chose à faire.
-    """
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("bandeauMaj")
-        rangee = QHBoxLayout(self)
-        rangee.setContentsMargins(GAP_MD + 2, GAP_MD, GAP_MD, GAP_MD)
-        rangee.setSpacing(GAP_MD)
-        self._textes = QVBoxLayout()
-        self._textes.setSpacing(PAD_XS)
-        self.resume = self._label()
-        self.resume.setStyleSheet(
-            f"font-size:{FONT_PT_MOYEN}px; font-weight:600; border:none; "
-            "background:transparent;"
-        )
-        self._textes.addWidget(self.resume)
-        rangee.addLayout(self._textes, 1)
-        self._boutons = QHBoxLayout()
-        self._boutons.setSpacing(GAP_SM)
-        rangee.addLayout(self._boutons)
-        self.definir_niveau("")
-
-    @staticmethod
-    def _label() -> QLabel:
-        lab = QLabel()
-        lab.setTextFormat(Qt.RichText)
-        lab.setWordWrap(True)
-        lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        return lab
-
-    def ajouter_detail(self) -> QLabel:
-        """Ligne de détail sous la phrase (couleur réglée par l'appelant)."""
-        lab = self._label()
-        lab.setStyleSheet(f"color:{COLORS['text_secondary']}; border:none;")
-        self._textes.addWidget(lab)
-        return lab
-
-    def ajouter_bouton(self, bouton: QPushButton) -> None:
-        self._boutons.addWidget(bouton, 0, Qt.AlignVCenter)
-
-    def definir_niveau(self, niveau: str) -> None:
-        couleur = {
-            "ok": COLORS["success_log"],
-            "warning": COLORS["warning"],
-            "danger": COLORS["danger"],
-        }.get(niveau, COLORS["border"])
-        self.setStyleSheet(
-            f"QFrame#bandeauMaj {{ background:{COLORS['card_bg']}; "
-            f"border:1px solid {COLORS['border']}; border-left:4px solid {couleur}; "
-            f"border-radius:{RADIUS}px; }}"
-        )
 
 
 class UpdatesPage(QWidget):
@@ -391,8 +334,8 @@ class UpdatesPage(QWidget):
         self._onglets_switch = SegmentedSwitch(titres)
         self._onglets_combo = SafeComboBox()
         self._onglets_combo.addItems(titres)
-        self._onglets_switch.changed.connect(self._tabs.setCurrentIndex)
-        self._onglets_combo.activated.connect(self._tabs.setCurrentIndex)
+        self._onglets_switch.changed.connect(self._choisir_onglet)
+        self._onglets_combo.activated.connect(self._choisir_onglet)
         self._tabs.currentChanged.connect(self._onglets_switch.set_index)
         self._tabs.currentChanged.connect(self._onglets_combo.setCurrentIndex)
         outer.addWidget(self._onglets_switch, 0, Qt.AlignLeft)
@@ -414,6 +357,19 @@ class UpdatesPage(QWidget):
         compacte = self.width() < 680
         self._onglets_switch.setVisible(not compacte)
         self._onglets_combo.setVisible(compacte)
+
+    def _choisir_onglet(self, index: int) -> None:
+        """Relais du sélecteur : un onglet masqué (APT ou fwupd éteint) reste fermé.
+
+        `QTabWidget.setCurrentIndex` accepte un onglet caché, et les flèches du
+        clavier passent sur la ligne cachée de la liste déroulante.
+        """
+        if 0 <= index < self._tabs.count() and self._tabs.isTabVisible(index):
+            self._tabs.setCurrentIndex(index)
+        else:
+            # Remet le sélecteur sur l'onglet réellement affiché.
+            self._onglets_switch.set_index(self._tabs.currentIndex())
+            self._onglets_combo.setCurrentIndex(self._tabs.currentIndex())
 
     def _index_onglet(self, nom: str) -> int:
         for i, (cle, _titre) in enumerate(_ONGLETS):
@@ -486,7 +442,7 @@ class UpdatesPage(QWidget):
 
     def _build_docker_box(self, layout: QVBoxLayout, zone: ZoneDefilante) -> None:
         """Onglet « Applications » (conteneurs Docker), comportement inchangé."""
-        self._docker_bandeau = _BandeauEtat()
+        self._docker_bandeau = BandeauEtat()
         self._summary = self._docker_bandeau.resume
         self._summary.setText("Chargement…")
         self._lastcheck_label = self._docker_bandeau.ajouter_detail()
@@ -598,7 +554,7 @@ class UpdatesPage(QWidget):
     # ============================================ onglet système (brique 22)
     def _build_systeme_box(self, layout: QVBoxLayout, zone: ZoneDefilante) -> None:
         """Onglet « Système » (paquets Ubuntu) : lecture sans sudo, gestes sudo."""
-        self._sys_bandeau = _BandeauEtat()
+        self._sys_bandeau = BandeauEtat()
         self._sys_resume = self._sys_bandeau.resume
         self._sys_resume.setText("Chargement…")
         self._sys_index = self._sys_bandeau.ajouter_detail()
@@ -711,7 +667,7 @@ class UpdatesPage(QWidget):
     # ========================================== onglet micrologiciels (brique 43)
     def _build_firmware_box(self, layout: QVBoxLayout, zone: ZoneDefilante) -> None:
         """Onglet « Micrologiciels » (firmware) : lecture sans sudo, 2 gestes sudo."""
-        self._fw_bandeau = _BandeauEtat()
+        self._fw_bandeau = BandeauEtat()
         self._fw_resume = self._fw_bandeau.resume
         self._fw_resume.setText("Chargement…")
         self._fw_meta = self._fw_bandeau.ajouter_detail()
@@ -961,6 +917,8 @@ class UpdatesPage(QWidget):
     def _rebuild_tree(self):
         selected = self._selected_stack_name()
         self._tree.clear()
+        a_faire = 0
+        a_jour = 0
         for stack in self._stacks:
             item = QTreeWidgetItem(self._tree)
             if stack.running:
@@ -974,6 +932,8 @@ class UpdatesPage(QWidget):
             item.setText(_COL_IMAGES, ", ".join(stack.images) or "—")
 
             status = stack_update_status(stack, self._digest_cache)
+            a_faire += status in _STATUTS_A_FAIRE
+            a_jour += status in _STATUTS_A_JOUR
             text, color = _MAJ_BADGE.get(status, _MAJ_BADGE["inconnu"])
             # La sonde « majeur suivant » (core.updates.image_majeur_suivant)
             # est purement informative : elle ne prend le pas sur rien, elle
@@ -1012,12 +972,14 @@ class UpdatesPage(QWidget):
 
             item.setData(_COL_NOM, _ROLE_NAME, stack.name)
         hauteur_selon_lignes(self._tree, lignes_max=12)
-        a_faire = sum(
-            1 for stack in self._stacks
-            if stack_update_status(stack, self._digest_cache) in _STATUTS_A_FAIRE
-        )
         self._compter_onglet("docker", a_faire)
-        self._docker_bandeau.definir_niveau("warning" if a_faire else "")
+        if a_faire:
+            niveau = "warning"
+        elif self._stacks and a_jour == len(self._stacks):
+            niveau = "ok"
+        else:
+            niveau = ""
+        self._docker_bandeau.definir_niveau(niveau)
         if selected:
             self._reselect(selected)
         self._update_actions_enabled()
@@ -1777,6 +1739,11 @@ class UpdatesPage(QWidget):
         niveau = apt.niveau_chip(etat)
         self._sys_bandeau.definir_niveau(niveau)
         self._compter_onglet("systeme", max(etat.total, 0))
+        # Des mises à jour de sécurité attendent : leur bouton passe en avant
+        # (brique 22), sinon il reste discret à côté de « Tout mettre à jour ».
+        apply_button_style_to_widget(
+            self._sys_secu_btn, "warning" if etat.securite > 0 else "secondary"
+        )
         couleur = _NIVEAU_TEXTE.get(niveau, COLORS["text_secondary"])
         # Même vignette d'accueil que celle posée par Santé (même texte) : sans
         # ça, elle afficherait encore « 12 paquets » juste après la mise à jour.

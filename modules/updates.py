@@ -1033,6 +1033,7 @@ class UpdatesPage(QWidget):
                 self._console.append_line("— connexion interrompue —")
                 self._console.set_running(False)
             self._busy = False
+            self._version_coupee()
 
             apt_handle = self._apt_handle
             self._apt_handle = None
@@ -1703,6 +1704,33 @@ class UpdatesPage(QWidget):
         self._busy = False
         self._run_update(contexte["stack"], contexte["services"])
 
+    def _version_coupee(self) -> None:
+        """Connexion perdue pendant un passage de version : le dire, l'oublier.
+
+        La fin du flux ne reviendra pas (`_handle` remis à None) : sans ce
+        message, la personne ignorerait que le fichier dit déjà la nouvelle
+        version ; et l'oublier évite qu'une mise à jour ordinaire, plus tard,
+        propose de « revenir » sur ce vieux passage.
+        """
+        passage = getattr(self, "_version_en_cours", None)
+        self._version_en_cours = None
+        if not passage:
+            return
+        contexte, fichier = passage["contexte"], passage["fichier"]
+        copie = passage["sauvegarde"] or "une copie .bak à côté du fichier"
+        self._evenement(
+            f"Passage de {contexte['logiciel'].service}@{contexte['stack'].name} en "
+            f"{contexte['cible']} interrompu (connexion perdue)", "probleme",
+            "Le fichier porte déjà la nouvelle étiquette ; l'ancien est gardé à côté.",
+        )
+        show_error(
+            self, "Changement de version interrompu",
+            f"La connexion a été perdue pendant la mise à jour. {fichier.chemin} dit "
+            f"déjà {contexte['cible']} ; l'ancien fichier est gardé dans {copie}.\n\n"
+            "Une fois reconnecté, relancez la mise à jour de l'application, ou "
+            "remettez l'ancien fichier avec « Modifier le compose… ».",
+        )
+
     def _version_resultat(self, code: int) -> bool:
         """Après pull/up d'un passage de version. True si le cas est traité ici."""
         passage = getattr(self, "_version_en_cours", None)
@@ -1719,6 +1747,7 @@ class UpdatesPage(QWidget):
                 "reussite",
                 "L'étiquette a été réécrite (copie de l'ancien fichier gardée à côté).",
             )
+            self._version_evenement_fait = True
             return False   # suite habituelle (images orphelines)
         self._evenement(
             f"Échec du passage de {quoi} en {contexte['cible']}", "probleme",
@@ -1774,6 +1803,8 @@ class UpdatesPage(QWidget):
     def _update_stack(self, stack, service: str = ""):
         if self._operation_active() or not self._require_connected():
             return
+        # Une mise à jour ordinaire ne reprend jamais un ancien passage de version.
+        self._version_en_cours = None
         if not stack.compose_file or not stack.compose_dir:
             show_error(
                 self,
@@ -1888,14 +1919,16 @@ class UpdatesPage(QWidget):
         self._apt_set_controls_enabled(True)
         self._fwupd_set_controls_enabled(True)
         self.refresh()
+        self._version_evenement_fait = False
         if self._version_resultat(code):
             return
         cible = getattr(self, "_update_cible", "") or "l'application"
-        self._evenement(
-            f"Application {cible} mise à jour" if code == 0
-            else f"Échec de la mise à jour de {cible}",
-            "reussite" if code == 0 else "probleme",
-        )
+        if not self._version_evenement_fait:   # un passage de version a déjà le sien
+            self._evenement(
+                f"Application {cible} mise à jour" if code == 0
+                else f"Échec de la mise à jour de {cible}",
+                "reussite" if code == 0 else "probleme",
+            )
         if code == 0:
             # Une MAJ réussie laisse souvent des images orphelines : on propose de nettoyer.
             self._ssh.run_async(

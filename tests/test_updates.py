@@ -613,6 +613,7 @@ def test_deconnexion_efface_les_donnees_du_serveur_precedent():
     from modules.updates import UpdatesPage
 
     widget = _WidgetMuet
+    coupes = []
     page = SimpleNamespace(
         _session_generation=4,
         _check_generation=1,
@@ -657,9 +658,12 @@ def test_deconnexion_efface_les_donnees_du_serveur_precedent():
         _set_controls_enabled=lambda _enabled: None,
         _apt_set_controls_enabled=lambda _enabled: None,
         _fwupd_set_controls_enabled=lambda _enabled: None,
+        _version_coupee=lambda: coupes.append(True),
     )
 
     UpdatesPage._on_ssh_state(page, "déconnecté")
+    assert coupes == [True]   # un passage de version en cours est signalé
+
 
     assert page._session_generation == 5
     assert page._containers == [] and page._stacks == []

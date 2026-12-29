@@ -250,3 +250,28 @@ def test_services_par_ligne():
              "  db:\n    image: b:2\nvolumes:\n  d:\n")
     assert "image: b:2" in bloc_service(texte, "db")
     assert "image: a:1" in bloc_service(texte, "app") and "b:2" not in bloc_service(texte, "app")
+
+
+def test_passage_coupe_par_la_deconnexion_est_signale_puis_oublie(monkeypatch):
+    """La fin du flux ne revient pas après une déconnexion : le passage doit
+    être signalé et oublié, sinon un échec ordinaire plus tard proposerait de
+    « revenir » sur lui."""
+    from types import SimpleNamespace
+    import modules.updates as up
+
+    erreurs, evenements = [], []
+    monkeypatch.setattr(up, "show_error", lambda _p, t, m: erreurs.append(m))
+    passage = {
+        "contexte": {"logiciel": SimpleNamespace(service="vw"),
+                     "stack": SimpleNamespace(name="vaultwarden"), "cible": "1.37.2"},
+        "fichier": SimpleNamespace(chemin="/opt/stacks/vaultwarden/compose.yaml"),
+        "sauvegarde": "/opt/stacks/vaultwarden/compose.yaml.bak-20261230-000000",
+    }
+    page = SimpleNamespace(_version_en_cours=passage,
+                           _evenement=lambda t, n, d="": evenements.append(n))
+    up.UpdatesPage._version_coupee(page)
+    assert page._version_en_cours is None
+    assert evenements == ["probleme"]
+    assert "dit déjà 1.37.2" in erreurs[0] and ".bak-20261230" in erreurs[0]
+    up.UpdatesPage._version_coupee(page)          # plus rien à signaler
+    assert len(erreurs) == 1

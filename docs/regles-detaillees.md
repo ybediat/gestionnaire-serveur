@@ -407,7 +407,12 @@ clic explicite. Autorisée **uniquement** depuis la page Restauration, avec cont
 préalable, **sauvegarde de sécurité obligatoire**, double confirmation et saisie manuelle.
 Depuis le coffre hors-site, cette sauvegarde est un envoi au coffre (section précédente).
 `docker compose down -v` est autorisé **uniquement** sur le projet temporaire de test de
-restauration (préfixe dédié, vérifié par une garde). Après une restauration, l'appli doit
+restauration (préfixe dédié, vérifié par une garde). Le **test complet** (`core/essai_restauration.py`) monte sous ce même préfixe une
+copie de l'application avec les fichiers compose de la vraie stack plus une surcharge
+(`!reset`/`!override`, Compose 2.24.4 minimum) : aucun port, réseau interne, étiquettes
+retirées, aucun dossier de la vraie stack en écriture, jamais un socket. Son nettoyage ne
+passe que par le nom du projet de test (`down -v` sans les fichiers de la vraie stack, puis
+`docker rm -f` / `volume rm` / `network rm` des seuls objets portant son étiquette). Après une restauration, l'appli doit
 toujours rappeler à l'utilisateur d'aller **vérifier lui-même** que le service fonctionne (voir
 brique 20).
 

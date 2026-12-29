@@ -109,6 +109,31 @@ SUDO = r"^(?:sudo (?:-S -p '' )?)?"
 
 # (regex, "fichier:<nom>.txt" | texte littéral | fonction sans argument, exit_code)
 FIXTURES: list[tuple[str, object, int]] = [
+    # ── Test complet de restauration (core/essai_restauration.py) ──
+    # EN TÊTE : `docker ps -a`, `docker inspect -f`, `sh -c` et `docker run`
+    # sont captés plus bas par des motifs génériques.
+    (r"^\{ docker ps -a --format '\{\{\.Label \"com\.docker\.compose\.project\"\}\}'",
+     "nextcloud\n", 0),
+    (r"^docker compose version --short$", "2.29.7\n", 0),
+    (r"^docker inspect -f '\{\{\.Name\}\}\|\{\{index \.Config\.Labels \"com\.docker\.compose\.project\"\}\}",
+     "fichier:essai_inspection.txt", 0),
+    (r"^docker ps -a --filter '?label=com\.docker\.compose\.project=[a-z0-9_-]+'? "
+     r"--format '\{\{\.Label \"com\.docker\.compose\.service\"\}\}\|\{\{\.Image\}\}'$",
+     "app|nextcloud:31-apache\ncron|nextcloud:31-apache\ndb|postgres:17\n", 0),
+    (r"^docker compose -p (?!gs-test-)\S+ --project-directory .* config --format json$",
+     "fichier:essai_compose_config.json", 0),
+    (r"^sh -c 'for p in \"\$@\"; do if \[ -S", "fichier:essai_classement.txt", 0),
+    (r"^sh -c 'stat -c %s -- ", "1048576\n53687091200\n", 0),
+    (r"^\{ sh -c 'n=0; ok=0; L=", "gs-test-restauration-20260101-000000-app-1|running|Up 20 seconds\n"
+     "CODE=0\n", 0),
+    (r"^\{ docker run --rm --network gs-test-restauration-", "HTTP/1.1 302 Found\nCODE=0\n", 0),
+    (r"^docker run --rm --network none --volumes-from gs-test-restauration-\S+ \S+ sh -c 'cd ",
+     "1520\n204800\n", 0),
+    (r"^docker exec gs-test-restauration-\S+ sh -lc .*pg_database_size", "nextcloud|52428800\n", 0),
+    (r"^docker exec gs-test-restauration-\S+ sh -lc .*data_length", "wordpress|10485760\n", 0),
+    (r"docker (start|exec) gs-test-restauration-", "", 0),
+    (r"^mkdir -p \S+/essai-\d{8}-\d{6} && chmod 700 ", "", 0),
+    (r"^rm -f -- \S+/essai-\d{8}-\d{6}/copie\.override\.yaml; rmdir", "", 0),
     # ── Restauration suivie côté serveur (relecture bêta du 21/12/2026) ──
     # EN TÊTE aussi : `sh -c`, `umask 077` et `docker inspect` sont captés
     # plus bas par des motifs génériques.

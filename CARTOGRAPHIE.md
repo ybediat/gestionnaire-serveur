@@ -132,10 +132,11 @@ erreur coûte le plus cher.
 | Ce qui est programmé sur le serveur (lecture seule) | `modules/fiche_programme.py`, `core/programme_serveur.py` |
 | Réplication vers un second serveur | `core/backup_distant.py`, `parcours/sauvegarde_distante.py` |
 | **Restauration** (test isolé + restauration réelle très gardée) | `modules/restauration.py` |
+| Test complet : copie de l'application démarrée avec une sauvegarde, puis supprimée | `modules/restauration_essai.py`, `core/essai_restauration.py` |
 
 **Tests** : `test_backups.py`, `test_backups_progression.py`, `test_backup_sources.py`,
 `test_backup_config.py`, `test_backup_distant.py`, `test_planificateur*.py`, `test_disque.py`,
-`test_couverture_sauvegarde.py`, `test_restauration.py`, `test_sauvegardes.py`,
+`test_couverture_sauvegarde.py`, `test_restauration.py`, `test_essai_restauration.py`, `test_sauvegardes.py`,
 `test_etat_applications.py`, `test_programme_serveur.py`, `test_planning_saisie.py`.
 
 > ⚠️ `modules/restauration.py` porte le point le plus dangereux de l'appli : le

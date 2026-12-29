@@ -161,8 +161,9 @@ except ImportError:  # pragma: no cover - dépend de la présence de la brique 1
 _Dest = namedtuple("_Dest", "dir kind avert check_cmd")
 
 # Préfixe STRICT du projet compose de test : la garde de démontage ne laisse
-# passer que lui. Ne jamais le raccourcir.
-PREFIXE_PROJET_TEST = "gs-test-restauration-"
+# passer que lui. Ne jamais le raccourcir. Défini une seule fois, avec le test
+# complet (`core/essai_restauration.py`), qui monte ses copies sous le même.
+from core.essai_restauration import PREFIXE_PROJET_TEST  # noqa: E402
 
 # Dossier de travail serveur (compose du bac à sable), sous le dossier de
 # l'appli — même base que la brique 15.
@@ -1307,6 +1308,14 @@ _PEDAGOGIE = (
     "Que l'archive est lisible en entier et se recharge dans un Postgres de la "
     "même version : la restaurabilité TECHNIQUE. Il ne prouve pas que les données "
     "qu'elle contient sont celles que vous croyez (cohérence applicative).\n\n"
+    "— Et le test complet ? —\n"
+    "Choisissez la sauvegarde complète d'une application (fichier .gsbackup), puis "
+    "« Test complet ». L'appli monte une COPIE de l'application à part, sans port "
+    "ouvert ni accès à internet, y remet les fichiers et la base de la sauvegarde, la "
+    "démarre, vérifie qu'elle tourne, qu'elle répond et que ses données sont là, puis "
+    "la supprime. La vraie application continue de tourner. C'est la preuve la plus "
+    "proche d'une vraie restauration : à faire au moins tous les six mois, et après "
+    "chaque grosse mise à jour.\n\n"
     "— Tester ou restaurer ? —\n"
     "Le test se fait dans une stack jetable et isolée : aucun risque, à faire "
     "régulièrement. La restauration réelle ÉCRASE la production : après un "
@@ -1561,6 +1570,16 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         apply_button_style_to_widget(self._test_btn, "primary")
         self._test_btn.clicked.connect(self._lancer_test)
         actions.addWidget(self._test_btn)
+        # Test complet : la copie de l'application démarre vraiment avec la
+        # sauvegarde (modules/restauration_essai.py), à part de la vraie.
+        self._complet_btn = QPushButton("Test complet : démarrer une copie de l'application…")
+        apply_button_style_to_widget(self._complet_btn, "primary")
+        self._complet_btn.setToolTip(
+            "Monte une copie de l'application à part, avec les données de ce paquet, la "
+            "démarre et vérifie qu'elle répond, puis la supprime. La vraie application "
+            "continue de tourner et n'est jamais touchée.")
+        self._complet_btn.clicked.connect(self._lancer_test_complet)
+        actions.addWidget(self._complet_btn)
         self._restore_btn = QPushButton("Restaurer pour de vrai…")
         apply_button_style_to_widget(self._restore_btn, "danger")
         self._restore_btn.clicked.connect(self._lancer_restauration)
@@ -1967,6 +1986,7 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
         restaurable = type_ in ("dump", "dumpall", "archive", "maria", "archive_hote",
                                 "mongo", "redis", "influx")
         self._test_btn.setEnabled(testable and not self._busy)
+        self._complet_btn.setEnabled(type_ == "paquet" and not self._busy)
         self._restore_btn.setEnabled(restaurable and not self._busy)
         self._recon_btn.setEnabled(not self._busy)
         self._ailleurs_btn.setEnabled(not self._busy)
@@ -3434,6 +3454,16 @@ class RestaurationPage(RechargeDiffereeMixin, QWidget):
             self._ensure_home(lambda home: self._test_influx(entry, home))
         else:
             self._ensure_home(lambda home: self._test_postgres(entry, type_, home))
+
+    def _lancer_test_complet(self):
+        """Copie de l'application démarrée avec le paquet choisi (voir
+        modules/restauration_essai.py). Importé ici : ce module-là importe
+        celui-ci."""
+        entry = self._selected_entry()
+        if entry is None or type_sauvegarde(entry.filename, self._sources) != "paquet":
+            return
+        from modules import restauration_essai
+        restauration_essai.lancer(self, entry)
 
     # ---- test d'une archive (lecture seule, aucune stack montée) ----
     def _test_archive(self, entry, type_):

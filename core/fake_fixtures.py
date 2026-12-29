@@ -300,6 +300,10 @@ FIXTURES: list[tuple[str, object, int]] = [
     # 10) : la ligne de la racine, sans fichier-clé — celle qu'on ne touche pas.
     (r"(?s)gs-edition-lecture.*\nF=/etc/crypttab\n",
      "fichier:edition_lecture_crypttab.txt", 0),
+    # Compose de vaultwarden (épinglé 1.37.1) : bouton « Passer en 1.37.2… »
+    # de la page Mises à jour (core/version_epinglee.py).
+    (r"(?s)gs-edition-lecture.*\nF=/opt/stacks/vaultwarden/compose\.yaml\n",
+     "fichier:edition_lecture_compose_vaultwarden.txt", 0),
     (r"gs-edition-lecture", "fichier:edition_lecture.txt", 0),
     (r"gs-edition-ecriture", "ECRIT|/opt/stacks/demo/uploads.ini\n", 0),
     # ── Disques et montages (brique 77) ──

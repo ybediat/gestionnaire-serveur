@@ -18,6 +18,18 @@
 > une ligne par logiciel (rôle, image, état, bouton pour lui seul), « Tout mettre à jour » sur la carte.
 > Les applications à mettre à jour sont en tête. Les commandes ne changent pas.
 
+> **Révision du 30/12/2026 : changer la version d'une image épinglée.** « Mettre à jour »
+> retéléchargeait la même étiquette : sans effet sur `vaultwarden/server:1.37.1` quand la sonde
+> annonce 1.37.2. Le bouton du logiciel devient « Passer en 1.37.2… » (`core/version_epinglee.py`) :
+> l'étiquette garde la forme de l'actuelle (`v`, longueur, variante), elle est cherchée dans le
+> compose (ou dans le `.env` si l'image est `…:${VAR}`), son existence est vérifiée sur le
+> registre, puis la confirmation montre la ligne changée ; l'écriture reprend le script de
+> l'éditeur (brique 70 : empreinte, copie `.bak-…`, `docker compose config`), puis pull/up du
+> seul service (toute l'appli si l'image sert à plusieurs). Aussi pour une étiquette « majeure
+> seule » quand la sonde du majeur suivant a trouvé mieux (`dockge:1` → `2`). **Jamais pour une
+> base de données qui change de version majeure.** Chaque carte a aussi « Modifier le
+> compose… », qui ouvre l'éditeur : l'édition des fichiers compose n'est plus hors périmètre.
+
 ## Objectif
 
 Mettre à jour une stack Dockge (pull des images + recréation) en un clic avec sortie en direct,
@@ -155,5 +167,4 @@ multiples), configuration d'une stack arrêtée et détection d'un conteneur non
 
 ## Hors périmètre
 
-Mise à jour de l'appli elle-même, rollback automatique, édition des fichiers compose,
-notifications. `docker system prune` et `volume prune` restent interdits.
+Mise à jour de l'appli elle-même, rollback automatique, notifications. `docker system prune` et `volume prune` restent interdits.

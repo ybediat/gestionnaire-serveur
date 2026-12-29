@@ -5235,7 +5235,7 @@ class InstallationPage(QWidget):
             self,
             f"Confirmer : {etape.titre}",
             "Cette étape modifie le serveur. Vérifiez la commande avant de continuer.",
-            cmds or "(aucune commande)",
+            cmds or "# aucune commande envoyée au serveur",
             danger=etape.sensible,
         )
 

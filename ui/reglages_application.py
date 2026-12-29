@@ -436,7 +436,7 @@ class OngletApplication(QWidget):
             "Désactiver le verrou",
             "Désactiver le verrou et supprimer les secrets mémorisés "
             "(dont le mot de passe SSH) ?",
-            "(suppression de vault.meta et vault.enc)",
+            "# suppression de vault.meta et vault.enc, sur ce PC",
             danger=True,
         ):
             return

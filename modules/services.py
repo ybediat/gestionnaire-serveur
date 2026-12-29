@@ -905,7 +905,7 @@ class ServicesPage(RechargeDiffereeMixin, QWidget):
             self,
             "Supprimer le service",
             f"Supprimer le service « {service.nom} » de la liste ?",
-            f"(retrait de {service.id} de services.json)",
+            f"# retrait de {service.id} de services.json, sur ce PC",
             danger=True,
         ):
             return

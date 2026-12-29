@@ -1994,7 +1994,7 @@ class SectionDisques(QWidget):
             if relance:
                 texte += "\n\nLes applications arrêtées pour la copie sont relancées."
         if not confirm_action(self, "Abandonner le déplacement", texte,
-                              "\n".join(e.cmd for e in etapes) or "(aucune commande)"):
+                              "\n".join(e.cmd for e in etapes) or "# aucune commande envoyée au serveur"):
             return
 
         def fini():

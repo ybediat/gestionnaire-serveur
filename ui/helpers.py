@@ -19,7 +19,9 @@ des commandes » (voir CLAUDE.md).
 from __future__ import annotations
 
 import html
+import math
 import re
+import unicodedata
 from datetime import datetime
 
 import markdown
@@ -34,12 +36,15 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSiz
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontDatabase,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
     QTextCursor,
+    QTextLayout,
+    QTextOption,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -70,8 +75,11 @@ from PySide6.QtWidgets import (
 
 from common_styles import (
     COLORS,
+    FONT_PT,
     FONT_PT_KPI,
     FONT_PT_MOYEN,
+    FONT_PT_SM,
+    GAP,
     GAP_MD,
     GAP_SM,
     LISERE,
@@ -144,91 +152,337 @@ def adapter_dialogue_ecran(
         min(largeur, maximum_largeur),
         min(hauteur, maximum_hauteur),
     )
-class _CommandDialog(QDialog):
-    """Confirmation d'action sensible avec aperçu de commande LISIBLE.
 
-    Contrairement à un QMessageBox (texte rogné, non défilable, non copiable),
-    la commande — qui peut être un script entier de plusieurs dizaines de lignes —
-    s'affiche dans une zone monospace redimensionnable : défilement horizontal ET
-    vertical, texte sélectionnable, bouton « Copier » et bascule « Retour à la
-    ligne » pour tout voir sans scroll horizontal.
+
+# Largeurs et hauteur (pixels logiques) entre lesquelles une fenêtre de commande
+# s'ajuste à son contenu. Au-delà, le texte défile.
+_LARGEUR_COMMANDE_MIN = 480
+_LARGEUR_COMMANDE_MAX = 760
+_HAUTEUR_COMMANDE_MAX = 560
+_HAUTEUR_ENTETE_MAX = 220
+_HAUTEUR_ENTETE_SEUL_MAX = 420   # quand aucune commande n'est affichée
+_MARGE_DIALOGUE = 16
+
+# Verbes qui ouvrent les titres des confirmations. Liste fermée, pas une règle
+# sur la terminaison : « Fichier de sauvegarde raté » finit aussi en « -er ».
+_VERBES_ACTION = frozenset("""
+abandonner activer ajouter appliquer arrêter autoriser changer copier couper créer
+débannir démarrer démonter déplacer désactiver déverrouiller effacer éjecter
+enregistrer envoyer exporter formater forcer importer installer interrompre
+mettre monter nettoyer oublier pousser rapatrier reconstruire récupérer redémarrer
+réinstaller relancer remettre remplacer renommer reprendre restaurer retirer
+revenir révoquer sauvegarder supprimer terminer vérifier verrouiller vider
+""".split())
+# Ceux-là ne veulent rien dire seuls (« Mettre »).
+_VERBES_INCOMPLETS = frozenset({"mettre", "remettre", "revenir", "forcer"})
+_LIBELLE_BOUTON_MAX = 30
+
+
+def libelle_confirmation(titre: str) -> str:
+    """Texte du bouton qui valide : l'action elle-même plutôt que « Confirmer ».
+
+    « Supprimer le volume » se comprend sans relire la fenêtre. Un titre trop long
+    est réduit à son verbe ; un titre qui n'est pas une action donne « Confirmer ».
+    """
+    propre = " ".join(unicodedata.normalize("NFC", titre or "").split())
+    verbe = propre.split(" ", 1)[0]
+    if verbe.casefold() not in _VERBES_ACTION:
+        return "Confirmer"
+    if len(propre) <= _LIBELLE_BOUTON_MAX:
+        return propre
+    return "Confirmer" if verbe.casefold() in _VERBES_INCOMPLETS else verbe
+
+
+def libelle_renoncement(titre: str) -> str:
+    """Texte du bouton qui referme sans agir.
+
+    « Annuler » prête à confusion à côté de « Abandonner le déplacement » : on
+    ne sait plus lequel des deux arrête l'opération en cours.
+    """
+    mots = unicodedata.normalize("NFC", titre or "").split()
+    arrete = mots and mots[0].casefold() in {"abandonner", "forcer", "interrompre"}
+    return "Ne rien faire" if arrete else "Annuler"
+
+
+def note_sans_commande(commande: str) -> str | None:
+    """La note à lire si `commande` ne contient RIEN d'exécutable, sinon None.
+
+    Un aperçu vide, ou fait seulement de commentaires (« # action locale… »),
+    n'a pas sa place dans une zone de commande. Au moindre doute, None : une
+    vraie commande doit toujours rester affichée telle quelle.
+    """
+    # Seuls l'espace et la tabulation sont retirés, comme le ferait le shell : une
+    # ligne qui commence par une espace insécable n'est PAS un commentaire pour lui.
+    lignes = [propre for ligne in (commande or "").splitlines()
+              if (propre := ligne.strip(" \t"))]
+    if any(not ligne.startswith("#") or ligne.startswith("#!") for ligne in lignes):
+        return None
+    textes = [ligne.lstrip("# \u00a0") for ligne in lignes]
+    return "\n".join(texte[:1].upper() + texte[1:] for texte in textes if texte)
+
+
+def separer_description(description: str) -> tuple[str, str]:
+    """(phrase principale, suite) : seule la première est mise en avant."""
+    texte = (description or "").strip()
+    premier, _, suite = texte.partition("\n\n")
+    # Paragraphe long : on n'appuie que sa première phrase. La majuscule exigée
+    # derrière évite de couper dans un chemin, une version ou une abréviation.
+    phrase = re.match(r"(.{10,}?[.?!])\s+(?=[A-ZÀ-Ý«])", premier, re.DOTALL)
+    if len(premier) > 120 and phrase:
+        reste = premier[phrase.end():]
+        return phrase.group(1), f"{reste}\n\n{suite}" if suite else reste
+    return premier, suite.strip()
+
+
+def _police_commande() -> str:
+    """Police à chasse fixe réellement installée.
+
+    Sous Linux, Qt remplace une première famille absente par une police de texte
+    sans essayer les suivantes : on choisit donc avant.
+    """
+    installees = {famille.casefold() for famille in QFontDatabase.families()}
+    for famille in ("Cascadia Mono", "Consolas"):
+        if famille.casefold() in installees:
+            return famille
+    return QFontDatabase.systemFont(QFontDatabase.FixedFont).family()
+
+
+class _ZoneTexteServeur(QPlainTextEdit):
+    """Commande ou sortie serveur en lecture seule, qui connaît sa taille utile."""
+
+    def __init__(self, texte: str, replier: bool, parent=None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setPlainText(texte)
+        # Police dans la feuille de style : celle du thème l'emporte sur setFont(),
+        # et la commande s'affichait dans la police des textes.
+        self.setStyleSheet(
+            f"QPlainTextEdit {{ font-family:'{_police_commande()}'; font-size:{FONT_PT_SM}px; "
+            f"background:{COLORS['bg_alt']}; "
+            f"color:{COLORS['text_primary']}; border:1px solid {COLORS['border']}; "
+            f"border-radius:{RADIUS_SM}px; padding:8px; }}"
+        )
+        self._hauteur_utile = 0
+        self.replier(replier)
+
+    def replier(self, oui: bool) -> None:
+        self.setLineWrapMode(
+            QPlainTextEdit.WidgetWidth if oui else QPlainTextEdit.NoWrap
+        )
+
+    def _bordures(self) -> int:
+        # Marge du document + padding (8) + bordure (1), des deux côtés.
+        return 2 * (int(self.document().documentMargin()) + 9)
+
+    def _ascenseur(self) -> int:
+        """Place d'un ascenseur, toujours réservée en largeur.
+
+        Sans elle, un ascenseur affiché un instant rétrécit la zone, ce qui
+        suffit à le rendre nécessaire : il ne repartirait plus.
+        """
+        return self.verticalScrollBar().sizeHint().width()
+
+    def _lignes(self) -> list[str]:
+        return self.toPlainText().replace("\t", " " * 8).split("\n")
+
+    def largeur_utile(self) -> int:
+        """Largeur qui montre la plus longue ligne sans la couper."""
+        self.ensurePolished()
+        mesure = self.fontMetrics()
+        plus_longue = max(mesure.horizontalAdvance(ligne) for ligne in self._lignes())
+        return plus_longue + self._bordures() + self._ascenseur() + 4
+
+    def calculer_hauteur(self, largeur: int) -> int:
+        """Hauteur qui montre tout le texte dans `largeur`, et la retient.
+
+        Calculée sur le texte et non sur le widget : la fenêtre doit avoir sa
+        taille AVANT d'être montrée, sinon Qt la centre d'après l'ancienne.
+        """
+        self.ensurePolished()
+        ascenseur = 0
+        option = QTextOption()
+        if self.lineWrapMode() == QPlainTextEdit.NoWrap:
+            option.setWrapMode(QTextOption.NoWrap)
+            if self.largeur_utile() > largeur:
+                ascenseur = self.horizontalScrollBar().sizeHint().height()
+        else:
+            option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        disponible = max(40, largeur - self._bordures() - self._ascenseur())
+        # Hauteurs mesurées par le même moteur de texte que l'affichage :
+        # `lineSpacing()` peut différer d'un pixel, d'où un ascenseur parasite.
+        total = 0.0
+        for ligne in self._lignes():
+            rendu = QTextLayout(ligne, self.font())
+            rendu.setTextOption(option)
+            rendu.beginLayout()
+            while (morceau := rendu.createLine()).isValid():
+                morceau.setLineWidth(disponible)
+                total += morceau.height()
+            rendu.endLayout()
+        self._hauteur_utile = math.ceil(total) + self._bordures() + ascenseur + 6
+        self.updateGeometry()   # Qt garde sinon l'ancienne taille en cache
+        return self._hauteur_utile
+
+    def sizeHint(self) -> QSize:  # noqa: N802 — API Qt
+        base = super().sizeHint()
+        return QSize(base.width(), self._hauteur_utile or base.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 — API Qt
+        # Trois lignes au plus : la fenêtre peut toujours rétrécir.
+        plancher = 3 * self.fontMetrics().lineSpacing() + self._bordures()
+        return QSize(120, min(plancher, self._hauteur_utile or plancher))
+
+
+class _DialogueAjuste(QDialog):
+    """Fenêtre « explication + texte du serveur » à la taille de son contenu.
+
+    Une commande d'une ligne tient dans une petite fenêtre ; un script entier
+    l'agrandit jusqu'à un plafond, puis défile. `_ajuster()` est à appeler à la
+    fin du constructeur, une fois tous les widgets posés.
     """
 
-    def __init__(self, parent, titre: str, description: str, commande: str, danger: bool):
+    def __init__(self, parent, titre: str):
         super().__init__(parent)
         self.setWindowTitle(titre)
         self.setModal(True)
         self.setSizeGripEnabled(True)
-        adapter_dialogue_ecran(self, 760, 560, largeur_min=360, hauteur_min=260)
+        self._view: _ZoneTexteServeur | None = None
+        self._info: QLabel | None = None
+        self._pile = QVBoxLayout(self)
+        self._pile.setContentsMargins(*[_MARGE_DIALOGUE] * 4)
+        self._pile.setSpacing(GAP)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
+    def _poser_entete(self, *labels: QLabel) -> None:
+        """Textes du haut, défilants s'ils sont vraiment longs."""
+        self._bloc_entete = QWidget()
+        pile = QVBoxLayout(self._bloc_entete)
+        pile.setContentsMargins(0, 0, 0, 0)
+        pile.setSpacing(GAP_SM)
+        for label in labels:
+            label.setWordWrap(True)
+            pile.addWidget(label)
+        pile.addStretch(1)
+        self._entete = QScrollArea()
+        self._entete.setWidgetResizable(True)
+        self._entete.setFrameShape(QFrame.NoFrame)
+        self._entete.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._entete.setWidget(self._bloc_entete)
+        self._pile.addWidget(self._entete)
 
-        desc = QLabel(description)
-        desc.setWordWrap(True)
-        desc.setStyleSheet(
-            f"font-weight:600; font-size:14px; "
+    def _poser_texte(self, legende: str, texte: str, replier: bool) -> None:
+        self._legende = legende
+        self._info = QLabel(f"{legende} :")
+        self._info.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        self._pile.addWidget(self._info)
+        self._view = _ZoneTexteServeur(texte, replier, self)
+        self._pile.addWidget(self._view, 1)
+
+    def _poser_outils(self, ligne: QHBoxLayout) -> None:
+        """« Copier », et « Retour à la ligne » si une ligne dépasse vraiment."""
+        ligne.addWidget(bouton_copier(self._view.toPlainText))
+        if self._view.largeur_utile() > _LARGEUR_COMMANDE_MAX - 2 * _MARGE_DIALOGUE:
+            repli = QCheckBox("Retour à la ligne")
+            repli.setChecked(self._view.lineWrapMode() != QPlainTextEdit.NoWrap)
+            repli.toggled.connect(self._view.replier)
+            ligne.addWidget(repli)
+
+    def _regler_entete(self, largeur: int) -> None:
+        plafond = _HAUTEUR_ENTETE_MAX if self._view else _HAUTEUR_ENTETE_SEUL_MAX
+        voulu = self._bloc_entete.layout().totalHeightForWidth(largeur)
+        self._entete.setFixedHeight(max(1, min(voulu, plafond)))
+
+    def _ajuster(self) -> None:
+        self.ensurePolished()
+        marges = 2 * _MARGE_DIALOGUE
+        largeur = _LARGEUR_COMMANDE_MIN
+        if self._view:
+            largeur = max(largeur, self._view.largeur_utile() + marges)
+        # Une longue explication se lit mieux un peu plus large.
+        if self._bloc_entete.layout().totalHeightForWidth(largeur - marges) > 120:
+            largeur = max(largeur, 600)
+        largeur = max(largeur, self._pile.minimumSize().width())
+        largeur = min(largeur, _LARGEUR_COMMANDE_MAX)
+        # Premier passage : borne la largeur à l'écran avant de replier le texte.
+        adapter_dialogue_ecran(self, largeur, _HAUTEUR_COMMANDE_MAX,
+                               largeur_min=360, hauteur_min=0)
+        utile = self.width() - marges
+        self._regler_entete(utile)
+        if self._view:
+            self._view.calculer_hauteur(utile)
+        self._pile.invalidate()
+        voulu = self._pile.sizeHint().height()
+        adapter_dialogue_ecran(self, largeur, min(voulu, _HAUTEUR_COMMANDE_MAX),
+                               largeur_min=360, hauteur_min=0)
+        if self._view and voulu > self.height():
+            nombre = self._view.blockCount()
+            # Une seule ligne, mais immense : repliée, elle défile aussi.
+            compte = f"{nombre} lignes, " if nombre > 1 else ""
+            self._info.setText(f"{self._legende} ({compte}à faire défiler) :")
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 — API Qt
+        super().resizeEvent(event)
+        if hasattr(self, "_entete"):
+            self._regler_entete(self.width() - 2 * _MARGE_DIALOGUE)
+
+
+class _CommandDialog(_DialogueAjuste):
+    """Confirmation d'action sensible avec aperçu de commande LISIBLE.
+
+    Contrairement à un QMessageBox (texte rogné, non défilable, non copiable),
+    la commande — qui peut être un script entier de plusieurs dizaines de lignes —
+    s'affiche en entier dans une zone monospace sélectionnable et copiable. Les
+    lignes trop longues sont repliées d'office : rien ne doit rester caché hors
+    champ au moment de confirmer. Une action sans commande n'a pas de zone vide,
+    juste une ligne d'explication.
+    """
+
+    def __init__(self, parent, titre: str, description: str, commande: str, danger: bool):
+        super().__init__(parent, titre)
+        note = note_sans_commande(commande)
+        principal, suite = separer_description(description)
+
+        tete = QLabel(principal)
+        tete.setStyleSheet(
+            f"font-weight:600; font-size:{FONT_PT}px; "
             f"color:{COLORS['danger'] if danger else COLORS['text_primary']};"
         )
-        # Défilante et plafonnée : une description courte tient sans ascenseur,
-        # mais une liste longue (ex. export avec de nombreux profils, brique 18)
-        # ne doit plus pousser la fenêtre à grossir indéfiniment.
-        desc_scroll = QScrollArea()
-        desc_scroll.setWidgetResizable(True)
-        desc_scroll.setFrameShape(QFrame.NoFrame)
-        desc_scroll.setMaximumHeight(220)
-        desc_scroll.setWidget(desc)
-        layout.addWidget(desc_scroll)
-
-        info = QLabel("Commande exécutée sur le serveur :")
-        info.setStyleSheet(f"color:{COLORS['text_secondary']};")
-        layout.addWidget(info)
-
-        self._view = QPlainTextEdit()
-        self._view.setReadOnly(True)
-        self._view.setPlainText(commande)
-        self._view.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self._view.setFont(POLICE_MONO)
-        self._view.setStyleSheet(
-            f"QPlainTextEdit {{ background:{COLORS['bg_alt']}; "
-            f"color:{COLORS['text_primary']}; border:1px solid {COLORS['border']}; "
-            f"border-radius:6px; padding:8px; }}"
-        )
-        layout.addWidget(self._view, 1)
+        labels = [tete]
+        # La suite d'une action dangereuse reste en rouge, sans gras : elle porte
+        # souvent l'avertissement (« ⚠ », « écraser définitivement »).
+        couleur_suite = "danger" if danger else "text_primary"
+        for texte, couleur in ((suite, couleur_suite), (note, "text_secondary")):
+            if texte:
+                label = QLabel(texte)
+                label.setStyleSheet(f"font-size:{FONT_PT}px; color:{COLORS[couleur]};")
+                labels.append(label)
+        self._poser_entete(*labels)
 
         row = QHBoxLayout()
-        # Même bouton que « Copier le rapport » des briques 31/32 : le motif
-        # presse-papiers (et son « Copié ✓ » temporisé) vit dans `bouton_copier`.
-        self._copy_btn = bouton_copier(self._view.toPlainText)
-        row.addWidget(self._copy_btn)
-
-        wrap_chk = QCheckBox("Retour à la ligne")
-        wrap_chk.toggled.connect(self._toggle_wrap)
-        row.addWidget(wrap_chk)
+        if note is None:
+            self._poser_texte("Commande exécutée sur le serveur", commande, replier=True)
+            self._poser_outils(row)
+        else:
+            self._pile.addStretch(1)
         row.addStretch(1)
 
-        cancel = QPushButton("Annuler")
+        cancel = QPushButton(libelle_renoncement(titre))
         apply_button_style_to_widget(cancel, "secondary")
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
 
-        confirm = QPushButton("Confirmer")
+        # « & » doublé : Qt en ferait sinon un raccourci clavier.
+        confirm = QPushButton(libelle_confirmation(titre).replace("&", "&&"))
         apply_button_style_to_widget(confirm, "danger" if danger else "primary")
         confirm.clicked.connect(self.accept)
         row.addWidget(confirm)
-        layout.addLayout(row)
+        self._pile.addLayout(row)
 
         # Bouton par défaut : Annuler pour une action destructive (évite le clic
-        # réflexe sur Entrée), Confirmer sinon.
+        # réflexe sur Entrée), l'action sinon.
         defaut = cancel if danger else confirm
         defaut.setDefault(True)
         defaut.setFocus()
-
-    def _toggle_wrap(self, on: bool):
-        self._view.setLineWrapMode(
-            QPlainTextEdit.WidgetWidth if on else QPlainTextEdit.NoWrap
-        )
+        self._ajuster()
 
 
 # Commande à taper SUR le serveur (écran, console de l'hébergeur) pour lire
@@ -293,7 +547,8 @@ def confirm_action(parent, titre: str, description: str, commande: str,
         titre: titre de la boîte.
         description: ce que fait l'action, en clair.
         commande: la commande shell (ou le script entier) qui sera lancée,
-            affichée dans une zone monospace défilable et copiable.
+            affichée dans une zone monospace défilable et copiable. Vide ou
+            faite seulement de commentaires « # … » : action locale, pas de zone.
         danger: True pour une action destructive (accent + Annuler par défaut).
 
     Returns:
@@ -303,7 +558,7 @@ def confirm_action(parent, titre: str, description: str, commande: str,
     return dialog.exec() == QDialog.Accepted
 
 
-class _DetailDialog(QDialog):
+class _DetailDialog(_DialogueAjuste):
     """Erreur dont le détail est une SORTIE SERVEUR (traceback, log, stderr).
 
     Un `QMessageBox` ne convient pas ici : son texte n'est pas sélectionnable,
@@ -313,59 +568,32 @@ class _DetailDialog(QDialog):
     """
 
     def __init__(self, parent, titre: str, message: str, detail: str):
-        super().__init__(parent)
-        self.setWindowTitle(titre)
-        self.setModal(True)
-        self.setSizeGripEnabled(True)
-        adapter_dialogue_ecran(self, 760, 480, largeur_min=360, hauteur_min=240)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
-
+        super().__init__(parent, titre)
         entete = QLabel(message)
-        entete.setWordWrap(True)
         entete.setTextInteractionFlags(Qt.TextSelectableByMouse)
         entete.setStyleSheet(
-            f"font-weight:600; font-size:14px; color:{COLORS['danger']};"
+            f"font-weight:600; font-size:{FONT_PT}px; color:{COLORS['danger']};"
         )
-        layout.addWidget(entete)
+        self._poser_entete(entete)
 
-        info = QLabel("Ce que le serveur a répondu :")
-        info.setStyleSheet(f"color:{COLORS['text_secondary']};")
-        layout.addWidget(info)
-
-        self._view = QPlainTextEdit()
-        self._view.setReadOnly(True)
-        self._view.setPlainText(detail)
-        self._view.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self._view.setFont(POLICE_MONO)
-        self._view.setStyleSheet(
-            f"QPlainTextEdit {{ background:{COLORS['bg_alt']}; "
-            f"color:{COLORS['text_primary']}; border:1px solid {COLORS['border']}; "
-            f"border-radius:6px; padding:8px; }}"
-        )
+        # Non repliée : les colonnes d'une sortie de commande doivent rester droites.
+        self._poser_texte("Ce que le serveur a répondu", detail, replier=False)
         # La fin d'un traceback porte l'exception : c'est ce qu'on veut voir en
         # premier, pas les cinq lignes de pile qui la précèdent.
+        # StartOfLine : sans lui, une longue dernière ligne s'ouvrait par sa fin.
         self._view.moveCursor(QTextCursor.End)
-        layout.addWidget(self._view, 1)
+        self._view.moveCursor(QTextCursor.StartOfLine)
 
         ligne = QHBoxLayout()
-        ligne.addWidget(bouton_copier(self._view.toPlainText))
-        wrap = QCheckBox("Retour à la ligne")
-        wrap.toggled.connect(
-            lambda on: self._view.setLineWrapMode(
-                QPlainTextEdit.WidgetWidth if on else QPlainTextEdit.NoWrap
-            )
-        )
-        ligne.addWidget(wrap)
+        self._poser_outils(ligne)
         ligne.addStretch(1)
         fermer = QPushButton("Fermer")
         apply_button_style_to_widget(fermer, "secondary")
         fermer.clicked.connect(self.accept)
         fermer.setDefault(True)
         ligne.addWidget(fermer)
-        layout.addLayout(ligne)
+        self._pile.addLayout(ligne)
+        self._ajuster()
 
 
 def show_error(parent, titre: str, detail: str) -> None:

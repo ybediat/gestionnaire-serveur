@@ -1169,6 +1169,15 @@ def _script_garde_identite(taille: int, serie: str, refus: int,
     return "\n".join(morceaux)
 
 
+def build_verifier_effacement_cmd(chemin_disque: str, taille: int, serie: str,
+                                  uuids: Iterable[str] | None = None) -> str:
+    """La garde de `build_formater_cmd` seule, sans rien effacer : à jouer avant
+    de démonter l'ancien disque. L'effacement la rejoue de toute façon."""
+    script = (f"D={shlex.quote(chemin_disque)}\n"
+              f"{_script_garde_identite(taille, serie, CODE_REFUS_FORMATAGE, uuids)}")
+    return f"sudo sh -c {shlex.quote(script)}"
+
+
 def build_formater_cmd(chemin_disque: str, taille: int, serie: str,
                        etiquette: str, chiffre: bool, mapper: str = "",
                        uuids: Iterable[str] | None = None) -> str:

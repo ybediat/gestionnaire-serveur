@@ -241,6 +241,18 @@ def neutraliser(texte) -> str:
                      and not _RE_NOM.match(l))
 
 
+def ecart_retiree(libelle: str) -> str:
+    return f"« {libelle} » : retirée des sauvegardes."
+
+
+def ecart_contenu(libelle: str) -> str:
+    return f"« {libelle} » : les fichiers ou la base à copier changent."
+
+
+def ecart_destination(ici: str, serveur: str) -> str:
+    return f"Copies rangées dans {ici} au lieu de {serveur}."
+
+
 def _ecart_copie(ici: Programme, serveur: Programme) -> str:
     """Ce qui change dans la copie vers le second serveur."""
     debut = "Copie vers le second serveur : "
@@ -284,17 +296,16 @@ def comparer(installe, attendu) -> tuple[str, list[str]] | None:
             ecarts.append(f"« {s.libelle} » : ajoutée aux sauvegardes.")
     for ident, s in faites.items():
         if ident not in prevues:
-            ecarts.append(f"« {s.libelle} » : retirée des sauvegardes.")
+            ecarts.append(ecart_retiree(s.libelle))
     for ident in (i for i in prevues if i in faites):
         p, f = prevues[ident], faites[ident]
         if f.brut and _utile(p.brut) != _utile(f.brut):
-            ecarts.append(f"« {p.libelle} » : les fichiers ou la base à copier changent.")
+            ecarts.append(ecart_contenu(p.libelle))
         if p.garder != f.garder and None not in (p.garder, f.garder):
             ecarts.append(f"« {p.libelle} » : {p.garder} versions gardées "
                           f"au lieu de {f.garder}.")
     if ici.destination != serveur.destination:
-        ecarts.append(f"Copies rangées dans {ici.destination} "
-                      f"au lieu de {serveur.destination}.")
+        ecarts.append(ecart_destination(ici.destination, serveur.destination))
     elif ici.garde != serveur.garde:
         simple_dossier = ici.garde == build_dossier_interne_check_cmd(ici.destination)
         ecarts.append(ECART_DISQUE_ATTENDU if simple_dossier else ECART_GARDE)

@@ -23,11 +23,14 @@ def lire_coffre(sortie):
 
 
 def texte_fiche(crontab, script, coffre, statut, lu_a, ecarts, verdict,
-                script_illisible=False, repris=()) -> tuple[str, str]:
+                script_illisible=False, repris=(), non_repris=(),
+                premiere_fois=False) -> tuple[str, str]:
     """(fiche, écarts) en HTML, d'après ce qui a été lu sur le SERVEUR.
 
     `ecarts` : ce que l'utilisateur a changé sans l'appliquer. `repris` : ce que
-    les réglages viennent de reprendre du serveur.
+    les réglages viennent de reprendre du serveur. `non_repris` : ce qu'ils n'ont
+    pas pu reprendre. `premiere_fois` : on ne sait pas si c'est le serveur qui a
+    changé ou un réglage d'ici jamais appliqué.
 
     `crontab`/`script` : `None` = pas encore lu ou lecture ratée, ce qui se dit
     au lieu de passer pour « rien de programmé ». `script_illisible` : la
@@ -98,8 +101,13 @@ def texte_fiche(crontab, script, coffre, statut, lu_a, ecarts, verdict,
         return "<br>".join(lignes), f"{pastille('info')} {conseil}"
     blocs = []
     if repris:
-        blocs.append(f"{pastille('info')} <b>Repris du serveur, qui a changé depuis la "
-                     "dernière fois</b><br>" + "<br>".join("• " + h(e) for e in repris))
+        titre = ("Réglages d'ici remplacés par ceux du serveur" if premiere_fois
+                 else "Repris du serveur, qui a changé depuis la dernière fois")
+        blocs.append(f"{pastille('info')} <b>{titre}</b><br>"
+                     + "<br>".join("• " + h(e) for e in repris))
+    if non_repris:
+        blocs.append(f"{pastille('probleme')} <b>Pas repris du serveur</b><br>"
+                     + "<br>".join("• " + h(e) for e in non_repris))
     if ecarts:
         blocs.append(f"{pastille('probleme')} <b>Changements pas encore appliqués au "
                      "serveur</b><br>" + "<br>".join("• " + h(e) for e in ecarts))

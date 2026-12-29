@@ -8,6 +8,7 @@ import pytest
 from core import backup_sources as bs
 from core import etat_serveur, programme_serveur as ps, reprise_programme as rp
 from core.backup_storage import destination_sauvegarde
+from core.pg_accounts import PgAccount
 from modules.planificateur import comparer_programme, generer_script
 from tests import test_programme_serveur as modele
 from tests.test_programme_serveur import BASE
@@ -156,3 +157,65 @@ def test_reference_rangee_sur_le_serveur_et_controlee():
     assert etat_serveur.valeur_acceptable(rp.CLE_REFERENCE, "")
     assert etat_serveur.valeur_acceptable(rp.CLE_REFERENCE, "a" * 64)
     assert not etat_serveur.valeur_acceptable(rp.CLE_REFERENCE, "rm -r")
+
+
+# --- Relecture de la PR 13 (29/12/2026) ---
+@pytest.mark.parametrize("dossier", ["/mnt/sauvegardes", "/mnt/sauvegardes/app"])
+def test_dossier_du_disque_sans_verification_jamais_repris_meme_en_dossier_simple(dossier):
+    script = _script({**DEPART, "backup_dir": dossier}, _sources())
+    assert rp.reglages_destination(ps.lire_script(script), DEPART) == {}
+    reste = rp.non_repris(script, DEPART, _sources(), [])
+    _v, ecarts = comparer_programme(
+        script, DEPART, destination_sauvegarde(DEPART), _sources(), [])
+    assert reste.destination and not reste.applications
+    assert set(ecarts) == reste.ecarts           # rien ne passe pour un choix d'ici
+    assert "disque système" in reste.messages[0]
+
+
+def test_dossier_voisin_du_disque_est_repris():
+    script = _script({**DEPART, "backup_dir": "/mnt/sauvegardes2"}, _sources())
+    assert rp.reglages_destination(ps.lire_script(script), DEPART) == {
+        "backup_dir": "/mnt/sauvegardes2"}
+    assert not rp.non_repris(script, DEPART, _sources(), []).messages
+
+
+def test_application_impossible_a_reprendre_est_dite_et_pas_retiree():
+    # Le serveur sauvegarde la première avec un compte absent de ce PC.
+    toutes = _sources()
+    toutes[0] = replace(toutes[0], base_maria=None, base=bs.BaseSpec("postgres", "admin"))
+    comptes = [PgAccount("admin", "Admin", "postgres")]
+    script = generer_script(DEPART, destination_sauvegarde(DEPART), toutes, comptes)
+    ici = toutes[1:]
+    assert rp.inconnues(script, ici) == [toutes[0].libelle]
+    assert rp.inconnues(script, toutes) == []
+    assert rp.sources_reprises(ps.lire_script(script), ici, []) is None
+    reste = rp.non_repris(script, DEPART, ici, [])
+    _v, ecarts = comparer_programme(script, DEPART, destination_sauvegarde(DEPART), ici, [])
+    assert reste.applications and set(ecarts) == reste.ecarts
+    assert toutes[0].libelle in reste.messages[0] and "« admin » manque" in reste.messages[0]
+    # Déclarée ici avec un autre contenu : le contenu du serveur n'est pas repris.
+    ici = _sources()
+    reste = rp.non_repris(script, DEPART, ici, [])
+    _v, ecarts = comparer_programme(script, DEPART, destination_sauvegarde(DEPART), ici, [])
+    assert reste.applications and set(ecarts) == reste.ecarts
+    # Avec le compte, tout se reprend.
+    assert not rp.non_repris(script, DEPART, toutes[1:], comptes).messages
+
+
+def test_application_retiree_ici_par_l_utilisateur_reste_un_changement():
+    """Reprenable, donc retirée volontairement : l'écart doit rester affiché."""
+    script = _script(DEPART, _sources())
+    reste = rp.non_repris(script, DEPART, _sources()[1:], [])
+    assert not reste.ecarts and not reste.applications
+
+
+def test_verification_avant_effacement_n_efface_rien():
+    from core import montages
+    cmd = montages.build_verifier_effacement_cmd("/dev/sdd", 1000, "ABC", ["x-1"])
+    assert "wipefs" not in cmd and "mkfs" not in cmd and "luksFormat" not in cmd
+    # Mêmes contrôles que ceux de l'effacement, qui les rejoue.
+    garde = montages._script_garde_identite(1000, "ABC", montages.CODE_REFUS_FORMATAGE, ["x-1"])
+    import shlex
+    assert garde in shlex.split(cmd)[-1]
+    efface = montages.build_formater_cmd("/dev/sdd", 1000, "ABC", "copies", False, "", ["x-1"])
+    assert garde in shlex.split(efface)[-1]

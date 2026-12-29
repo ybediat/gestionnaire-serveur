@@ -21,7 +21,9 @@ import re
 import shlex
 from dataclasses import dataclass, field
 
-from core import backup_distant, backup_sources, etat_serveur, kuma, programme_serveur
+from core import (
+    backup_distant, backup_sources, etat_serveur, kuma, pg_accounts, programme_serveur,
+)
 from core.backup_sources import SourceSauvegarde
 from core.backup_storage import (
     build_dossier_interne_check_cmd,
@@ -44,6 +46,19 @@ class Reprise:
 
     def __bool__(self) -> bool:
         return bool(self.reglages) or self.sources is not None
+
+
+@dataclass
+class NonRepris:
+    """Ce que le serveur fait et que les réglages n'ont pas pu reprendre.
+
+    Ce ne sont pas des changements de l'utilisateur : à dire à part, sans
+    proposer de les « appliquer » comme s'il les avait demandés."""
+
+    messages: list[str] = field(default_factory=list)
+    ecarts: set[str] = field(default_factory=set)      # phrases de `comparer` à taire
+    applications: bool = False                         # au moins une application concernée
+    destination: bool = False
 
 
 def empreinte(script) -> str:
@@ -98,10 +113,12 @@ def reglages_destination(programme: Programme, config) -> dict:
     point = noms_disque_sauvegarde(config).point
     dossier, garde = programme.destination, programme.garde
     if garde == build_dossier_interne_check_cmd(dossier):
+        # Vaut aussi quand les réglages d'ici visent un simple dossier : disque
+        # débranché, ce script écrirait sur le disque système sans le dire.
+        if dossier == point or dossier.startswith(point + "/"):
+            return {}
         if actuelle.kind == "interne":
             reglages = {"backup_dir": dossier}
-        elif dossier == point or dossier.startswith(point + "/"):
-            return {}
         else:
             reglages = {"backup_target": "interne", "backup_dir": dossier,
                         "backup_target_chiffre": False, "backup_target_source": ""}
@@ -200,21 +217,84 @@ def sources_reprises(programme: Programme, sources, comptes,
     return resultat if [backup_sources.en_dict(s) for s in resultat] != avant else None
 
 
+def non_repris(script, config, sources, comptes) -> NonRepris:
+    """Ce que fait le script et que `preparer` ne sait pas mettre dans les réglages."""
+    resultat = NonRepris()
+    programme = programme_serveur.lire_script(script)
+    if programme is None:
+        return resultat
+    locales = {s.id: s for s in sources}
+    for prog in programme.sources:
+        locale = locales.get(prog.id)
+        if locale is None:
+            if _source_du_script(prog, None, comptes) is not None:
+                continue
+            resultat.ecarts.add(programme_serveur.ecart_retiree(prog.libelle))
+            resultat.messages.append(
+                f"« {prog.libelle} » : sauvegardée par le serveur, mais absente d'ici"
+                f"{_raison(prog, comptes)}. Le serveur continue de la sauvegarder.")
+        else:
+            if not prog.brut or _source_lue(prog, locale, comptes) is not None:
+                continue
+            resultat.ecarts.add(programme_serveur.ecart_contenu(locale.libelle))
+            resultat.messages.append(
+                f"« {locale.libelle} » : ce que le serveur en copie n'a pas pu être "
+                f"repris{_raison(prog, comptes)}. Appliquer le planning d'ici le "
+                "remplacerait par la description d'ici.")
+        resultat.applications = True
+    ici = destination_sauvegarde(config).dir
+    if ici != programme.destination and not reglages_destination(programme, config):
+        resultat.destination = True
+        resultat.ecarts.add(programme_serveur.ecart_destination(ici, programme.destination))
+        resultat.messages.append(
+            f"Emplacement {programme.destination} : le serveur y écrit sans que l'application "
+            "retrouve la vérification du disque. Disque débranché, les copies pourraient aller "
+            f"sur le disque système. « Appliquer au serveur… » le remplace par {ici}.")
+    return resultat
+
+
+def inconnues(script, sources) -> list[str]:
+    """Applications que le serveur sauvegarde et qui ne sont pas déclarées ici.
+
+    Une application déclarée puis décochée n'en est pas : c'est un choix."""
+    programme = programme_serveur.lire_script(script)
+    connues = {s.id for s in sources}
+    return [s.libelle for s in programme.sources
+            if s.id not in connues] if programme is not None else []
+
+
+def _raison(prog, comptes) -> str:
+    """Pourquoi l'application n'est pas reprise, quand la cause est connue."""
+    if not prog.brut:
+        return " (son contenu n'est pas détaillé, ancien programme)"
+    compte = prog.source.base.compte if prog.source and prog.source.base else ""
+    if compte and pg_accounts.trouver(comptes, compte) is None:
+        return f" (le compte de base de données « {compte} » manque ici)"
+    return " (sa description n'est pas valable)"
+
+
 def _source_du_script(prog, locale, comptes) -> SourceSauvegarde | None:
     """L'application telle que le script la sauvegarde, `None` si elle n'est pas
     détaillée (ancien programme) ou si sa description ne passe pas les contrôles."""
-    lue = backup_sources.depuis_dict(prog.brut) if prog.brut else None
     # À défaut du contenu, au moins le nombre de versions gardées.
-    for source in (lue, copy.deepcopy(locale)):
-        if source is None:
-            continue
-        if prog.garder and prog.garder not in (source.retention_archive, source.retention_base):
-            source.retention_archive = source.retention_base = prog.garder
-        if locale is not None and locale.libelle.strip():
-            source.libelle = locale.libelle        # le nom affiché reste celui d'ici
-        if not backup_sources.valider([source], comptes):
-            return source
-    return None
+    return _source_lue(prog, locale, comptes) or _completer(
+        copy.deepcopy(locale), prog, locale, comptes)
+
+
+def _source_lue(prog, locale, comptes) -> SourceSauvegarde | None:
+    """Le contenu écrit dans le script, `None` s'il manque ou n'est pas valable."""
+    lue = backup_sources.depuis_dict(prog.brut) if prog.brut else None
+    return _completer(lue, prog, locale, comptes)
+
+
+def _completer(source, prog, locale, comptes) -> SourceSauvegarde | None:
+    if source is None:
+        return None
+    if prog.garder and prog.garder not in (source.retention_archive, source.retention_base):
+        source.retention_archive = source.retention_base = prog.garder
+    if locale is not None and locale.libelle.strip():
+        source.libelle = locale.libelle            # le nom affiché reste celui d'ici
+    return None if backup_sources.valider([source], comptes) else source
 
 
 def preparer(script, config, sources, comptes) -> Reprise:

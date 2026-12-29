@@ -1070,6 +1070,8 @@ class PlanificateurPage(QWidget):
         self._ecarts: list[str] = []
         self._planif_perimee = False
         self._repris: list[str] = []       # réglages repris du serveur, à dire
+        self._premiere_reprise = False     # aucun programme de référence jusque-là
+        self._non_repris: list[str] = []   # ce que les réglages n'ont pas pu reprendre
         self._verdict = None
         self._annulation = None            # reprise qui effacerait les changements d'ici
         # Rappel posé par la page Sauvegardes : les autres onglets se relisent.
@@ -1673,6 +1675,7 @@ class PlanificateurPage(QWidget):
         arriver avant les réglages rangés sur le serveur, et le verdict rendu
         sur les anciens restait affiché (28/12/2026)."""
         self._ecarts = []
+        self._non_repris = []
         self._planif_perimee = False
         self._verdict = None
         self._annulation = None
@@ -1692,6 +1695,14 @@ class PlanificateurPage(QWidget):
         if self._planif_perimee:
             self._annulation = reprise_programme.preparer(
                 self._script_lu, self._config, sources, comptes)
+            reste = reprise_programme.non_repris(
+                self._script_lu, self._config, sources, comptes)
+            self._non_repris = reste.messages
+            self._ecarts = [e for e in self._ecarts if e not in reste.ecarts]
+            if reste.applications and not self._ecarts and not reste.destination:
+                # Rien n'a été changé ici : « Appliquer » arrêterait la
+                # sauvegarde d'une application sans qu'on l'ait demandé.
+                self._planif_perimee = False
         text, color = self._bandeau_texte(self._dernier_statut)
         self._set_bandeau(text, color)
         self._rendre_fiche()
@@ -1720,6 +1731,7 @@ class PlanificateurPage(QWidget):
         Rien n'est écrit sur le serveur, seuls les réglages changent ; ce qui a
         été repris est dit dans la fiche."""
         marque = reprise_programme.empreinte(self._script_lu)
+        self._premiere_reprise = not self._config.get(reprise_programme.CLE_REFERENCE)
         ecarts_avant = self._ecarts_repris()
         if self._ecrire_reprise(marque):
             restants = set(self._ecarts_repris())
@@ -1727,6 +1739,8 @@ class PlanificateurPage(QWidget):
             evenement = getattr(self._services, "evenement", None)
             if self._repris and evenement is not None:
                 evenement("planificateur", "Réglages des sauvegardes repris du serveur", "info",
+                          "Première lecture : les réglages partent de ceux du serveur."
+                          if self._premiere_reprise else
                           "Le planning avait été modifié sur le serveur.")
 
     def _ecarts_repris(self) -> list[str]:
@@ -1792,6 +1806,7 @@ class PlanificateurPage(QWidget):
             self._crontab_lue, self._script_lu, self._coffre_lu,
             self._dernier_statut, self._lu_a, self._ecarts,
             self._verdict, self._script_illisible, self._repris,
+            self._non_repris, self._premiere_reprise,
         )
         self._fiche_texte.setText(texte)
         self._fiche_ecarts.setText(ecarts)
@@ -2090,7 +2105,23 @@ class PlanificateurPage(QWidget):
                 "— annulé : mettez d'abord l'application à jour sur ce PC —")
             self._fin_installation(False)
             return
+        perdues = reprise_programme.inconnues(result.stdout, self._pending_sources)
+        if perdues and not confirm_action(
+            self,
+            "Applications inconnues ici",
+            "Le serveur sauvegarde aussi " + ", ".join(f"« {n} »" for n in perdues)
+            + ", que cette application ne connaît pas sur ce PC. Continuer arrêterait "
+            "leur sauvegarde automatique. Les copies déjà faites restent.\n\n"
+            "Pour les garder, annulez et ajoutez-les d'abord dans « Mes applications ». "
+            "Continuer quand même ?",
+            "# Retirées du programme de sauvegarde : " + ", ".join(perdues),
+            danger=True,
+        ):
+            self._console.append_line("— annulé : le programme du serveur n'a pas changé —")
+            self._fin_installation(False)
+            return
         self._finalize_install(home, destination)
+
 
     def _finalize_install(self, home, destination):
         paths = chemins_serveur(home)
@@ -2177,6 +2208,11 @@ class PlanificateurPage(QWidget):
         # Les réglages partent désormais de ce script-là.
         self._config.set(reprise_programme.CLE_REFERENCE,
                          reprise_programme.empreinte(self._pending_script))
+        # C'est aussi ce que le serveur exécute : en attendant la relecture,
+        # l'ancien script passerait pour un changement fait ailleurs, et les
+        # réglages repartiraient en arrière.
+        self._script_lu = self._pending_script
+        self._script_illisible = False
         self._planif_perimee = False
         self._repris = []
         self._console.append_html(

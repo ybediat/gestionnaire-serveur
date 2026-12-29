@@ -217,7 +217,7 @@ def test_un_pc_en_retard_ne_remet_pas_l_ancien_programme_sans_accord(
     monkeypatch.setattr(planificateur, "confirm_action",
                         lambda *a, **k: questions.append(k.get("danger")) or accepte)
     page = SimpleNamespace(
-        _console=SimpleNamespace(append_line=lambda _t: None),
+        _console=SimpleNamespace(append_line=lambda _t: None), _pending_sources=_sources(),
         _fin_installation=lambda ok: suites.append(("fin", ok)),
         _finalize_install=lambda *_a: suites.append(("ecrit", True)))
     script = _corrige(generer_script(BASE, DEST, _sources(), []), version)
@@ -225,6 +225,29 @@ def test_un_pc_en_retard_ne_remet_pas_l_ancien_programme_sans_accord(
         page, SimpleNamespace(exit_code=0, stdout=script), "/home/x", DEST)
     assert questions == ([] if accepte is None else [True])
     assert suites == ([("ecrit", True)] if installe else [("fin", False)])
+
+
+@pytest.mark.parametrize("ici, accepte, questions_attendues, ecrit", [
+    (2, False, 0, True),        # tout est connu : rien à demander
+    (1, False, 1, False),
+    (1, True, 1, True),
+])
+def test_une_application_inconnue_ici_n_est_pas_retiree_sans_accord(
+        monkeypatch, ici, accepte, questions_attendues, ecrit):
+    questions, suites = [], []
+    monkeypatch.setattr(planificateur, "confirm_action",
+                        lambda *a, **k: questions.append(a[2]) or accepte)
+    page = SimpleNamespace(
+        _console=SimpleNamespace(append_line=lambda _t: None),
+        _pending_sources=_sources()[:ici],
+        _fin_installation=lambda ok: suites.append(ok),
+        _finalize_install=lambda *_a: suites.append("ecrit"))
+    script = generer_script(BASE, DEST, _sources(), [])
+    planificateur.PlanificateurPage._on_script_avant_install(
+        page, SimpleNamespace(exit_code=0, stdout=script), "/home/x", DEST)
+    assert len(questions) == questions_attendues
+    assert all(_sources()[1].libelle in q for q in questions)
+    assert suites == (["ecrit"] if ecrit else [False])
 
 
 def test_la_fiche_ne_conseille_pas_de_reinstaller_un_programme_plus_recent():

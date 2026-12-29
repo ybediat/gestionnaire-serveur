@@ -2321,6 +2321,14 @@ class DisquePage(QWidget):
                 mapper if chiffrer else "",
                 montages.uuids_du_disque(self._devices, dev.name),
             )
+            if liberer:
+                # Un refus doit tomber AVANT de démonter l'ancien disque : sinon
+                # les sauvegardes s'arrêtent pour rien.
+                liberer.insert(0, _Step(
+                    "Vérification du disque à effacer",
+                    montages.build_verifier_effacement_cmd(
+                        dev.path, dev.size, dev.serial,
+                        montages.uuids_du_disque(self._devices, dev.name))))
         except montages.ErreurMontage as exc:
             show_error(self, "Préparation refusée", str(exc))
             return

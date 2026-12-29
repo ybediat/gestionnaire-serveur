@@ -1187,6 +1187,11 @@ def est_echec_auth(exc: Exception) -> bool:
     return isinstance(exc, paramiko.AuthenticationException)
 
 
+# Valeur par défaut de `SshService.run(_client_vise=…)` : aucune connexion
+# imposée (appel direct depuis un worker).
+_TOUT_CLIENT = object()
+
+
 class SshService(QObject):
     """Connexion SSH persistante (paramiko) + exécution asynchrone."""
 
@@ -1595,8 +1600,13 @@ class SshService(QObject):
 
     # ------------------------------------------------------------ exécution
     def run(self, cmd, timeout=60, input_data=None, resume=None,
-            auto=False) -> CommandResult:
+            auto=False, _client_vise=_TOUT_CLIENT) -> CommandResult:
         """BLOQUANT — à n'appeler QUE depuis un worker. Trace dans le journal.
+
+        `_client_vise` (posé par `run_async`, 29/12/2026) : la connexion en
+        place au moment de la mise en file. Si elle a changé quand le travail
+        démarre (changement de serveur puis connexion aussitôt), la commande
+        n'est pas envoyée : elle visait l'ancien serveur.
 
         `input_data` (str|bytes) est écrit sur l'entrée standard de la commande
         puis l'écriture est close : sert à passer un secret (passphrase LUKS via
@@ -1623,6 +1633,15 @@ class SshService(QObject):
             if auto:
                 journal.cmd(ligne_cmd)
             journal.err(f"↳ échec (non connecté) en {result.duration:.2f} s")
+            return result
+        if _client_vise is not _TOUT_CLIENT and _client_vise is not client:
+            # Mise en file sous une autre connexion (l'ancien serveur, ou aucune) :
+            # elle ne doit pas partir sur celle-ci. Pas de perte à signaler.
+            result = CommandResult(-1, "", "connexion au serveur changée",
+                                   time.monotonic() - start)
+            if auto:
+                journal.cmd(ligne_cmd)
+            journal.err("↳ non exécutée : la connexion a changé entre-temps")
             return result
         # Attend un créneau libre avant d'ouvrir un canal : les commandes en
         # rafale font la queue au lieu d'être refusées par sshd (voir plus haut).
@@ -1699,8 +1718,11 @@ class SshService(QObject):
     def run_async(self, cmd, on_done, timeout=60, input_data=None, resume=None,
                   auto=False):
         """Exécute `cmd` hors thread UI, puis `on_done(result)` DANS le thread UI."""
+        # Relevée MAINTENANT : la commande vise la connexion de ce moment-ci.
+        client_vise = self._client
         def work():
-            result = self.run(cmd, timeout, input_data, resume, auto)
+            result = self.run(cmd, timeout, input_data, resume, auto,
+                              _client_vise=client_vise)
             self._async_ready.emit(on_done, result)
 
         self._pool.start(_Runnable(work))

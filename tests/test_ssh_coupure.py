@@ -179,3 +179,35 @@ def test_session_refusee_par_sshd_est_reessayee(monkeypatch):
     client = _Client()
     assert SshService()._ouvrir_commande(client, "uptime", 60) == "ouvert"
     assert client.essais == 3
+
+
+# ------------------------------------- changement de serveur (29/12/2026)
+class _ClientVivant:
+    """Client qui exécute tout : sert à vérifier qu'une commande N'EST PAS partie."""
+
+    def __init__(self):
+        self.lancees = []
+
+    def get_transport(self):
+        return None
+
+    def exec_command(self, cmd, **_):
+        self.lancees.append(cmd)
+        raise RuntimeError("ne doit pas partir")
+
+    def close(self):
+        pass
+
+
+def test_commande_en_file_ne_part_pas_sur_la_nouvelle_connexion(monkeypatch):
+    """Mise en file sous l'ancien serveur, démarrée après la nouvelle connexion."""
+    ancien, nouveau = _ClientMort(), _ClientVivant()
+    service, etats, pertes = _service(nouveau)
+    monkeypatch.setattr(service, "_est_mort", lambda c: False)
+    resultat = service.run("uptime", _client_vise=ancien)
+    assert resultat.exit_code == -1
+    assert nouveau.lancees == []
+    assert pertes == []               # la nouvelle connexion n'est pas « perdue »
+    # Mise en file alors qu'aucune connexion n'existait : pas envoyée non plus.
+    assert service.run("uptime", _client_vise=None).exit_code == -1
+    assert nouveau.lancees == []

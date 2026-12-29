@@ -81,13 +81,18 @@ leur API exacte mais lisent/écrivent dans le profil actif. **Aucun module méti
    - **Sélecteur de serveur** en haut de la barre latérale (sous « Serveur ») :
      `SafeComboBox` (custom_widgets) listant les profils par nom, entrée
      « Gérer les serveurs… » en dernière position.
-   - **Bascule** : si connecté ou flux en cours → `confirm_action` (« Basculer vers
-     <nom> ? La connexion et les suivis en cours seront arrêtés. ») ; puis
+   - **Bascule** : si connecté ou flux en cours → fenêtre à trois choix (29/12/2026,
+     `_demander_bascule`) : « Vous allez être déconnecté de <actuel>. Voulez-vous : »
+     **Se connecter à <nom>** (bascule puis `request_connect()`), **Voir <nom>**
+     (bascule sans connexion), **Annuler** (Échap, défaut si un geste serait coupé :
+     les deux autres boutons passent alors en rouge) ; puis
      `stop_all_streams()` + `disconnect()` + `config.activer(id)` + purge du cache mot de
      passe (`_password_cache`) + **reconstruction complète des pages** (vider le stack et
      la nav, `deleteLater`, re-dérouler `_load_pages()` — même mécanique qu'au démarrage) +
-     retour à l'Accueil. Pas de reconnexion automatique. Journal : « Bascule vers le
-     serveur <nom>. »
+     retour à l'Accueil. Connexion au nouveau serveur seulement sur « Se connecter »
+     (déconnecté au départ : bascule sans question ni connexion). Une commande mise
+     en file sous l'ancienne connexion n'est jamais envoyée sur la nouvelle
+     (`run_async` relève le client visé). Journal : « Bascule vers le serveur <nom>. »
    - **Dialogue « Gérer les serveurs… »** : liste, Ajouter (vierge ou « dupliquer le
      serveur actuel »), Renommer, Supprimer. Suppression = confirmation **danger**
      explicite : efface le profil de `config.json`, ses secrets du coffre (si

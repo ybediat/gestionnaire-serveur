@@ -39,11 +39,11 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMenu,
+    QPlainTextEdit,
     QPushButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -53,9 +53,11 @@ from PySide6.QtWidgets import (
 
 from common_styles import (
     COLORS,
-    PAD_H,
-    PAD_V,
-    RADIUS_SM,
+    FONT_PT_CARTE,
+    FONT_PT_SM,
+    GAP,
+    GAP_SM,
+    PAD_XS,
     apply_button_style_to_widget,
     apply_title_style_to_label,
     get_table_style,
@@ -97,11 +99,16 @@ from core.updates import (
     unique_pinned_images,
 )
 from ui.console_interactive import ConsoleInteractive
+from custom_widgets import SafeComboBox, SegmentedSwitch
 from ui.helpers import (
+    BandeauEtat,
+    CarteRepliable,
+    DynamicTabWidget,
     FlowLayout,
     StreamConsole,
     ZoneDefilante,
     confirm_action,
+    texte_carte,
     hauteur_selon_lignes,
     preparer_sudo,
     show_error,
@@ -175,6 +182,24 @@ _NIVEAU_TEXTE = {
     "warning": COLORS["warning"],
     "danger": COLORS["danger"],
 }
+
+
+# Onglets de la page, dans l'ordre d'affichage : (nom pour set_params, titre).
+# Le système d'abord : c'est la mise à jour la plus fréquente.
+_ONGLETS = (
+    ("systeme", "Système"),
+    ("docker", "Applications"),
+    ("firmware", "Micrologiciels"),
+)
+
+# Statuts Docker « à jour » : liseré vert quand TOUTES les applications en sont,
+# après une vérification (avant, on ne sait rien : liseré neutre).
+_STATUTS_A_JOUR = ("a_jour", "epingle_a_jour", "epingle_republiee")
+
+# Statuts Docker qui comptent comme « quelque chose à faire » dans le sélecteur.
+_STATUTS_A_FAIRE = (
+    "maj_dispo", "recreation_requise", "epingle_maj_dispo", "epingle_correctif_dispo",
+)
 
 
 class UpdatesPage(QWidget):
@@ -263,20 +288,15 @@ class UpdatesPage(QWidget):
 
     # ------------------------------------------------------------------ UI
     def _build(self):
-        # Trois cadres empilés, chacun avec son propre arbre et sa propre
-        # console : sur une petite fenêtre, rien n'avait de taille plancher et
-        # tout se tassait jusqu'à devenir illisible. Comme modules/securite.py :
-        # tout le contenu dans une zone défilante, et une taille minimale sur
-        # chaque widget qui compte (voir plus bas). Les cadres gardent leur
-        # hauteur naturelle et c'est la page qui défile : un QSplitter vertical
-        # les comprimait jusqu'à les faire se chevaucher (« Prêt / Stop » sur le
-        # tableau des firmwares).
+        # Trois onglets au lieu de trois cadres empilés (demande du 29/12/2026) :
+        # empilés, il fallait faire défiler deux consoles vides pour atteindre
+        # les paquets Ubuntu, alors que c'est le geste le plus fréquent. Le
+        # système vient donc en PREMIER. Chaque onglet a sa propre zone
+        # défilante : sur un 13 pouces, seul son contenu défile, le sélecteur
+        # reste en place.
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = ZoneDefilante()
-        self._scroll = scroll
-        outer.addWidget(scroll)
-        layout = scroll.nouveau_contenu(marges=(20, 8, 20, 16), espacement=10)
+        outer.setContentsMargins(20, 8, 20, 16)
+        outer.setSpacing(GAP)
 
         entete = QHBoxLayout()
         title = QLabel("Mises à jour")
@@ -293,89 +313,151 @@ class UpdatesPage(QWidget):
                 )
             )
             entete.addWidget(guide)
-        layout.addLayout(entete)
+        outer.addLayout(entete)
 
-        # Deux cadres nettement distincts (brique 22) : les conteneurs Docker
-        # et le système Ubuntu n'ont rien à voir, et « tout est à jour » ne
-        # voulait dire jusqu'ici que « les conteneurs sont à jour ».
-        layout.addWidget(self._build_docker_box())
-        layout.addWidget(self._build_systeme_box())
-        layout.addWidget(self._build_firmware_box())
+        # Onglets construits à la création (le test fumée doit tout construire).
+        # Barre native masquée au profit d'un SegmentedSwitch, remplacé par une
+        # liste déroulante sous 680 px (même principe que la page Sauvegardes).
+        self._tabs = DynamicTabWidget()
+        self._zones: dict[str, ZoneDefilante] = {}
+        for nom, titre in _ONGLETS:
+            zone = ZoneDefilante()
+            self._zones[nom] = zone
+            layout = zone.nouveau_contenu(marges=(0, GAP_SM, 0, 0), espacement=GAP)
+            {"systeme": self._build_systeme_box,
+             "docker": self._build_docker_box,
+             "firmware": self._build_firmware_box}[nom](layout, zone)
+            layout.addStretch(1)
+            self._tabs.addTab(zone, titre)
+        self._tabs.tabBar().hide()
+        titres = [titre for _nom, titre in _ONGLETS]
+        self._onglets_switch = SegmentedSwitch(titres)
+        self._onglets_combo = SafeComboBox()
+        self._onglets_combo.addItems(titres)
+        self._onglets_switch.changed.connect(self._choisir_onglet)
+        self._onglets_combo.activated.connect(self._choisir_onglet)
+        self._tabs.currentChanged.connect(self._onglets_switch.set_index)
+        self._tabs.currentChanged.connect(self._onglets_combo.setCurrentIndex)
+        outer.addWidget(self._onglets_switch, 0, Qt.AlignLeft)
+        outer.addWidget(self._onglets_combo)
+        outer.addWidget(self._tabs, 1)
+        self._appliquer_navigation_compacte()
 
         self._update_actions_enabled()
         self._apt_set_controls_enabled(True)   # « sécurité seulement » reste éteint
         self._fwupd_set_controls_enabled(True)  # « mettre à jour » reste éteint si 0
 
-    def _build_docker_box(self) -> QWidget:
-        """Cadre « Conteneurs Docker » — tout l'existant, comportement inchangé."""
-        box = QGroupBox("Conteneurs Docker")
-        layout = QVBoxLayout(box)
-        layout.setSpacing(10)
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._appliquer_navigation_compacte()
 
-        intro = QLabel(
-            "Vous pouvez aussi faire ces mises à jour dans Dockge, notamment celles "
-            "des applications épinglées : il suffit d'y changer le numéro de "
-            "version de l'application, puis de la redéployer."
+    def _appliquer_navigation_compacte(self):
+        if not hasattr(self, "_onglets_combo"):
+            return
+        compacte = self.width() < 680
+        self._onglets_switch.setVisible(not compacte)
+        self._onglets_combo.setVisible(compacte)
+
+    def _choisir_onglet(self, index: int) -> None:
+        """Relais du sélecteur : un onglet masqué (APT ou fwupd éteint) reste fermé.
+
+        `QTabWidget.setCurrentIndex` accepte un onglet caché, et les flèches du
+        clavier passent sur la ligne cachée de la liste déroulante.
+        """
+        if 0 <= index < self._tabs.count() and self._tabs.isTabVisible(index):
+            self._tabs.setCurrentIndex(index)
+        else:
+            # Remet le sélecteur sur l'onglet réellement affiché.
+            self._onglets_switch.set_index(self._tabs.currentIndex())
+            self._onglets_combo.setCurrentIndex(self._tabs.currentIndex())
+
+    def _index_onglet(self, nom: str) -> int:
+        for i, (cle, _titre) in enumerate(_ONGLETS):
+            if cle == nom:
+                return i
+        return -1
+
+    def _montrer_onglet(self, nom: str, visible: bool) -> None:
+        """Montre ou cache un onglet (réglage « vérifier APT / fwupd » éteint)."""
+        i = self._index_onglet(nom)
+        if i < 0 or self._tabs.isTabVisible(i) == bool(visible):
+            return
+        self._tabs.setTabVisible(i, bool(visible))
+        self._onglets_switch.set_segment_visible(i, bool(visible))
+        self._onglets_combo.view().setRowHidden(i, not visible)
+        if not visible and self._tabs.currentIndex() == i:
+            for j in range(self._tabs.count()):
+                if self._tabs.isTabVisible(j):
+                    self._tabs.setCurrentIndex(j)
+                    break
+
+    def _compter_onglet(self, nom: str, nombre: int) -> None:
+        """« Système · 12 » : le sélecteur dit où il y a quelque chose à faire."""
+        i = self._index_onglet(nom)
+        if i < 0:
+            return
+        titre = _ONGLETS[i][1]
+        texte = f"{titre} · {nombre}" if nombre > 0 else titre
+        self._onglets_switch.set_segment_text(i, texte)
+        self._onglets_combo.setItemText(i, texte)
+
+    @staticmethod
+    def _bloc_console(console: QWidget, zone: ZoneDefilante) -> QWidget:
+        """Console masquée tant qu'aucune opération n'y a écrit.
+
+        Une console vide de 280 px occupait la moitié de l'écran pour rien.
+        Elle apparaît au premier texte reçu (et la page défile jusqu'à elle),
+        puis reste visible pour qu'on puisse relire la sortie.
+        """
+        bloc = QWidget()
+        boite = QVBoxLayout(bloc)
+        boite.setContentsMargins(0, GAP_SM, 0, 0)
+        boite.setSpacing(PAD_XS)
+        titre = QLabel("Déroulement")
+        titre.setStyleSheet(
+            f"color:{COLORS['text_primary']}; font-weight:600; "
+            f"font-size:{FONT_PT_CARTE}px;"
         )
-        intro.setWordWrap(True)
-        intro.setStyleSheet(f"color:{COLORS['text_light']};")
-        layout.addWidget(intro)
+        boite.addWidget(titre)
+        boite.addWidget(console, 1)
+        bloc.setVisible(False)
+        vue = console.findChild(QPlainTextEdit)
 
-        dockge_row = QHBoxLayout()
-        self._dockge_btn = QPushButton("Ouvrir Dockge dans le navigateur")
-        apply_button_style_to_widget(self._dockge_btn, "secondary")
-        self._dockge_btn.setToolTip(
-            "Ouvre une redirection SSH vers le port publié de Dockge, lorsqu'il est détecté."
-        )
-        self._dockge_btn.clicked.connect(self._ouvrir_dockge)
-        self._dockge_btn.setEnabled(False)
-        dockge_row.addWidget(self._dockge_btn)
-        dockge_row.addStretch(1)
-        layout.addLayout(dockge_row)
+        def _au_texte():
+            if bloc.isHidden() and vue is not None and not vue.document().isEmpty():
+                bloc.setVisible(True)
+                QTimer.singleShot(0, lambda: zone.ensureWidgetVisible(bloc, 0, 0))
 
-        # Voir core.updates.image_tag_suivi : certaines images sont épinglées
-        # sur une version exacte qui ne sera jamais republiée — la détection
-        # ne peut PAS les voir bouger. Sans ce rappel, un badge « à jour »
-        # silencieux ferait croire à une surveillance qui n'existe pas.
-        avertissement_non_suivi = QLabel(
-            "Une application « épinglée » reste sur la version choisie à "
-            "l'installation. L'appli vous signale quand une version plus récente "
-            "existe (le numéro est dans l'infobulle), sans jamais l'installer "
-            "d'elle-même. Avant de changer, lisez ce qu'apporte la nouvelle "
-            "version : une version majeure (le premier chiffre change) peut casser "
-            "des réglages. « À vérifier soi-même » : la version n'est pas un "
-            "numéro, rien ne peut la surveiller ; regardez de temps en temps sur "
-            "le site de l'application."
-        )
-        avertissement_non_suivi.setWordWrap(True)
-        # Encadré d'information plutôt qu'un long paragraphe orange : la
-        # couleur d'état est réservée à ce qui demande une action maintenant.
-        avertissement_non_suivi.setStyleSheet(
-            f"background:{COLORS['bg_alt']}; color:{COLORS['text_secondary']}; "
-            f"border:1px solid {COLORS['border']}; border-radius:{RADIUS_SM}px; "
-            f"padding:{PAD_V + 2}px {PAD_H - 4}px;"
-        )
-        layout.addWidget(avertissement_non_suivi)
+        if vue is not None:
+            vue.textChanged.connect(_au_texte)
+        return bloc
 
-        top = FlowLayout(espacement=10)
-        self._summary = QLabel("Chargement…")
-        self._summary.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:13px;")
-        top.addWidget(self._summary)
+    @staticmethod
+    def _note(texte: str) -> QLabel:
+        """Petit texte d'explication en bas d'onglet, discret."""
+        note = QLabel(texte)
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{COLORS['text_light']}; font-size:{FONT_PT_SM}px;")
+        return note
 
-        self._lastcheck_label = QLabel("Mises à jour non vérifiées.")
-        self._lastcheck_label.setStyleSheet(f"color:{COLORS['text_light']};")
-        top.addWidget(self._lastcheck_label)
+    def _build_docker_box(self, layout: QVBoxLayout, zone: ZoneDefilante) -> None:
+        """Onglet « Applications » (conteneurs Docker), comportement inchangé."""
+        self._docker_bandeau = BandeauEtat()
+        self._summary = self._docker_bandeau.resume
+        self._summary.setText("Chargement…")
+        self._lastcheck_label = self._docker_bandeau.ajouter_detail()
+        self._lastcheck_label.setText("Mises à jour non vérifiées.")
 
         self._check_btn = QPushButton("Vérifier les mises à jour")
         apply_button_style_to_widget(self._check_btn, "secondary")
         self._check_btn.clicked.connect(self._check_updates)
-        top.addWidget(self._check_btn)
+        self._docker_bandeau.ajouter_bouton(self._check_btn)
 
         self._reload_btn = QPushButton("Rafraîchir")
         apply_button_style_to_widget(self._reload_btn, "reload")
         self._reload_btn.clicked.connect(self.refresh)
-        top.addWidget(self._reload_btn)
-        layout.addLayout(top)
+        self._docker_bandeau.ajouter_bouton(self._reload_btn)
+        layout.addWidget(self._docker_bandeau)
 
         # Bandeau « plugin buildx absent » — masqué tant que la sonde n'a rien
         # trouvé à redire. Sans lui, un serveur sans buildx affichait « ? »
@@ -393,13 +475,11 @@ class UpdatesPage(QWidget):
         self._buildx_btn.setVisible(False)
         layout.addLayout(self._buildx_bar)
 
-        # Action nettement séparée du tableau. Placée au-dessus, elle ne donne
-        # plus l'impression de recouvrir la dernière ligne lorsque le panneau
-        # Docker est comprimé par le splitter vertical.
+        # Action juste au-dessus du tableau qu'elle concerne.
         actions_holder = QWidget()
         actions = QHBoxLayout(actions_holder)
         actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(8)
+        actions.setSpacing(GAP_SM)
         self._update_btn = QPushButton("Mettre à jour l'application")
         apply_button_style_to_widget(self._update_btn, "success")
         self._update_btn.clicked.connect(self._update_selected)
@@ -407,7 +487,7 @@ class UpdatesPage(QWidget):
         hint = QLabel("Sélectionnez une application · clic droit pour un seul service.")
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color:{COLORS['text_light']};")
-        actions.addWidget(hint)
+        actions.addWidget(hint, 1)
         layout.addWidget(actions_holder)
 
         # Tableau des stacks.
@@ -424,63 +504,61 @@ class UpdatesPage(QWidget):
         header.setSectionResizeMode(_COL_SERVICES, QHeaderView.Stretch)
         header.setSectionResizeMode(_COL_IMAGES, QHeaderView.Stretch)
         self._tree.setMinimumHeight(200)
-        layout.addWidget(self._tree, 2)
+        layout.addWidget(self._tree)
 
         # Console de la mise à jour (pull + up -d).
         self._console = StreamConsole()
         self._console.stop_requested.connect(self._stop)
-        self._console.setMinimumHeight(120)   # page défilante : sinon elle s'écrase
-        layout.addWidget(self._console, 1)
-        return box
+        self._console.setMinimumHeight(160)
+        layout.addWidget(self._bloc_console(self._console, zone))
 
-    # ============================================ cadre système (brique 22)
-    def _build_systeme_box(self) -> QWidget:
-        """Cadre « Système (paquets Ubuntu) » : lecture sans sudo, 3 gestes sudo."""
-        box = QGroupBox("Système (paquets Ubuntu)")
-        self._sys_box = box
-        layout = QVBoxLayout(box)
-        layout.setSpacing(8)
-
-        intro = QLabel(
-            "Paquets du système d'exploitation du serveur — indépendants des "
-            "images Docker ci-dessus. La lecture ne demande aucun mot de passe ; "
-            "seules les trois actions en demandent un, à saisir dans la console "
-            "comme lors d'une mise à jour manuelle."
+        # Explications repliées : utiles une fois, encombrantes ensuite.
+        savoir = CarteRepliable("À savoir : applications épinglées et Dockge")
+        # Voir core.updates.image_tag_suivi : certaines images sont épinglées
+        # sur une version exacte qui ne sera jamais republiée — la détection
+        # ne peut PAS les voir bouger. Sans ce rappel, un badge « à jour »
+        # silencieux ferait croire à une surveillance qui n'existe pas.
+        savoir.ajouter(texte_carte(
+            "Une application « épinglée » reste sur la version choisie à "
+            "l'installation. L'appli vous signale quand une version plus récente "
+            "existe (le numéro est dans l'infobulle), sans jamais l'installer "
+            "d'elle-même. Avant de changer, lisez ce qu'apporte la nouvelle "
+            "version : une version majeure (le premier chiffre change) peut casser "
+            "des réglages. « À vérifier soi-même » : la version n'est pas un "
+            "numéro, rien ne peut la surveiller ; regardez de temps en temps sur "
+            "le site de l'application.",
+            secondaire=True,
+        ))
+        savoir.ajouter(texte_carte(
+            "Vous pouvez aussi faire ces mises à jour dans Dockge, notamment celles "
+            "des applications épinglées : il suffit d'y changer le numéro de "
+            "version de l'application, puis de la redéployer.",
+            secondaire=True,
+        ))
+        dockge_row = QHBoxLayout()
+        self._dockge_btn = QPushButton("Ouvrir Dockge dans le navigateur")
+        apply_button_style_to_widget(self._dockge_btn, "secondary")
+        self._dockge_btn.setToolTip(
+            "Ouvre une redirection SSH vers le port publié de Dockge, lorsqu'il est détecté."
         )
-        intro.setWordWrap(True)
-        intro.setStyleSheet(f"color:{COLORS['text_light']};")
-        layout.addWidget(intro)
+        self._dockge_btn.clicked.connect(self._ouvrir_dockge)
+        self._dockge_btn.setEnabled(False)
+        dockge_row.addWidget(self._dockge_btn)
+        dockge_row.addStretch(1)
+        ligne_dockge = QWidget()
+        ligne_dockge.setLayout(dockge_row)
+        dockge_row.setContentsMargins(0, 0, 0, 0)
+        savoir.ajouter(ligne_dockge)
+        layout.addWidget(savoir)
 
-        self._sys_resume = QLabel("Chargement…")
-        self._sys_resume.setTextFormat(Qt.RichText)
-        self._sys_resume.setWordWrap(True)
-        layout.addWidget(self._sys_resume)
-
-        self._sys_index = QLabel("—")
-        self._sys_index.setWordWrap(True)
-        self._sys_index.setStyleSheet(f"color:{COLORS['text_secondary']};")
-        layout.addWidget(self._sys_index)
-
-        actions = FlowLayout(espacement=8)
-        self._sys_index_btn = QPushButton("Actualiser l'index")
-        apply_button_style_to_widget(self._sys_index_btn, "secondary")
-        self._sys_index_btn.setToolTip(
-            "sudo apt-get update — relit la liste des paquets disponibles, "
-            "sans rien installer."
-        )
-        self._sys_index_btn.clicked.connect(self._apt_actualiser_index)
-        actions.addWidget(self._sys_index_btn)
-
-        self._sys_secu_btn = QPushButton("Mettre à jour (sécurité seulement)")
-        apply_button_style_to_widget(self._sys_secu_btn, "warning")
-        self._sys_secu_btn.setToolTip(
-            "N'installe que les paquets issus d'un dépôt « -security ». "
-            "Les versions affichées dans la simulation sont épinglées. "
-            "Les fichiers de configuration modifiés à la main sont conservés "
-            "(--force-confold)."
-        )
-        self._sys_secu_btn.clicked.connect(self._apt_upgrade_securite)
-        actions.addWidget(self._sys_secu_btn)
+    # ============================================ onglet système (brique 22)
+    def _build_systeme_box(self, layout: QVBoxLayout, zone: ZoneDefilante) -> None:
+        """Onglet « Système » (paquets Ubuntu) : lecture sans sudo, gestes sudo."""
+        self._sys_bandeau = BandeauEtat()
+        self._sys_resume = self._sys_bandeau.resume
+        self._sys_resume.setText("Chargement…")
+        self._sys_index = self._sys_bandeau.ajouter_detail()
+        self._sys_index.setText("—")
 
         self._sys_all_btn = QPushButton("Tout mettre à jour")
         apply_button_style_to_widget(self._sys_all_btn, "success")
@@ -490,10 +568,35 @@ class UpdatesPage(QWidget):
             "aucune question ne peut bloquer la commande."
         )
         self._sys_all_btn.clicked.connect(self._apt_upgrade_tout)
-        actions.addWidget(self._sys_all_btn)
+        self._sys_bandeau.ajouter_bouton(self._sys_all_btn)
+        layout.addWidget(self._sys_bandeau)
+
+        actions = FlowLayout(espacement=GAP_SM)
+        self._sys_index_btn = QPushButton("Actualiser l'index")
+        apply_button_style_to_widget(self._sys_index_btn, "secondary")
+        self._sys_index_btn.setToolTip(
+            "sudo apt-get update — relit la liste des paquets disponibles, "
+            "sans rien installer."
+        )
+        self._sys_index_btn.clicked.connect(self._apt_actualiser_index)
+        actions.addWidget(self._sys_index_btn)
+
+        self._sys_secu_btn = QPushButton("Sécurité seulement")
+        apply_button_style_to_widget(self._sys_secu_btn, "secondary")
+        self._sys_secu_btn.setToolTip(
+            "N'installe que les paquets issus d'un dépôt « -security ». "
+            "Les versions affichées dans la simulation sont épinglées. "
+            "Les fichiers de configuration modifiés à la main sont conservés "
+            "(--force-confold)."
+        )
+        self._sys_secu_btn.clicked.connect(self._apt_upgrade_securite)
+        actions.addWidget(self._sys_secu_btn)
 
         self._sys_liste_btn = QPushButton("Voir la liste")
         apply_button_style_to_widget(self._sys_liste_btn, "secondary")
+        self._sys_liste_btn.setToolTip(
+            "Simule la mise à jour, sans sudo, pour lister les paquets concernés."
+        )
         self._sys_liste_btn.clicked.connect(self._apt_charger_liste)
         actions.addWidget(self._sys_liste_btn)
 
@@ -538,9 +641,11 @@ class UpdatesPage(QWidget):
         self._sys_tree.setRootIsDecorated(False)
         self._sys_tree.setSelectionMode(QAbstractItemView.NoSelection)
         self._sys_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        for col in range(1, self._sys_tree.columnCount()):
+            self._sys_tree.header().setSectionResizeMode(col, QHeaderView.ResizeToContents)
         self._sys_tree.setVisible(False)   # chargée à la demande
         self._sys_tree.setMinimumHeight(140)
-        layout.addWidget(self._sys_tree, 1)
+        layout.addWidget(self._sys_tree)
 
         self._sys_console = ConsoleInteractive(interactif=self._apt_interactif())
         self._sys_console.definir_garde_interruption(
@@ -550,57 +655,23 @@ class UpdatesPage(QWidget):
         # 100 px ne laissaient en pratique que quelques lignes après l'en-tête
         # et la zone de réponse. Une mise à jour devient impossible à relire.
         self._sys_console.setMinimumHeight(280)
-        layout.addWidget(self._sys_console, 3)
-        return box
+        layout.addWidget(self._bloc_console(self._sys_console, zone))
 
-    # ========================================== cadre micrologiciels (brique 43)
-    def _build_firmware_box(self) -> QWidget:
-        """Cadre « Micrologiciels (firmware) » : lecture sans sudo, 2 gestes sudo."""
-        box = QGroupBox("Micrologiciels (firmware)")
-        self._fw_box = box
-        layout = QVBoxLayout(box)
-        layout.setSpacing(8)
+        layout.addWidget(self._note(
+            "Paquets du système d'exploitation du serveur, indépendants des "
+            "applications Docker. La lecture ne demande aucun mot de passe ; "
+            "les actions en demandent un, à saisir dans la console comme lors "
+            "d'une mise à jour manuelle."
+        ))
 
-        intro = QLabel(
-            "Firmwares des appareils du serveur (BIOS/UEFI, disques, contrôleurs), "
-            "gérés par fwupd/LVFS — indépendants des paquets Ubuntu et des images "
-            "Docker ci-dessus. La lecture ne demande aucun mot de passe."
-        )
-        intro.setWordWrap(True)
-        intro.setStyleSheet(f"color:{COLORS['text_light']};")
-        layout.addWidget(intro)
-
-        # Un seul fait utile à rappeler, dit calmement (règle de ton des briques
-        # 28/29 : le risque énoncé une fois, sans dramatiser). Le vrai point n'est
-        # pas « c'est dangereux » mais « c'est l'appli qui ne redémarre pas ».
-        prudence = QLabel(
-            "Les mises à jour de firmware qui l'exigent s'appliquent au prochain "
-            "redémarrage du serveur — que vous déclenchez vous-même : l'application "
-            "ne redémarre jamais le serveur."
-        )
-        prudence.setWordWrap(True)
-        prudence.setStyleSheet(f"color:{COLORS['text_secondary']};")
-        layout.addWidget(prudence)
-
-        self._fw_resume = QLabel("Chargement…")
-        self._fw_resume.setTextFormat(Qt.RichText)
-        self._fw_resume.setWordWrap(True)
-        layout.addWidget(self._fw_resume)
-
-        self._fw_meta = QLabel("—")
-        self._fw_meta.setWordWrap(True)
-        self._fw_meta.setStyleSheet(f"color:{COLORS['text_secondary']};")
-        layout.addWidget(self._fw_meta)
-
-        actions = FlowLayout(espacement=8)
-        self._fw_refresh_btn = QPushButton("Actualiser les métadonnées")
-        apply_button_style_to_widget(self._fw_refresh_btn, "secondary")
-        self._fw_refresh_btn.setToolTip(
-            "sudo fwupdmgr refresh --force — télécharge la liste des firmwares "
-            "disponibles depuis LVFS, sans rien installer."
-        )
-        self._fw_refresh_btn.clicked.connect(self._fwupd_refresh_metadata)
-        actions.addWidget(self._fw_refresh_btn)
+    # ========================================== onglet micrologiciels (brique 43)
+    def _build_firmware_box(self, layout: QVBoxLayout, zone: ZoneDefilante) -> None:
+        """Onglet « Micrologiciels » (firmware) : lecture sans sudo, 2 gestes sudo."""
+        self._fw_bandeau = BandeauEtat()
+        self._fw_resume = self._fw_bandeau.resume
+        self._fw_resume.setText("Chargement…")
+        self._fw_meta = self._fw_bandeau.ajouter_detail()
+        self._fw_meta.setText("—")
 
         self._fw_update_btn = QPushButton("Mettre à jour les firmwares")
         apply_button_style_to_widget(self._fw_update_btn, "success")
@@ -609,7 +680,18 @@ class UpdatesPage(QWidget):
             "en attente. fwupd ne redémarre jamais le serveur : à faire vous-même."
         )
         self._fw_update_btn.clicked.connect(self._fwupd_update)
-        actions.addWidget(self._fw_update_btn)
+        self._fw_bandeau.ajouter_bouton(self._fw_update_btn)
+        layout.addWidget(self._fw_bandeau)
+
+        actions = FlowLayout(espacement=GAP_SM)
+        self._fw_refresh_btn = QPushButton("Actualiser les métadonnées")
+        apply_button_style_to_widget(self._fw_refresh_btn, "secondary")
+        self._fw_refresh_btn.setToolTip(
+            "sudo fwupdmgr refresh --force — télécharge la liste des firmwares "
+            "disponibles depuis LVFS, sans rien installer."
+        )
+        self._fw_refresh_btn.clicked.connect(self._fwupd_refresh_metadata)
+        actions.addWidget(self._fw_refresh_btn)
         layout.addLayout(actions)
 
         self._fw_tree = QTreeWidget()
@@ -619,31 +701,40 @@ class UpdatesPage(QWidget):
         self._fw_tree.setRootIsDecorated(False)
         self._fw_tree.setSelectionMode(QAbstractItemView.NoSelection)
         self._fw_tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        for col in range(1, self._fw_tree.columnCount()):
+            self._fw_tree.header().setSectionResizeMode(col, QHeaderView.ResizeToContents)
         self._fw_tree.setVisible(False)   # affiché dès qu'il y a des appareils
         self._fw_tree.setMinimumHeight(140)
-        layout.addWidget(self._fw_tree, 1)
+        layout.addWidget(self._fw_tree)
 
         self._fw_console = StreamConsole()
         self._fw_console.stop_requested.connect(self._fwupd_stop)
-        self._fw_console.setMinimumHeight(100)
-        layout.addWidget(self._fw_console, 1)
-        return box
+        self._fw_console.setMinimumHeight(160)
+        layout.addWidget(self._bloc_console(self._fw_console, zone))
+
+        # Un seul fait utile à rappeler, dit calmement (règle de ton des briques
+        # 28/29 : le risque énoncé une fois, sans dramatiser). Le vrai point n'est
+        # pas « c'est dangereux » mais « c'est l'appli qui ne redémarre pas ».
+        layout.addWidget(self._note(
+            "Firmwares des appareils du serveur (BIOS/UEFI, disques, contrôleurs), "
+            "gérés par fwupd/LVFS. La lecture ne demande aucun mot de passe. Les "
+            "mises à jour qui l'exigent s'appliquent au prochain redémarrage du "
+            "serveur, que vous déclenchez vous-même : l'application ne redémarre "
+            "jamais le serveur."
+        ))
 
     # ------------------------------------------------- cycle de vie de la page
     def set_params(self, cadre: str = "", **_ignore):
-        """Ouverture ciblée depuis une vignette de l'Accueil.
+        """Ouverture ciblée (vignette du Tableau de bord, recherche…).
 
-        `cadre` = « systeme » (paquets Ubuntu) ou « firmware » (micrologiciels).
+        `cadre` = « systeme », « docker » (alias « applications ») ou « firmware ».
         """
-        # Les trois cadres sont empilés dans la page : on la fait défiler
-        # jusqu'au cadre demandé, une fois la mise en page calculée.
-        cible = {"systeme": self._sys_box, "firmware": self._fw_box}.get(
-            (cadre or "").strip().lower()
-        )
-        if cible is not None:
-            QTimer.singleShot(
-                0, lambda: self._scroll.verticalScrollBar().setValue(cible.y())
-            )
+        nom = (cadre or "").strip().lower()
+        nom = {"applications": "docker", "conteneurs": "docker",
+               "micrologiciels": "firmware"}.get(nom, nom)
+        i = self._index_onglet(nom)
+        if i >= 0 and self._tabs.isTabVisible(i):
+            self._tabs.setCurrentIndex(i)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -693,6 +784,8 @@ class UpdatesPage(QWidget):
             self._sys_tree.setVisible(False)
             self._sys_resume.setText("Non connecté au serveur.")
             self._sys_index.setText("—")
+            self._sys_bandeau.definir_niveau("")
+            self._compter_onglet("systeme", 0)
 
             fw_handle = self._fwupd_handle
             self._fwupd_handle = None
@@ -706,6 +799,8 @@ class UpdatesPage(QWidget):
             self._fw_tree.setVisible(False)
             self._fw_resume.setText("Non connecté au serveur.")
             self._fw_meta.setText("—")
+            self._fw_bandeau.definir_niveau("")
+            self._compter_onglet("firmware", 0)
 
             self._lastcheck_label.setText("Mises à jour non vérifiées.")
             self._rebuild_tree()
@@ -822,6 +917,8 @@ class UpdatesPage(QWidget):
     def _rebuild_tree(self):
         selected = self._selected_stack_name()
         self._tree.clear()
+        a_faire = 0
+        a_jour = 0
         for stack in self._stacks:
             item = QTreeWidgetItem(self._tree)
             if stack.running:
@@ -835,6 +932,8 @@ class UpdatesPage(QWidget):
             item.setText(_COL_IMAGES, ", ".join(stack.images) or "—")
 
             status = stack_update_status(stack, self._digest_cache)
+            a_faire += status in _STATUTS_A_FAIRE
+            a_jour += status in _STATUTS_A_JOUR
             text, color = _MAJ_BADGE.get(status, _MAJ_BADGE["inconnu"])
             # La sonde « majeur suivant » (core.updates.image_majeur_suivant)
             # est purement informative : elle ne prend le pas sur rien, elle
@@ -873,6 +972,14 @@ class UpdatesPage(QWidget):
 
             item.setData(_COL_NOM, _ROLE_NAME, stack.name)
         hauteur_selon_lignes(self._tree, lignes_max=12)
+        self._compter_onglet("docker", a_faire)
+        if a_faire:
+            niveau = "warning"
+        elif self._stacks and a_jour == len(self._stacks):
+            niveau = "ok"
+        else:
+            niveau = ""
+        self._docker_bandeau.definir_niveau(niveau)
         if selected:
             self._reselect(selected)
         self._update_actions_enabled()
@@ -1599,9 +1706,9 @@ class UpdatesPage(QWidget):
     def _apt_refresh(self):
         """Relit l'état APT (lecture seule, aucun sudo, aucune invite)."""
         if not self._apt_actif():
-            self._sys_box.setVisible(False)
+            self._montrer_onglet("systeme", False)
             return
-        self._sys_box.setVisible(True)
+        self._montrer_onglet("systeme", True)
         if self._ssh.is_connected():
             generation = self._session_generation
             self._ssh.run_async(
@@ -1623,11 +1730,20 @@ class UpdatesPage(QWidget):
                 "Index APT indisponible : la commande distante a échoué. "
                 "Consultez le journal puis réessayez."
             )
+            self._sys_bandeau.definir_niveau("warning")
+            self._compter_onglet("systeme", 0)
             self._apt_set_controls_enabled(not self._apt_busy)
             return
         etat = apt.parse_etat(result.stdout)
         self._apt_etat = etat
         niveau = apt.niveau_chip(etat)
+        self._sys_bandeau.definir_niveau(niveau)
+        self._compter_onglet("systeme", max(etat.total, 0))
+        # Des mises à jour de sécurité attendent : leur bouton passe en avant
+        # (brique 22), sinon il reste discret à côté de « Tout mettre à jour ».
+        apply_button_style_to_widget(
+            self._sys_secu_btn, "warning" if etat.securite > 0 else "secondary"
+        )
         couleur = _NIVEAU_TEXTE.get(niveau, COLORS["text_secondary"])
         # Même vignette d'accueil que celle posée par Santé (même texte) : sans
         # ça, elle afficherait encore « 12 paquets » juste après la mise à jour.
@@ -2029,9 +2145,9 @@ class UpdatesPage(QWidget):
     def _fwupd_refresh(self):
         """Relit l'état firmware (lecture seule, aucun sudo, aucune invite)."""
         if not self._fwupd_actif():
-            self._fw_box.setVisible(False)
+            self._montrer_onglet("firmware", False)
             return
-        self._fw_box.setVisible(True)
+        self._montrer_onglet("firmware", True)
         if self._ssh.is_connected():
             generation = self._session_generation
             self._ssh.run_async(
@@ -2055,9 +2171,13 @@ class UpdatesPage(QWidget):
                 "ou sa réponse est illisible. Consultez le journal puis réessayez."
             )
             self._fwupd_remplir_liste(etat)
+            self._fw_bandeau.definir_niveau("warning")
+            self._compter_onglet("firmware", 0)
             self._fwupd_set_controls_enabled(not self._fwupd_busy)
             return
         niveau = fwupd.niveau_chip(etat)
+        self._fw_bandeau.definir_niveau(niveau)
+        self._compter_onglet("firmware", max(etat.total, 0))
         couleur = _NIVEAU_TEXTE.get(niveau, COLORS["text_secondary"])
         # Vignette d'accueil « Firmware », jumelle de celle posée par Santé, et
         # comme elle absente si fwupd n'est pas installé.

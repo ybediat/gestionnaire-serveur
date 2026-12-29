@@ -68,7 +68,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from common_styles import COLORS, FONT_PT_KPI, RADIUS, RADIUS_SM, apply_button_style_to_widget
+from common_styles import (
+    COLORS,
+    FONT_PT_KPI,
+    FONT_PT_MOYEN,
+    GAP_MD,
+    GAP_SM,
+    LISERE,
+    PAD_XS,
+    RADIUS,
+    RADIUS_SM,
+    apply_button_style_to_widget,
+)
 from core.glances import FORMAT_HORODATAGE
 from core.ssh import ENVELOPPE_ENTREE, REPERE_FIN_SUDO
 
@@ -1313,7 +1324,7 @@ class BandeauVerdict(QLabel):
         self.setText("\n".join(str(ligne) for ligne in lignes))
         self.setStyleSheet(
             f"background:{fond}; color:{COLORS['text_primary']}; "
-            f"border:1px solid {COLORS['border']}; border-left:4px solid {couleur}; "
+            f"border:1px solid {COLORS['border']}; border-left:{LISERE}px solid {couleur}; "
             f"border-radius:{RADIUS_SM}px; padding:10px 12px;"
         )
         self.setVisible(True)
@@ -1322,6 +1333,62 @@ class BandeauVerdict(QLabel):
         """Cache le bandeau et oublie son contenu (relance d'un diagnostic)."""
         self.setText("")
         self.setVisible(False)
+
+class BandeauEtat(QFrame):
+    """En-tête d'état avec actions : une phrase, ses détails, des boutons à droite.
+
+    Même famille que `BandeauVerdict` (liseré gauche coloré par le niveau, mêmes
+    couleurs `_VERDICT_COLORS`), mais toujours visible et capable de porter des
+    boutons : c'est l'en-tête d'un onglet (page Mises à jour). Niveau vide →
+    liseré neutre (rien de connu, ou rien à signaler).
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("bandeauEtat")
+        rangee = QHBoxLayout(self)
+        rangee.setContentsMargins(GAP_MD + LISERE, GAP_MD, GAP_MD, GAP_MD)
+        rangee.setSpacing(GAP_MD)
+        self._textes = QVBoxLayout()
+        self._textes.setSpacing(PAD_XS)
+        self.resume = self._label()
+        self.resume.setStyleSheet(
+            f"font-size:{FONT_PT_MOYEN}px; font-weight:600; border:none; "
+            "background:transparent;"
+        )
+        self._textes.addWidget(self.resume)
+        rangee.addLayout(self._textes, 1)
+        self._boutons = QHBoxLayout()
+        self._boutons.setSpacing(GAP_SM)
+        rangee.addLayout(self._boutons)
+        self.definir_niveau("")
+
+    @staticmethod
+    def _label() -> QLabel:
+        lab = QLabel()
+        lab.setTextFormat(Qt.RichText)
+        lab.setWordWrap(True)
+        lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        return lab
+
+    def ajouter_detail(self) -> QLabel:
+        """Ligne de détail sous la phrase (couleur réglable par l'appelant)."""
+        lab = self._label()
+        lab.setStyleSheet(f"color:{COLORS['text_secondary']}; border:none;")
+        self._textes.addWidget(lab)
+        return lab
+
+    def ajouter_bouton(self, bouton) -> None:
+        self._boutons.addWidget(bouton, 0, Qt.AlignVCenter)
+
+    def definir_niveau(self, niveau: str) -> None:
+        """`ok` / `warning` / `danger` (ou `reussite` / `probleme`) ; vide = neutre."""
+        couleur = _VERDICT_COLORS.get(niveau, COLORS["border"]) if niveau else COLORS["border"]
+        self.setStyleSheet(
+            f"QFrame#bandeauEtat {{ background:{COLORS['card_bg']}; "
+            f"border:1px solid {COLORS['border']}; border-left:{LISERE}px solid {couleur}; "
+            f"border-radius:{RADIUS}px; }}"
+        )
 
 
 def bouton_copier(fournisseur, libelle: str = "Copier",

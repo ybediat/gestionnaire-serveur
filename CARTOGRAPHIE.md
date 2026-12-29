@@ -127,16 +127,18 @@ erreur coûte le plus cher.
 | Registre des sources par application | `core/backup_sources.py` |
 | Sauvegarde de la configuration (`/opt/stacks`, fichiers système, inventaire) | `core/backup_config.py` |
 | Automatisation (cron généré côté serveur), rotation | `modules/planificateur.py` |
-| Destination : disque externe chiffré LUKS | `modules/disque.py` |
+| Où vont les copies : choix de l'emplacement, disque de sauvegarde | `modules/disque.py`, `modules/emplacements_ui.py`, `core/emplacements_sauvegarde.py` |
 | Mes applications : ce qui est protégé, ce qui ne l'est pas | `modules/mes_applications.py`, `core/etat_applications.py`, `couverture_sauvegarde.py` (racine, logique pure) |
 | Ce qui est programmé sur le serveur (lecture seule) | `modules/fiche_programme.py`, `core/programme_serveur.py` |
+| Le serveur fait foi : réglages repris de son programme | `core/reprise_programme.py` |
 | Réplication vers un second serveur | `core/backup_distant.py`, `parcours/sauvegarde_distante.py` |
 | **Restauration** (test isolé + restauration réelle très gardée) | `modules/restauration.py` |
 
 **Tests** : `test_backups.py`, `test_backups_progression.py`, `test_backup_sources.py`,
 `test_backup_config.py`, `test_backup_distant.py`, `test_planificateur*.py`, `test_disque.py`,
 `test_couverture_sauvegarde.py`, `test_restauration.py`, `test_sauvegardes.py`,
-`test_etat_applications.py`, `test_programme_serveur.py`, `test_planning_saisie.py`.
+`test_etat_applications.py`, `test_programme_serveur.py`, `test_planning_saisie.py`,
+`test_reprise_programme.py`, `test_emplacements_sauvegarde.py`.
 
 > ⚠️ `modules/restauration.py` porte le point le plus dangereux de l'appli : le
 > `docker compose down -v` du test de restauration. La garde `est_projet_test` (préfixe de

@@ -154,7 +154,7 @@ avec l'accord de Yannis)
 
 Deux endroits formatent, et seulement eux :
 
-- la page Sauvegardes → Destination (brique 10, `modules/disque.py`) : le disque de sauvegarde,
+- la page Sauvegardes → Où vont les copies (brique 10, `modules/disque.py`) : le disque de sauvegarde,
   chiffré OU en clair, avec un conseil calculé, derrière EFFACER (ou la saisie du nom du disque
   s'il porte quelque chose et n'est pas la destination actuelle). Depuis le 21/12/2026, mêmes
   refus que l'onglet Disques (`garde_formatage`) plus « disque chiffré comme disque de

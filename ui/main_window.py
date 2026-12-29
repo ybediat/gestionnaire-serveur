@@ -212,6 +212,10 @@ class AppServices:
     # (`EtatServeurControleur.lu_le`), ou None : la bibliothèque des parcours
     # l'affiche dans son bandeau. Accès défensif (peut être None).
     etat_serveur_lu_le: Callable[[], object] = None
+    # Les réglages rangés sur le serveur ont-ils été lus pour la connexion en
+    # cours ? Le Planning attend cette lecture avant d'aligner les réglages sur
+    # le programme du serveur. Accès défensif (None = pas d'état à attendre).
+    etat_serveur_pret: Callable[[], bool] = None
 
 
 # Couleurs des états SSH pour la pastille de la barre de statut.
@@ -1789,6 +1793,7 @@ class MainWindow(QMainWindow):
             parent_widget=self,
             evenement=self.evenement,
             rafraichir_pages=self._rafraichir_apres_etat_serveur,
+            quand_pret=lambda: self._rafraichir_apres_etat_serveur(False),
         )
 
         self._services = AppServices(
@@ -1805,6 +1810,7 @@ class MainWindow(QMainWindow):
             ajouter_serveur=self.ajouter_serveur,
             reverifier_pages=lambda: self._maj_pages_conditionnelles(self._ssh_state),
             etat_serveur_lu_le=lambda: self._etat_serveur_controleur.lu_le,
+            etat_serveur_pret=lambda: self._etat_serveur_controleur.pret,
         )
 
         self.setMenuBar(_MenuBarDeplacable(self))

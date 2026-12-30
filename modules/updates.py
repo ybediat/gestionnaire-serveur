@@ -1377,7 +1377,8 @@ class UpdatesPage(QWidget):
 
         L'éditeur garde ses propres règles : copie de l'ancien fichier, refus si le
         fichier a changé entre-temps, contrôle par `docker compose config`. Le
-        changement ne s'applique qu'à la prochaine mise à jour de l'application.
+        changement ne prend effet qu'une fois l'application recréée (mise à jour,
+        ou redémarrage proposé par l'éditeur s'il le propose).
         """
         stack = self._stack_nommee(name)
         if stack is None or self._operation_active() or not self._require_connected():

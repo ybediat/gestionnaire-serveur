@@ -80,7 +80,8 @@ def etiquette_cible(tag_actuel: str, version_latest: str) -> str:
     if not m or not dernier:
         return ""
     prefixe, numeros, variante = m.group(1), m.group(2), m.group(3) or ""
-    actuels = tuple(int(n) for n in numeros.split("."))
+    morceaux = numeros.split(".")
+    actuels = tuple(int(n) for n in morceaux)
     if any(c.isdigit() for c in variante):
         return ""
     if len(dernier) < len(actuels):
@@ -89,7 +90,12 @@ def etiquette_cible(tag_actuel: str, version_latest: str) -> str:
     nouveaux = dernier[: len(actuels)]
     if nouveaux <= actuels:
         return ""
-    return prefixe + ".".join(str(n) for n in nouveaux) + variante
+    # Zéros de tête gardés (`2024.06.1` → `2024.07.2`, pas `2024.7.2`).
+    textes = [
+        str(n).zfill(len(m)) if len(m) > 1 and m.startswith("0") else str(n)
+        for n, m in zip(nouveaux, morceaux)
+    ]
+    return prefixe + ".".join(textes) + variante
 
 
 # ------------------------------------------------------------- dans le compose
@@ -406,13 +412,37 @@ def preparer_changement(
     return changement
 
 
-def est_majeure(tag_avant: str, tag_apres: str) -> bool:
-    """Le passage change-t-il de version majeure (le 2e numéro en 0.x) ?"""
+_DEPOTS_POSTGRES = ("postgres", "postgis", "pgvector", "timescale")
+
+
+def est_majeure(tag_avant: str, tag_apres: str, base: bool = False,
+                image: str = "") -> bool:
+    """Le passage change-t-il de version majeure (le 2e numéro en 0.x) ?
+
+    Pour une base de données (`base=True`), les deux premiers numéros comptent :
+    MySQL 8.0 → 8.4, MongoDB 4.2 → 4.4 ou MariaDB 10.6 → 10.11 changent le
+    format des données. Seul Postgres, depuis la 10, met la majeure au seul
+    premier numéro.
+    """
     avant, apres = numeros_version(tag_avant), numeros_version(tag_apres)
     if not avant or not apres:
         return True   # dans le doute, on prévient
     garder = 2 if avant[0] == 0 else 1
+    if base:
+        depot = depot_normalise(separer_image(image)[0])
+        postgres = any(mot in depot for mot in _DEPOTS_POSTGRES) and avant[0] >= 10
+        if not postgres:
+            garder = 2
     return avant[:garder] != apres[:garder]
+
+
+def saut_majeur(tag_avant: str, tag_apres: str) -> int:
+    """De combien de versions majeures on saute (premier numéro ; 2e en 0.x)."""
+    avant, apres = numeros_version(tag_avant), numeros_version(tag_apres)
+    if not avant or not apres:
+        return 0
+    i = 1 if avant[0] == 0 and apres[0] == 0 and len(avant) > 1 and len(apres) > 1 else 0
+    return apres[i] - avant[i]
 
 
 def peut_changer_seul(role: str, statut: str) -> bool:

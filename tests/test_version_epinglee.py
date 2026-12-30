@@ -275,3 +275,27 @@ def test_passage_coupe_par_la_deconnexion_est_signale_puis_oublie(monkeypatch):
     assert "dit déjà 1.37.2" in erreurs[0] and ".bak-20261230" in erreurs[0]
     up.UpdatesPage._version_coupee(page)          # plus rien à signaler
     assert len(erreurs) == 1
+
+
+def test_majeure_d_une_base():
+    from core.version_epinglee import est_majeure
+    assert est_majeure("8.0.36", "8.4.0", base=True, image="mysql:8.0.36")
+    assert est_majeure("10.6", "10.11", base=True, image="mariadb:10.6")
+    assert est_majeure("4.2", "4.4", base=True, image="mongo:4.2")
+    assert not est_majeure("8.0.36", "8.0.39", base=True, image="mysql:8.0.36")
+    assert not est_majeure("16.4", "16.6", base=True, image="postgres:16.4")
+    assert est_majeure("16.4", "17.0", base=True, image="postgres:16.4")
+    assert est_majeure("9.6", "9.7", base=True, image="postgres:9.6")
+    assert not est_majeure("8.0.36", "8.4.0")      # hors base : 1er numéro
+
+
+def test_saut_majeur():
+    from core.version_epinglee import saut_majeur
+    assert saut_majeur("32.0.5-apache", "34.0.1-apache") == 2
+    assert saut_majeur("1", "2") == 1
+    assert saut_majeur("0.14.0", "0.16.0") == 2
+    assert saut_majeur("1.37.1", "1.37.2") == 0
+
+
+def test_zeros_de_tete_gardes():
+    assert etiquette_cible("2024.06.1", "2024.7.2") == "2024.07.2"

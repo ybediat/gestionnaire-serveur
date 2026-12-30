@@ -80,6 +80,7 @@ from core.version_epinglee import (
     peut_changer_seul,
     preparer_changement,
     ressemble_a_une_base,
+    saut_majeur,
     separer_image,
 )
 from core.docker_api import extract_web_ports, parse_docker_ps
@@ -1322,10 +1323,18 @@ class UpdatesPage(QWidget):
                 # trouvé `dockge:2` : c'est la seule façon d'y passer.
                 suivant = image_majeur_suivant(image)
                 cible = separer_image(suivant)[1] if suivant else ""
+            tag = separer_image(image)[1]
+            base = role == "base de données"
+            if cible and base and est_majeure(tag, cible, base=True, image=image):
+                # MySQL 8.0 → 8.4 : « même majeure » pour la sonde, pas pour
+                # les fichiers de données.
+                cible = ""
+            if cible and saut_majeur(tag, cible) > 1:
+                # Nextcloud (et d'autres) refusent de sauter une majeure : il
+                # faut passer par chacune, à la main.
+                cible = ""
             if cible:
-                cibles[logiciel.service] = (
-                    cible, est_majeure(separer_image(image)[1], cible)
-                )
+                cibles[logiciel.service] = (cible, est_majeure(tag, cible))
         return cibles
 
     def _etat_logiciel(self, stack, logiciel, verifie: bool):
@@ -1444,7 +1453,12 @@ class UpdatesPage(QWidget):
         if contexte["gen"] != getattr(self, "_version_gen", 0):
             return True
         if not self._ssh.is_connected():
-            self._version_abandon()
+            chemin = contexte.pop("ecriture_en_cours", "")
+            self._version_abandon(message=(
+                f"La connexion a été perdue pendant l'écriture de {chemin} : le "
+                "fichier a pu être modifié ou non. Une fois reconnecté, vérifiez-le "
+                "avec « Modifier le compose… »."
+            ) if chemin else "")
             return True
         return False
 
@@ -1469,7 +1483,10 @@ class UpdatesPage(QWidget):
             if lecture.etat == "illisible" and not sudo:
                 self._version_lire(contexte, chemin, True, suite)
                 return
-            if lecture.etat not in ("ok", "absent") or lecture.binaire:
+            # Encodage douteux (latin-1…) : la réécriture remplacerait des
+            # caractères (un mot de passe du .env, par exemple).
+            if lecture.etat not in ("ok", "absent") or lecture.binaire \
+                    or lecture.encodage_douteux:
                 self._version_abandon(message=(
                     f"Impossible de lire {chemin} sur le serveur. Utilisez "
                     "« Modifier le compose… » pour le changer à la main."
@@ -1552,7 +1569,6 @@ class UpdatesPage(QWidget):
         stack, logiciel = contexte["stack"], contexte["logiciel"]
         changement = contexte["changement"]
         tag_avant = separer_image(changement.image_avant)[1]
-        majeure = est_majeure(tag_avant, contexte["cible"])
         # Seuls les services dont la ligne `image:` change sont téléchargés et
         # recréés : jamais toute l'application (une base en `latest` à côté
         # pourrait sinon changer de version majeure au passage).
@@ -1563,6 +1579,10 @@ class UpdatesPage(QWidget):
             nom for nom in services
             if ressemble_a_une_base(nom, logiciel.image, bloc_service(textes_compose, nom))
         ]
+        majeure = est_majeure(
+            tag_avant, contexte["cible"], base=bool(bases), image=logiciel.image
+        )
+        contexte["bases"] = bases
         # Revérifié ici, sur l'étiquette réellement visée et avec les volumes du
         # compose : le bouton ne savait que le nom de l'image.
         if majeure and bases:
@@ -1665,6 +1685,7 @@ class UpdatesPage(QWidget):
         def ecrit(resultat):
             if self._version_perime(contexte):
                 return
+            contexte.pop("ecriture_en_cours", None)
             if resultat.exit_code != 0:
                 erreur = (resultat.stderr or "").strip()
                 if "CHANGE|" in erreur:
@@ -1683,6 +1704,7 @@ class UpdatesPage(QWidget):
                 return
             suite(edition_fichier.analyser_ecriture(resultat.stdout))
 
+        contexte["ecriture_en_cours"] = chemin
         self._ssh.run_async(
             cmd, ecrit, input_data=entree,
             # La commande contient le fichier (un .env porte des mots de passe).
@@ -1760,8 +1782,15 @@ class UpdatesPage(QWidget):
             f"Attention : {fichier.chemin} dit déjà {contexte['cible']}. L'ancien "
             f"fichier est gardé dans {copie}.\n\n"
             f"Remettre l'ancien fichier, puis relancer {', '.join(contexte['services'])} "
-            f"avec l'ancienne version ({tag_avant}) ?"
+            f"avec l'ancienne version ({tag_avant}) ?\n\n"
+            "⚠ Si la nouvelle version a démarré avant d'échouer, elle a pu convertir "
+            "ses données : l'ancienne risque alors de ne plus les relire."
         )
+        if contexte.get("bases"):
+            texte += (
+                " C'est une base de données : en cas de doute, restaurez plutôt la "
+                "sauvegarde faite avant (page Restauration)."
+            )
         apercu = [
             f"# {fichier.chemin}",
             edition_fichier.resume_diff(fichier.apres, fichier.avant),

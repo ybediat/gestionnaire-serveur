@@ -13,6 +13,9 @@ import pytest
 
 from core.edition_fichier import (
     MARQUEUR_VERIFICATION,
+    ErreurEdition,
+    analyser_projet_stack,
+    build_projet_stack_cmd,
     analyser_ecriture,
     analyser_lecture,
     build_lecture_cmd,
@@ -90,8 +93,19 @@ def test_la_lecture_annonce_le_validateur_du_env():
 def test_ligne_erreur_lit_les_messages_des_outils():
     assert ligne_erreur("compose", "yaml: line 12: did not find expected key") == 12
     assert ligne_erreur("json", "Expecting value: line 3 column 5 (char 20)") == 3
-    assert ligne_erreur("sshd", "/tmp/x line 7: Bad configuration option") == 7
+    assert ligne_erreur("sshd", "/tmp/tmp.Ab12Cd line 7: Bad configuration option") == 7
+    assert ligne_erreur(
+        "sshd", "/etc/ssh/.gs-edition-20261230-010000-AbCd line 2: Bad option"
+    ) == 2
     assert ligne_erreur("compose", "service \"web\" refers to undefined network") is None
+
+
+def test_ligne_erreur_ignore_une_erreur_d_un_autre_fichier():
+    # Le .env voisin d'un compose, un Include de sshd : pas une ligne de l'éditeur.
+    assert ligne_erreur("compose", "failed to read /opt/stacks/a/.env: line 4: bad") is None
+    assert ligne_erreur(
+        "sshd", "/etc/ssh/sshd_config.d/10-x.conf line 3: Bad configuration option"
+    ) is None
 
 
 def test_ligne_erreur_ignore_le_compose_voisin_d_un_env():
@@ -223,12 +237,41 @@ def test_un_commentaire_francais_n_est_pas_un_piege():
 
 def test_espace_en_fin_de_ligne_d_un_env():
     pieges = caracteres_pieges("MOT=secret  \nAUTRE=1\n", "/opt/stacks/a/.env")
-    assert [(p.ligne, p.nature) for p in pieges] == [(0, "espace en fin de ligne")]
+    assert [(p.ligne, p.nature) for p in pieges] == [
+        (0, "espace en fin de ligne (gardée par certains programmes)")
+    ]
     assert corriger_pieges("MOT=secret  \nAUTRE=1\n", "/opt/stacks/a/.env") == (
         "MOT=secret\nAUTRE=1\n"
     )
     # Hors .env, une espace finale n'est pas signalée.
     assert caracteres_pieges("cle = 1  \n", "/etc/app.ini") == []
+
+
+def test_le_francais_des_valeurs_n_est_pas_un_piege():
+    texte = (
+        "services:\n  app:\n    labels:\n"
+        "      titre: \"L\u2019atelier d\u2019Anne\u00a0: ouvert \u2013 lundi\"\n"
+        "    command: sh -c 'echo ok'  # l\u2019essai\u00a0!\n"
+    )
+    assert caracteres_pieges(texte, "/opt/stacks/a/compose.yaml") == []
+
+
+def test_un_bloc_litteral_yaml_garde_ses_tabulations():
+    texte = "configs:\n  script:\n    content: |\n      a\tb\n      \tc\u2019est\u00a0: \u201cx\u201d\nautre:\n\tcle: 1\n"
+    pieges = caracteres_pieges(texte, "/s/compose.yaml")
+    # Seule la tabulation HORS du bloc (ligne 7) est signalée.
+    assert [(p.ligne, p.colonne) for p in pieges] == [(6, 0)]
+
+
+def test_un_fichier_de_texte_libre_ne_signale_que_les_invisibles():
+    texte = "\u201cBonjour\u201d \u2013 l\u2019\u00e9quipe\u200b\n"
+    pieges = caracteres_pieges(texte, "/srv/site/README.md")
+    assert [p.nature for p in pieges] == ["caractère invisible"]
+
+
+def test_tiret_typographique_d_une_liste_ou_d_une_option():
+    pieges = caracteres_pieges("cmd:\n  \u2013 \u2013force\n", "/s/compose.yml")
+    assert [(p.ligne, p.colonne) for p in pieges] == [(1, 2), (1, 4)]
 
 
 def test_caracteres_invisibles_signales_meme_en_commentaire():
@@ -247,13 +290,34 @@ def test_resume_des_pieges_lisible():
 # ============================================================================
 #                          REDÉMARRER LA STACK
 # ============================================================================
-def test_redemarrage_vise_le_compose_edite():
+def test_redemarrage_sans_conteneur_laisse_compose_choisir_ses_fichiers():
+    # Pas de -f : compose.override.yaml reste pris en compte.
     assert build_redemarrage_stack_cmd("/opt/stacks/mon app/docker-compose.yml") == (
-        "cd '/opt/stacks/mon app' && docker compose -f docker-compose.yml up -d"
+        "cd '/opt/stacks/mon app' && docker compose up -d --wait --wait-timeout 120"
     )
     assert build_redemarrage_stack_cmd("/opt/stacks/vault/.env") == (
-        "cd /opt/stacks/vault && docker compose up -d"
+        "cd /opt/stacks/vault && docker compose up -d --wait --wait-timeout 120"
     )
+
+
+def test_redemarrage_reprend_le_projet_et_les_fichiers_des_conteneurs():
+    # Stack Portainer : dossier numéroté, projet « nextcloud », deux fichiers.
+    lecture = build_projet_stack_cmd("/data/compose/12/docker-compose.yml")
+    assert "label=com.docker.compose.project.working_dir=/data/compose/12" in lecture
+    projet, fichiers = analyser_projet_stack(
+        "nextcloud|/data/compose/12/docker-compose.yml,/data/compose/12/o.yml\n" * 2
+    )
+    cmd = build_redemarrage_stack_cmd("/data/compose/12/docker-compose.yml", projet, fichiers)
+    assert "--project-name nextcloud" in cmd
+    assert "-f /data/compose/12/docker-compose.yml -f /data/compose/12/o.yml" in cmd
+    assert "--project-directory /data/compose/12" in cmd
+    assert cmd.endswith("up -d --wait --wait-timeout 120")
+    assert analyser_projet_stack("") == ("", "")
+
+
+def test_deux_projets_dans_un_dossier_bloquent_le_redemarrage():
+    with pytest.raises(ErreurEdition):
+        analyser_projet_stack("a|/s/compose.yaml\nb|/s/compose.yaml\n")
 
 
 def test_les_nouvelles_commandes_ont_leur_fixture():
@@ -270,3 +334,8 @@ def test_les_nouvelles_commandes_ont_leur_fixture():
     )).startswith("VALIDATION|")
     assert resoudre(build_redemarrage_stack_cmd("/opt/stacks/a/compose.yaml"))
     assert resoudre(build_redemarrage_stack_cmd("/opt/stacks/a/.env"))
+    assert resoudre(build_redemarrage_stack_cmd(
+        "/opt/stacks/a/compose.yaml", "a", "/opt/stacks/a/compose.yaml"
+    ))
+    # Lecture du projet : réponse vide (aucun conteneur), donc repli sûr.
+    assert resoudre(build_projet_stack_cmd("/opt/stacks/a/compose.yaml")) == ""

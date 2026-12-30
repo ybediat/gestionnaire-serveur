@@ -109,6 +109,10 @@ SUDO = r"^(?:sudo (?:-S -p '' )?)?"
 
 # (regex, "fichier:<nom>.txt" | texte littéral | fonction sans argument, exit_code)
 FIXTURES: list[tuple[str, object, int]] = [
+    # ── Éditeur de fichiers : projet Compose des conteneurs d'un dossier ──
+    # EN TÊTE (un `docker ps` générique le capterait). Réponse vide = aucun
+    # conteneur : « Redémarrer la stack » retombe sur `cd <dossier> && up -d`.
+    (r"^docker ps -a --filter '?label=com\.docker\.compose\.project\.working_dir=", "", 0),
     # ── Test complet de restauration (core/essai_restauration.py) ──
     # EN TÊTE : `docker ps -a`, `docker inspect -f`, `sh -c` et `docker run`
     # sont captés plus bas par des motifs génériques.

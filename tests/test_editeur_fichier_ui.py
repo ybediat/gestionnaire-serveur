@@ -393,8 +393,17 @@ def test_un_compose_enregistre_propose_de_redemarrer_la_stack(qapp, monkeypatch)
     assert dialogue._btn_versions.isHidden() is False  # la copie vient d'être créée
 
     dialogue._redemarrer_stack()
+    # 1er temps : lire le projet Compose des conteneurs du dossier.
+    lecture, rappel_lecture, _ = ssh.appels[-1]
+    assert "com.docker.compose.project.working_dir=/opt/stacks/web" in lecture
+    rappel_lecture(_resultat(
+        "web|/opt/stacks/web/compose.yaml,/opt/stacks/web/compose.override.yaml\n"
+    ))
+    # 2e temps : la commande vise CE projet, avec tous ses fichiers.
     commande, rappel, options = ssh.appels[-1]
-    assert commande == "cd /opt/stacks/web && docker compose -f compose.yaml up -d"
+    assert "--project-name web" in commande
+    assert "-f /opt/stacks/web/compose.override.yaml" in commande
+    assert "up -d --wait" in commande
     assert options.get("timeout", 0) >= 600
     rappel(_resultat("", code=0))
     assert dialogue._btn_appliquer.isHidden() is True

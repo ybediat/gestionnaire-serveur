@@ -47,7 +47,6 @@ from PySide6.QtGui import (
     QTextFormat,
 )
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
     QDialog,
     QFrame,
@@ -84,6 +83,8 @@ from core.edition_fichier import (
     analyser_lecture,
     build_ecriture_cmd,
     build_lecture_cmd,
+    analyser_projet_stack,
+    build_projet_stack_cmd,
     build_redemarrage_stack_cmd,
     build_verification_cmd,
     caracteres_pieges,
@@ -686,6 +687,21 @@ class _DialogueVersions(QDialog):
         if chemin != self._en_cours:
             return  # une autre version a été choisie entre-temps
         lecture = analyser_lecture(resultat.stdout if resultat.exit_code == 0 else "")
+        if lecture.etat == "illisible" and not self._sudo:
+            # Une copie faite par un enregistrement en root est en 600.
+            reponse = QMessageBox.question(
+                self, "Droits insuffisants",
+                "Cette copie appartient à root (elle a été faite par un "
+                "enregistrement avec les droits root). La relire avec les droits "
+                "root (sudo) ?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+            )
+            if reponse == QMessageBox.Yes:
+                self._sudo = True
+                element = self._liste.currentItem()
+                if element is not None and element.data(Qt.UserRole) == chemin:
+                    self._choisir(element)
+                return
         if lecture.etat != "ok" or lecture.binaire or lecture.encodage_douteux:
             self._etat.setText("Cette copie n'a pas pu être lue.")
             return
@@ -1826,24 +1842,62 @@ class EditeurFichier(QDialog):
         )
 
     def _redemarrer_stack(self) -> None:
+        """Premier temps : sous quel projet Compose tourne la stack ?
+
+        Lecture seule, sans confirmation. Le second temps (`_confirmer_redemarrage`)
+        construit la commande avec le projet et les fichiers réels : un simple
+        `cd dossier && up -d` créerait un SECOND projet pour une stack lancée sous
+        un autre nom (Portainer, `-p`) et oublierait ses fichiers de surcharge.
+        """
         if self._busy or not self._chemin or not self._connecte():
             return
         if self._est_modifie():
             return  # le texte affiché n'est pas celui du serveur
         try:
-            cmd = build_redemarrage_stack_cmd(self._chemin)
+            lecture = build_projet_stack_cmd(self._chemin)
+        except ErreurEdition as exc:
+            show_error(self, "Redémarrage impossible", str(exc))
+            return
+        operation_id = self._commencer_operation()
+        if operation_id is None:
+            return
+        self._dire("Recherche du projet Docker Compose de cette stack…")
+        self._ssh.run_async(
+            lecture,
+            lambda r, op=operation_id: self._confirmer_redemarrage(r, op),
+        )
+
+    def _confirmer_redemarrage(self, resultat, operation_id: int) -> None:
+        if not self._operation_courante(operation_id):
+            return
+        self._set_busy(False)
+        projet, fichiers = "", ""
+        if resultat.exit_code == 0:
+            try:
+                projet, fichiers = analyser_projet_stack(resultat.stdout)
+            except ErreurEdition as exc:
+                self._dire("Redémarrage non lancé.")
+                show_error(self, "Plusieurs projets dans ce dossier", str(exc))
+                return
+        try:
+            cmd = build_redemarrage_stack_cmd(self._chemin, projet, fichiers)
         except ErreurEdition as exc:
             show_error(self, "Redémarrage impossible", str(exc))
             return
         dossier = posixpath.dirname(self._chemin)
+        cible = (
+            f"au projet « {projet} » (dossier {dossier})" if projet
+            else f"aux conteneurs de {dossier}"
+        )
         if not confirm_action(
             self, "Redémarrer la stack",
-            f"Appliquer le fichier enregistré aux conteneurs de {dossier}. "
-            "Docker Compose recrée seulement ceux dont la configuration a changé "
-            "(courte coupure du service) et télécharge la nouvelle image si "
-            "l'étiquette a changé.",
+            f"Appliquer le fichier enregistré {cible}. Docker Compose recrée "
+            "seulement les conteneurs dont la configuration a changé (courte "
+            "coupure du service), télécharge la nouvelle image si l'étiquette a "
+            "changé, puis attend jusqu'à 2 minutes qu'ils tournent.",
             cmd,
         ):
+            self._dire("Redémarrage annulé : le fichier est enregistré, les conteneurs n'ont pas changé.")
             return
         operation_id = self._commencer_operation()
         if operation_id is None:
@@ -1989,8 +2043,8 @@ class EditeurFichier(QDialog):
             "• Garder mon texte : il reste affiché ; à l'enregistrement, la "
             "confirmation montrera aussi les changements du serveur qui seront "
             "remplacés (lignes « - »).\n"
-            "• Prendre la version du serveur : votre texte est copié dans le "
-            "presse-papiers, puis remplacé par la version actuelle du serveur."
+            "• Prendre la version du serveur : elle remplace votre texte dans "
+            "l'éditeur ; Ctrl+Z rend votre texte tant que l'éditeur reste ouvert."
         )
         garder = boite.addButton("Garder mon texte", QMessageBox.AcceptRole)
         prendre = boite.addButton("Prendre la version du serveur", QMessageBox.ActionRole)
@@ -1999,11 +2053,12 @@ class EditeurFichier(QDialog):
         boite.setDefaultButton(garder)
         boite.exec()
         if boite.clickedButton() is prendre:
-            QApplication.clipboard().setText(mien)
+            # Pas de presse-papiers : pour un `.env`, les mots de passe
+            # finiraient dans l'historique de Windows (Win+V). Le remplacement
+            # reste annulable.
             self._zone.remplacer_tout(serveur)
             self._dire(
-                "Version du serveur affichée. Votre texte est dans le "
-                "presse-papiers (Ctrl+V pour le retrouver)."
+                "Version du serveur affichée. Ctrl+Z rend votre texte."
             )
         else:
             self._dire(

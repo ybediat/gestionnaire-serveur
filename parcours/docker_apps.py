@@ -163,8 +163,12 @@ _COMPOSE_KUMA = (
 services:
   uptime-kuma:
     container_name: uptime-kuma
-    image: louislam/uptime-kuma:1
+    image: louislam/uptime-kuma:2
     restart: unless-stopped
+    environment:
+      # Kuma 2 demande au premier lancement quelle base utiliser : on fixe
+      # SQLite (le fichier kuma.db du dossier data, que la sauvegarde archive).
+      - UPTIME_KUMA_DB_TYPE=sqlite
     ports:
       - 127.0.0.1:3001:3001
     volumes:
@@ -186,16 +190,17 @@ services:
 #     moniteur — au pire il cesse d'être suivi. C'est ce qui permet à l'humain
 #     de continuer librement dans l'interface de Kuma sans que l'appli marche
 #     dessus.
-# Image épinglée sur le tag compatible Kuma v1 (`uptime-kuma-v1-*`, la même
-# ligne majeure que `louislam/uptime-kuma:1` ci-dessus) plutôt que `latest` :
-# AutoKuma ne publie aucun tag majeur flottant générique, seulement des tags
-# scindés par compatibilité — à revérifier de temps en temps (projet jeune,
-# pas de promesse de stabilité au-delà de cette ligne).
+# Image sur le tag majeur `2` (AutoKuma 2.0.0, stable du 12/11/2025) : depuis
+# cette version, les tags SANS préfixe visent Uptime Kuma 2, la même ligne
+# majeure que `louislam/uptime-kuma:2` ci-dessus ; les tags `uptime-kuma-v1-*`
+# ne servent plus qu'aux serveurs restés en Kuma 1. Les 2.1.0-rc ne sont pas
+# des versions stables (vérifié le 31/12/2026 sur ghcr.io et les notes de
+# version du dépôt BigBoot/AutoKuma).
 _COMPOSE_AUTOKUMA = """\
 services:
   autokuma:
     container_name: autokuma
-    image: ghcr.io/bigboot/autokuma:uptime-kuma-v1-master
+    image: ghcr.io/bigboot/autokuma:2
     restart: unless-stopped
     environment:
       - AUTOKUMA__KUMA__URL=http://uptime-kuma:3001

@@ -24,8 +24,13 @@ from core.reseaux import NOMS_FAMILLES, yaml_reseaux_service
 # sur le serveur de Yannis. Une installation neuve part directement de ce jeu ;
 # un serveur déjà installé suit la marche « une mineure à la fois » de
 # l'étape de mise à jour (parcours acces_services).
-PANGOLIN_VERSION = "1.27.2"
-GERBIL_VERSION = "1.6.0"
+# 31/12/2026 : Pangolin 1.29.1 et Gerbil 1.6.1 (dernières stables). Le compose
+# et les fichiers Traefik de l'installateur 1.29.1 sont identiques à ceux de
+# 1.27.2 (Traefik toujours figé en v3.7.20, Badger toujours v1.8.0). La 1.28.0
+# migre la base au démarrage : sauvegarder le dossier config avant, aucun
+# retour arrière simple. Pas encore essayé sur le serveur de Yannis.
+PANGOLIN_VERSION = "1.29.1"
+GERBIL_VERSION = "1.6.1"
 TRAEFIK_VERSION = "v3.7"
 BADGER_VERSION = "v1.8.0"
 # Nom HISTORIQUE (13/10/2026) : « oppela » est une coquille d'origine inconnue,

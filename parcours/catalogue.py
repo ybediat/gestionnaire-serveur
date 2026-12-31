@@ -200,7 +200,7 @@ _CLES_HOTE_SFTP = (
 _COMPOSE_ADGUARD = """\
 services:
   adguardhome:
-    image: adguard/adguardhome:v1.0.1
+    image: adguard/adguardhome:v1.0.3
     container_name: adguardhome
     restart: unless-stopped
     ports:
@@ -212,13 +212,15 @@ services:
       - ./conf:/opt/adguardhome/conf
 """
 
-# MariaDB reste en 11 (11.8, longue durée) pour Nextcloud alors que les autres
-# bases passent en 12 (04/12/2026) : Nextcloud 34 recommande la 11.8 et n'accepte
-# officiellement la 12.3 qu'à partir de Nextcloud 35. À revoir au passage en 35.
+# Nextcloud 35 (ligne « production » du registre au 31/12/2026) accepte
+# officiellement MariaDB 10.11 / 11.4 / 11.8 / 12.3 (exigences système de sa
+# documentation) : sa base passe donc en 12 (12.3, longue durée), comme les
+# autres. La 13 n'est PAS dans cette liste : ne pas monter plus haut sans
+# relire ces exigences.
 _COMPOSE_NEXTCLOUD = """\
 services:
   nextcloud:
-    image: nextcloud:34-apache
+    image: nextcloud:35-apache
     container_name: nextcloud
     restart: unless-stopped
     environment:
@@ -242,7 +244,7 @@ services:
       - fichiers
 
   db:
-    image: mariadb:11
+    image: mariadb:12
     container_name: nextcloud-db
     restart: unless-stopped
     environment:
@@ -294,6 +296,8 @@ MYSQL_ROOT_PASSWORD=__ALEA_2__
 # rendrait un __HOST__ figé au moment de l'installation faux la moitié du
 # temps). L'appel reste ainsi local à la machine, sans jamais quitter la box,
 # quel que soit l'endroit d'où l'admin se connecte.
+# Tag `7` gardé (31/12/2026, vérifié par Yannis) : la 7.2.x (7.2.7) est la
+# dernière version stable d'OpenCloud ; la 9 est une version « rolling ».
 _COMPOSE_OPENCLOUD = """\
 services:
   opencloud:
@@ -330,7 +334,7 @@ networks:
 _COMPOSE_RADICALE = """\
 services:
   radicale:
-    image: opencloudeu/radicale:v3.9.2
+    image: opencloudeu/radicale:v3.9.3
     container_name: radicale
     restart: unless-stopped
     user: "1000:1000"
@@ -781,7 +785,7 @@ _COMPOSE_JELLYFIN_NVIDIA = """\
 _COMPOSE_NAVIDROME = """\
 services:
   navidrome:
-    image: deluan/navidrome:0.65.0
+    image: deluan/navidrome:0.66.0
     container_name: navidrome
     restart: unless-stopped
     environment:
@@ -805,11 +809,11 @@ networks:
 # d'après `mem_limit` s'il existe, sinon d'après la RAM du serveur. Aucun
 # `chown` côté hôte : ce même script démarre en root, donne les dossiers montés
 # à son utilisateur (UID 1000), puis abandonne root (vérifié dans
-# scripts/init-without-ocr.sh de la v3.5.0).
+# scripts/init-without-ocr.sh de la v3.5.0, inchangé en v3.6.3).
 _COMPOSE_STIRLINGPDF = """\
 services:
   stirling-pdf:
-    image: stirlingtools/stirling-pdf:3.5.0
+    image: stirlingtools/stirling-pdf:3.6.3
     container_name: stirling-pdf
     restart: unless-stopped
     environment:
@@ -861,7 +865,7 @@ networks:
 _COMPOSE_TRILIUM = """\
 services:
   trilium:
-    image: triliumnext/trilium:v0.108.0
+    image: triliumnext/trilium:v0.109.0
     container_name: trilium
     restart: unless-stopped
     environment:
@@ -919,7 +923,7 @@ services:
       - ./postgres:/var/lib/postgresql/data
 
   webserver:
-    image: ghcr.io/paperless-ngx/paperless-ngx:3.5
+    image: ghcr.io/paperless-ngx/paperless-ngx:3.6
     container_name: paperless
     restart: unless-stopped
     depends_on:
@@ -1051,7 +1055,7 @@ services:
       timeout: 5s
       retries: 5
   etherpad:
-    image: etherpad/etherpad:3.3
+    image: etherpad/etherpad:3.5
     container_name: etherpad
     restart: unless-stopped
     environment:
@@ -1134,7 +1138,7 @@ services:
       timeout: 5s
       retries: 5
   rallly:
-    image: lukevella/rallly:4.17
+    image: lukevella/rallly:4.18
     container_name: rallly
     restart: unless-stopped
     env_file:
@@ -1204,7 +1208,7 @@ _SECRET_RALLLY = (
 _COMPOSE_MAILPIT = """\
 services:
   mailpit:
-    image: axllent/mailpit:v1.34
+    image: axllent/mailpit:v1.35
     container_name: mailpit
     restart: unless-stopped
     ports:
@@ -1278,7 +1282,7 @@ MP_SMTP_RELAY_ALLOWED_RECIPIENTS='@exemple\\.fr$'"""
 _COMPOSE_NTFY = """\
 services:
   ntfy:
-    image: binwiederhier/ntfy:v2.40
+    image: binwiederhier/ntfy:v2.41
     container_name: ntfy
     command: serve
     restart: unless-stopped

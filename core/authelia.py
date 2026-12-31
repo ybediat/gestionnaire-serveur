@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 
-AUTHELIA_VERSION = "4.39.20"
+AUTHELIA_VERSION = "4.39.28"
 AUTHELIA_IMAGE = f"authelia/authelia:{AUTHELIA_VERSION}"
 # Nom HISTORIQUE (13/10/2026) : « oppela » est une coquille d'origine inconnue,
 # chassée de tous les textes visibles. Elle reste ICI, et dans les dossiers

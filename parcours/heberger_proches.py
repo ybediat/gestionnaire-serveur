@@ -75,7 +75,7 @@ services:
 _COMPOSE_GOTOSOCIAL = """\
 services:
   gotosocial:
-    image: superseriousbusiness/gotosocial:0.22.3
+    image: superseriousbusiness/gotosocial:0.22.6
     container_name: gotosocial
     restart: unless-stopped
     environment:

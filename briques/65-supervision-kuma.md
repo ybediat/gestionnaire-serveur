@@ -47,16 +47,17 @@ réseau `proxy` (il joint Kuma par son nom de conteneur), **aucun port publié**
 donc **aucune règle ufw**. `requiert=("kuma_securiser",)` — sa seule vraie
 dépendance technique (Kuma doit exister et avoir un compte).
 
-Image épinglée sur `uptime-kuma-v1-master` (compat avec `louislam/uptime-kuma:1`
-ci-dessus) plutôt que `latest` : AutoKuma ne publie aucun tag majeur flottant
-générique, seulement des tags scindés par compatibilité — à revérifier de temps
-en temps (projet jeune, sans promesse de stabilité au-delà de cette ligne).
+Image sur le tag majeur `2` (AutoKuma 2.0.0, compatible `louislam/uptime-kuma:2`
+ci-dessus ; mise à jour du 31/12/2026, l'appli étant passée en Kuma 2). Depuis
+AutoKuma 2.0.0, les tags sans préfixe visent Kuma 2 ; les tags `uptime-kuma-v1-*`
+restent pour Kuma 1. À l'origine, l'image était épinglée sur
+`uptime-kuma-v1-master`, faute de tag majeur flottant à l'époque.
 
 ```yaml
 services:
   autokuma:
     container_name: autokuma
-    image: ghcr.io/bigboot/autokuma:uptime-kuma-v1-master
+    image: ghcr.io/bigboot/autokuma:2
     restart: unless-stopped
     environment:
       - AUTOKUMA__KUMA__URL=http://uptime-kuma:3001

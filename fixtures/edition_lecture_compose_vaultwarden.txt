@@ -1,0 +1,14 @@
+TAILLE|139
+SHA|5c1e0a6f2b3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607182930a1b2c3d
+INSCRIPTIBLE|non
+DOSSIER_INSCRIPTIBLE|non
+PROPRIETAIRE|non
+LIENS|1
+SAUVEGARDES|0
+DEBUT
+services:
+  vaultwarden:
+    image: vaultwarden/server:1.37.1
+    restart: unless-stopped
+    volumes:
+      - ./data:/data

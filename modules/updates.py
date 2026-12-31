@@ -31,6 +31,7 @@ est testée par `tests/test_updates.py`.
 from __future__ import annotations
 
 import html
+import posixpath
 import webbrowser
 from datetime import datetime
 
@@ -70,6 +71,18 @@ from common_styles import (
 from core import apt, fwupd
 from core.redemarrage import DESTINATION_REDEMARRAGE
 from core.texte import normaliser_comparaison
+from core import edition_fichier
+from core.version_epinglee import (
+    ChangementImpossible,
+    est_majeure,
+    etiquette_cible,
+    bloc_service,
+    peut_changer_seul,
+    preparer_changement,
+    ressemble_a_une_base,
+    saut_majeur,
+    separer_image,
+)
 from core.docker_api import extract_web_ports, parse_docker_ps
 from core.updates import (
     build_compose_pull_cmd,
@@ -276,12 +289,22 @@ class _LigneApplication(QFrame):
 
     demande = Signal(str, str)     # (nom de l'application, service ou "" pour tout)
     depliee = Signal(str, bool)    # (nom, dépliée ?) — retenu d'un rendu à l'autre
+    # (nom de l'application, service) : passer l'image épinglée à la version
+    # proposée (core/version_epinglee.py).
+    version_demandee = Signal(str, str)
+    compose_demande = Signal(str)  # nom de l'application : ouvrir son compose
 
     def __init__(self, stack, texte: str, niveau: str, bulle: str, a_faire: bool,
                  logiciels=(), ouverte: bool = False, avis: str = "",
-                 risque: bool = False, parent=None):
-        """`logiciels` : tuples (LogicielStack, texte, niveau, bulle, a_faire)."""
+                 risque: bool = False, cibles=None, parent=None):
+        """`logiciels` : tuples (LogicielStack, texte, niveau, bulle, a_faire).
+
+        `cibles` : {service: (nouvelle étiquette, majeure ?)} des logiciels
+        épinglés qu'on sait passer seuls à une version plus récente. Leur bouton « Mettre à
+        jour » (qui retéléchargerait la même étiquette) devient « Passer en … ».
+        """
         super().__init__(parent)
+        cibles = dict(cibles or {})
         self.setObjectName("ligneApplication")
         lisere = COLORS["warning"] if a_faire else COLORS["border"]
         self.setStyleSheet(
@@ -332,10 +355,29 @@ class _LigneApplication(QFrame):
             self.bascule.setCursor(Qt.PointingHandCursor)
             rangee.addWidget(self.bascule, 0, Qt.AlignVCenter)
 
-        self.bouton = self._bouton(
-            "Tout mettre à jour" if logiciels else "Mettre à jour",
-            a_faire and not risque, ""
-        )
+        if stack.compose_file:
+            compose = QPushButton("Modifier le compose…")
+            apply_button_style_to_widget(compose, "subtle")
+            libelle = f"Ouvrir le compose de « {stack.name} » dans l'éditeur"
+            compose.setToolTip(
+                f"{libelle} (pour changer une version à la main, par exemple). "
+                "Une copie de l'ancien fichier est gardée à côté."
+            )
+            compose.setAccessibleName(libelle)
+            compose.setProperty("cible", f"{stack.name}/:compose")
+            compose.clicked.connect(lambda: self.compose_demande.emit(self._nom))
+            self.boutons.append(compose)
+            rangee.addWidget(compose, 0, Qt.AlignVCenter)
+
+        # Application d'un seul logiciel épinglé : la carte porte son bouton.
+        seul = next(iter(cibles.items()), None) if not logiciels else None
+        if seul:
+            self.bouton = self._bouton_version(seul[0], *seul[1])
+        else:
+            self.bouton = self._bouton(
+                "Tout mettre à jour" if logiciels else "Mettre à jour",
+                a_faire and not risque, ""
+            )
         rangee.addWidget(self.bouton, 0, Qt.AlignVCenter)
 
         if not logiciels:
@@ -345,7 +387,9 @@ class _LigneApplication(QFrame):
         lignes.setContentsMargins(0, 0, 0, 0)
         lignes.setSpacing(0)
         for logiciel, txt, niv, info, maj in logiciels:
-            lignes.addWidget(self._ligne_logiciel(logiciel, txt, niv, info, maj))
+            lignes.addWidget(self._ligne_logiciel(
+                logiciel, txt, niv, info, maj, cibles.get(logiciel.service)
+            ))
         boite.addWidget(self._detail)
         self.bascule.setChecked(ouverte)
         self._appliquer_bascule(ouverte)
@@ -368,7 +412,32 @@ class _LigneApplication(QFrame):
         self.boutons.append(bouton)
         return bouton
 
-    def _ligne_logiciel(self, logiciel, texte, niveau, bulle, a_faire) -> QWidget:
+    def _bouton_version(self, service: str, etiquette_cible: str,
+                        majeure: bool = False) -> QPushButton:
+        """« Passer en 1.37.2… » : réécrit l'étiquette puis met à jour.
+
+        Une version majeure n'est pas mise en avant : elle demande de lire les
+        notes de version d'abord, ce n'est pas un geste de routine.
+        """
+        bouton = QPushButton(f"Passer en {etiquette_cible}…")
+        apply_button_style_to_widget(bouton, "secondary" if majeure else "success")
+        bouton.clicked.connect(lambda: self.version_demandee.emit(self._nom, service))
+        libelle = (
+            f"Passer le logiciel « {service} » de « {self._nom} » en version "
+            f"{etiquette_cible}"
+        )
+        bouton.setToolTip(
+            f"{libelle} : l'étiquette est changée dans le compose (ou le .env), "
+            "puis ce logiciel est mis à jour. « Mettre à jour » seul "
+            "retéléchargerait la même version."
+        )
+        bouton.setAccessibleName(libelle)
+        bouton.setProperty("cible", f"{self._nom}/{service}")
+        self.boutons.append(bouton)
+        return bouton
+
+    def _ligne_logiciel(self, logiciel, texte, niveau, bulle, a_faire,
+                        cible=None) -> QWidget:
         ligne = QFrame()
         ligne.setObjectName("ligneLogiciel")
         ligne.setStyleSheet(
@@ -403,6 +472,7 @@ class _LigneApplication(QFrame):
             textes.addWidget(_texte_secondaire(avis))
         rangee.addLayout(textes, 1)
         rangee.addWidget(
+            self._bouton_version(logiciel.service, *cible) if cible else
             self._bouton("Mettre à jour", a_faire and not flottante, logiciel.service),
             0, Qt.AlignVCenter
         )
@@ -964,6 +1034,7 @@ class UpdatesPage(QWidget):
                 self._console.append_line("— connexion interrompue —")
                 self._console.set_running(False)
             self._busy = False
+            self._version_coupee()
 
             apt_handle = self._apt_handle
             self._apt_handle = None
@@ -1178,17 +1249,19 @@ class UpdatesPage(QWidget):
                 text, niveau, bulle if verifie else "", logiciels,
                 _avis_base(services[0], niveau) if len(services) == 1 else "",
                 any(base_a_tag_flottant(l.image) for l in services),
+                self._cibles_version(stack, services),
             ))
 
-        for calme, _cle, stack, text, niveau, bulle, logiciels, avis, risque in sorted(
-            cartes, key=lambda c: c[:2]
-        ):
+        for (calme, _cle, stack, text, niveau, bulle, logiciels, avis, risque,
+             cibles) in sorted(cartes, key=lambda c: c[:2]):
             ligne = _LigneApplication(
                 stack, text, niveau, bulle, a_faire=not calme, logiciels=logiciels,
                 ouverte=self._depliees.get(stack.name, not calme),
-                avis=avis, risque=risque,
+                avis=avis, risque=risque, cibles=cibles,
             )
             ligne.demande.connect(self._maj_demandee)
+            ligne.version_demandee.connect(self._changer_version)
+            ligne.compose_demande.connect(self._editer_compose)
             ligne.depliee.connect(self._depliees.__setitem__)
             self._liste.addWidget(ligne)
             self._lignes.append(ligne)
@@ -1217,6 +1290,52 @@ class UpdatesPage(QWidget):
         if statut in _STATUTS_AVEC_CIBLE and (cible := image_tag_latest_cible(image)):
             return f"{lib} (version comparée : {cible})"
         return lib
+
+    def _cibles_version(self, stack, services) -> dict[str, tuple[str, bool]]:
+        """{service: (nouvelle étiquette, majeure ?)} des logiciels qu'on sait faire monter.
+
+        Il faut un statut qui le justifie (core.version_epinglee.peut_changer_seul :
+        jamais une base de données en version majeure) et le numéro lu sur
+        `latest` par la sonde ; l'étiquette garde la forme de l'actuelle.
+        """
+        cibles = {}
+        for logiciel in services:
+            image = logiciel.image
+            if not image:
+                continue
+            seul = StackInfo(stack.name, "", "", images=[image])
+            statut = stack_update_status(seul, self._digest_cache)
+            dernier = self._pinned_latest_version.get(image, "")
+            # Le nom exact de l'image ne suffit pas (`bitnami/mongodb`…) :
+            # nom du service et mots du dépôt comptent aussi.
+            role = logiciel.role
+            if ressemble_a_une_base(logiciel.service, image):
+                role = "base de données"
+            cible = ""
+            if dernier and peut_changer_seul(role, statut):
+                cible = etiquette_cible(separer_image(image)[1], dernier)
+            elif (
+                statut in ("a_jour", "epingle_a_jour")
+                and self._digest_cache_majeure.get(image)
+                and peut_changer_seul(role, "epingle_majeure_dispo")
+            ):
+                # Étiquette « majeure seule » (`dockge:1`) à jour, et la sonde a
+                # trouvé `dockge:2` : c'est la seule façon d'y passer.
+                suivant = image_majeur_suivant(image)
+                cible = separer_image(suivant)[1] if suivant else ""
+            tag = separer_image(image)[1]
+            base = role == "base de données"
+            if cible and base and est_majeure(tag, cible, base=True, image=image):
+                # MySQL 8.0 → 8.4 : « même majeure » pour la sonde, pas pour
+                # les fichiers de données.
+                cible = ""
+            if cible and saut_majeur(tag, cible) > 1:
+                # Nextcloud (et d'autres) refusent de sauter une majeure : il
+                # faut passer par chacune, à la main.
+                cible = ""
+            if cible:
+                cibles[logiciel.service] = (cible, est_majeure(tag, cible))
+        return cibles
 
     def _etat_logiciel(self, stack, logiciel, verifie: bool):
         """(logiciel, texte, niveau, bulle, à mettre à jour) pour sa ligne."""
@@ -1254,10 +1373,468 @@ class UpdatesPage(QWidget):
                 self._update_stack(stack, service)
                 return
 
+    # ------------------------------------------- versions épinglées (compose)
+    def _stack_nommee(self, name: str):
+        return next((s for s in self._stacks if s.name == name), None)
+
+    @staticmethod
+    def _fichiers_compose(stack) -> list[str]:
+        return [f.strip() for f in (stack.compose_file or "").split(",") if f.strip()]
+
+    def _editer_compose(self, name: str):
+        """Ouvre le compose de l'application dans l'éditeur de fichiers (brique 70).
+
+        L'éditeur garde ses propres règles : copie de l'ancien fichier, refus si le
+        fichier a changé entre-temps, contrôle par `docker compose config`. Le
+        changement ne prend effet qu'une fois l'application recréée (mise à jour,
+        ou redémarrage proposé par l'éditeur s'il le propose).
+        """
+        stack = self._stack_nommee(name)
+        if stack is None or self._operation_active() or not self._require_connected():
+            return
+        fichiers = self._fichiers_compose(stack)
+        if not fichiers:
+            show_error(
+                self, "Fichier compose introuvable",
+                f"Aucun fichier de déploiement (compose) connu pour l'application « {name} ».",
+            )
+            return
+        from ui.editeur_fichier import ouvrir_editeur
+
+        ouvrir_editeur(self, self._ssh, chemin=fichiers[0], services=self._services)
+        self.refresh()
+
+    def _changer_version(self, name: str, service: str):
+        """« Passer en X… » : lire, vérifier le registre, confirmer, écrire, mettre à jour.
+
+        Enchaînement asynchrone (l'interface ne bloque jamais) ; `self._busy`
+        tient les autres boutons pendant les lectures. Chaque étape vérifie que
+        la page n'est pas passée à autre chose (`_version_gen`).
+        """
+        stack = self._stack_nommee(name)
+        if stack is None or self._operation_active() or not self._require_connected():
+            return
+        logiciel = next((l for l in logiciels_stack(stack) if l.service == service), None)
+        cible, _majeure = self._cibles_version(
+            stack, [logiciel] if logiciel else []
+        ).get(service, ("", False))
+        fichiers = self._fichiers_compose(stack)
+        if not cible or not fichiers:
+            show_error(
+                self, "Changement de version",
+                "La version proposée n'est plus connue : revérifiez les mises à jour.",
+            )
+            return
+        self._version_gen = getattr(self, "_version_gen", 0) + 1
+        contexte = {
+            "gen": self._version_gen, "stack": stack, "logiciel": logiciel,
+            "cible": cible, "a_lire": list(fichiers), "composes": [],
+            "env": None, "lectures": {},
+        }
+        self._busy = True
+        self._set_controls_enabled(False)
+        self._update_actions_enabled()
+        self._version_texte_avant = self._lastcheck_label.text()
+        self._lastcheck_label.setText(
+            f"Préparation du passage de « {service} » en {cible}…"
+        )
+        self._version_lire_suivant(contexte)
+
+    def _version_abandon(self, titre: str = "", message: str = ""):
+        self._busy = False
+        self._set_controls_enabled(True)
+        self._update_actions_enabled()
+        self._lastcheck_label.setText(getattr(self, "_version_texte_avant", ""))
+        if message:
+            show_error(self, titre or "Changement de version", message)
+
+    def _version_perime(self, contexte) -> bool:
+        """Réponse à ignorer ? Une connexion perdue libère aussi la page."""
+        if contexte["gen"] != getattr(self, "_version_gen", 0):
+            return True
+        if not self._ssh.is_connected():
+            chemin = contexte.pop("ecriture_en_cours", "")
+            self._version_abandon(message=(
+                f"La connexion a été perdue pendant l'écriture de {chemin} : le "
+                "fichier a pu être modifié ou non. Une fois reconnecté, vérifiez-le "
+                "avec « Modifier le compose… »."
+            ) if chemin else "")
+            return True
+        return False
+
+    def _version_lire(self, contexte, chemin: str, sudo: bool, suite):
+        """Lit un fichier par le script de l'éditeur (empreinte, droits, contenu)."""
+        try:
+            cmd = edition_fichier.build_lecture_cmd(chemin, sudo=sudo)
+        except edition_fichier.ErreurEdition as exc:
+            self._version_abandon(message=str(exc))
+            return
+        entree = None
+        if sudo:
+            cmd, entree = preparer_sudo(self, cmd, self._ssh)
+            if cmd is None:
+                self._version_abandon()
+                return
+
+        def lu(resultat):
+            if self._version_perime(contexte):
+                return
+            lecture = edition_fichier.analyser_lecture(resultat.stdout)
+            if lecture.etat == "illisible" and not sudo:
+                self._version_lire(contexte, chemin, True, suite)
+                return
+            # Encodage douteux (latin-1…) : la réécriture remplacerait des
+            # caractères (un mot de passe du .env, par exemple).
+            if lecture.etat not in ("ok", "absent") or lecture.binaire \
+                    or lecture.encodage_douteux:
+                self._version_abandon(message=(
+                    f"Impossible de lire {chemin} sur le serveur. Utilisez "
+                    "« Modifier le compose… » pour le changer à la main."
+                ))
+                return
+            contexte["lectures"][chemin] = (lecture, sudo)
+            suite(lecture)
+
+        self._ssh.run_async(cmd, lu, input_data=entree, resume=f"lecture de {chemin}")
+
+    def _version_lire_suivant(self, contexte):
+        if not contexte["a_lire"]:
+            self._version_preparer(contexte)
+            return
+        chemin = contexte["a_lire"].pop(0)
+
+        def suite(lecture):
+            if lecture.etat == "ok":
+                contexte["composes"].append((chemin, lecture.contenu))
+            self._version_lire_suivant(contexte)
+
+        self._version_lire(contexte, chemin, False, suite)
+
+    def _version_preparer(self, contexte):
+        logiciel = contexte["logiciel"]
+        try:
+            changement = preparer_changement(
+                logiciel.image, contexte["cible"], contexte["composes"],
+                contexte["env"], service=logiciel.service,
+            )
+        except ChangementImpossible as exc:
+            self._version_abandon(message=(
+                f"{exc}\n\nUtilisez « Modifier le compose… » sur la carte de "
+                "l'application."
+            ))
+            return
+        if changement.variable and contexte["env"] is None:
+            # L'étiquette vient d'une variable : lire le .env (fichier absent = vide).
+            chemin_env = posixpath.join(contexte["stack"].compose_dir, ".env")
+
+            def suite(lecture):
+                contenu = lecture.contenu if lecture.etat == "ok" else ""
+                contexte["env"] = (chemin_env, contenu)
+                self._version_preparer(contexte)
+
+            self._version_lire(contexte, chemin_env, False, suite)
+            return
+        contexte["changement"] = changement
+        # L'étiquette existe-t-elle sur le registre ? Sinon le `pull` échouerait
+        # APRÈS avoir réécrit le compose.
+        self._ssh.run_async(
+            build_index_digest_cmd(changement.image_apres),
+            lambda r, c=contexte: self._version_registre(r, c),
+        )
+
+    def _version_registre(self, resultat, contexte):
+        if self._version_perime(contexte):
+            return
+        changement = contexte["changement"]
+        if resultat.exit_code != 0 or not parse_index_digest(resultat.stdout):
+            raison = raison_echec_latest(f"{resultat.stdout}\n{resultat.stderr}")
+            message = {
+                "epingle_sans_latest": (
+                    f"L'étiquette {changement.image_apres} n'existe pas sur le "
+                    "registre : l'éditeur du compose vous laissera choisir la bonne."
+                ),
+                "epingle_quota": (
+                    "Docker Hub a limité les requêtes : réessayez dans quelques "
+                    "minutes."
+                ),
+            }.get(raison, (
+                f"Impossible de vérifier que {changement.image_apres} existe sur le "
+                "registre (réseau ou registre injoignable). Rien n'a été modifié."
+            ))
+            self._version_abandon(message=message)
+            return
+        self._version_confirmer(contexte)
+
+    def _version_confirmer(self, contexte):
+        stack, logiciel = contexte["stack"], contexte["logiciel"]
+        changement = contexte["changement"]
+        tag_avant = separer_image(changement.image_avant)[1]
+        # Seuls les services dont la ligne `image:` change sont téléchargés et
+        # recréés : jamais toute l'application (une base en `latest` à côté
+        # pourrait sinon changer de version majeure au passage).
+        services = list(changement.services)
+        contexte["services"] = services
+        textes_compose = "\n".join(t for _c, t in contexte["composes"])
+        bases = [
+            nom for nom in services
+            if ressemble_a_une_base(nom, logiciel.image, bloc_service(textes_compose, nom))
+        ]
+        majeure = est_majeure(
+            tag_avant, contexte["cible"], base=bool(bases), image=logiciel.image
+        )
+        contexte["bases"] = bases
+        # Revérifié ici, sur l'étiquette réellement visée et avec les volumes du
+        # compose : le bouton ne savait que le nom de l'image.
+        if majeure and bases:
+            self._version_abandon(message=(
+                f"« {', '.join(bases)} » ressemble à une base de données, et "
+                f"{tag_avant} → {contexte['cible']} change de version majeure : ses "
+                "données pourraient ne plus être relues. Faites une sauvegarde, lisez "
+                "la procédure de mise à niveau, puis utilisez « Modifier le compose… »."
+            ))
+            return
+        ts = edition_fichier.horodatage()
+        contexte["ts"] = ts
+        fichier = changement.fichiers[0]
+        apercu = [
+            f"# {fichier.chemin}",
+            edition_fichier.resume_diff(fichier.avant, fichier.apres),
+            f"# copie de l'ancien fichier : "
+            f"{edition_fichier.chemin_sauvegarde(fichier.chemin, ts)}",
+            "",
+        ]
+        notes = []
+        note = self._update_note(stack.name)
+        if note:
+            notes.append(note)
+        if changement.digest_retire:
+            notes.append(
+                "L'empreinte @sha256 qui figeait l'image est retirée : elle "
+                "désignait l'ancienne version."
+            )
+        arretes = [
+            l.service for l in logiciels_stack(stack)
+            if not l.running and l.service in services
+        ]
+        if arretes:
+            notes.append(f"Sera aussi démarré (arrêté pour l'instant) : {', '.join(arretes)}.")
+        apercu += [f"# {ligne}" for n in notes for ligne in n.splitlines()]
+        apercu += [
+            build_compose_pull_cmd(stack.compose_file, stack.compose_dir, services, stack.name),
+            build_compose_up_cmd(stack.compose_file, stack.compose_dir, services, stack.name),
+        ]
+        qui = (
+            f"le logiciel « {services[0]} » est mis" if len(services) == 1 else
+            f"les logiciels {', '.join(f'« {n} »' for n in services)} sont mis"
+        )
+        texte = (
+            f"Passer « {logiciel.service} » de « {stack.name} » de "
+            f"{changement.image_avant} à {changement.image_apres} ?\n\n"
+            f"L'étiquette est réécrite dans le fichier ci-dessous, puis {qui} à "
+            "jour (téléchargement, puis redémarrage)."
+        )
+        if bases:
+            texte += (
+                "\n\nC'est une base de données : faites une sauvegarde avant, "
+                "et lisez les notes de version."
+            )
+        elif majeure:
+            texte += (
+                "\n\nNouvelle version majeure : lisez les notes de version "
+                "avant (réglages qui changent, migration…)."
+            )
+        if not confirm_action(
+            self, "Changer de version", texte, "\n".join(apercu), danger=True,
+        ):
+            self._version_abandon()
+            return
+        self._version_ecrire(
+            contexte, fichier.chemin, fichier.apres, contexte["lectures"][fichier.chemin],
+            lambda bilan: self._version_ecrit(contexte, bilan),
+        )
+
+    def _version_ecrire(self, contexte, chemin: str, contenu: str, lecture_sudo,
+                        suite, sha_attendu: str | None = None):
+        """Écrit par le script de l'éditeur (empreinte, copie, contrôle compose)."""
+        lecture, sudo_lecture = lecture_sudo
+        existait = lecture.etat == "ok"
+        # Compose d'une stack Dockge : souvent à root. sudo seulement s'il le faut.
+        if existait:
+            libre = lecture.inscriptible and lecture.dossier_inscriptible
+        else:
+            libre = lecture.inscriptible     # « absent » : dossier inscriptible ?
+        sudo = sudo_lecture or not libre
+        validateur = edition_fichier.validateur_pour(chemin)
+        try:
+            cmd = edition_fichier.build_ecriture_cmd(
+                chemin, contenu, edition_fichier.horodatage(),
+                sha_attendu=lecture.sha if sha_attendu is None else sha_attendu,
+                existait=existait, sudo=sudo,
+                validateur=validateur.identifiant if validateur else "",
+            )
+        except edition_fichier.ErreurEdition as exc:
+            self._version_abandon(message=str(exc))
+            return
+        entree = None
+        if sudo:
+            cmd, entree = preparer_sudo(self, cmd, self._ssh)
+            if cmd is None:
+                self._version_abandon()
+                return
+
+        def ecrit(resultat):
+            if self._version_perime(contexte):
+                return
+            contexte.pop("ecriture_en_cours", None)
+            if resultat.exit_code != 0:
+                erreur = (resultat.stderr or "").strip()
+                if "CHANGE|" in erreur:
+                    raison = f"{chemin} a changé depuis sa lecture : rien n'a été écrit."
+                elif "VALIDATION|" in erreur:
+                    raison = (
+                        f"Docker Compose refuse le fichier modifié : {chemin} "
+                        "n'a pas été touché."
+                    )
+                else:
+                    raison = f"L'écriture de {chemin} a échoué (code {resultat.exit_code})."
+                self._version_abandon(message=(
+                    f"{raison}\n\nUtilisez « Modifier le compose… » pour le "
+                    "changer à la main."
+                ))
+                return
+            suite(edition_fichier.analyser_ecriture(resultat.stdout))
+
+        contexte["ecriture_en_cours"] = chemin
+        self._ssh.run_async(
+            cmd, ecrit, input_data=entree,
+            # La commande contient le fichier (un .env porte des mots de passe).
+            resume=edition_fichier.resume_ecriture(chemin, contenu),
+        )
+
+    def _version_ecrit(self, contexte, bilan):
+        """Fichier réécrit : la mise à jour des seuls services concernés suit.
+
+        Le passage est retenu jusqu'au résultat (`_on_update_finished`) : en cas
+        d'échec, la personne doit savoir que le fichier dit déjà la nouvelle
+        version, où est l'ancien, et pouvoir le remettre.
+        """
+        fichier = contexte["changement"].fichiers[0]
+        lecture, sudo = contexte["lectures"][fichier.chemin]
+        self._version_en_cours = {
+            "contexte": contexte, "fichier": fichier, "sauvegarde": bilan.sauvegarde,
+            "lecture": (lecture, sudo),
+        }
+        self._busy = False
+        self._run_update(contexte["stack"], contexte["services"])
+
+    def _version_coupee(self) -> None:
+        """Connexion perdue pendant un passage de version : le dire, l'oublier.
+
+        La fin du flux ne reviendra pas (`_handle` remis à None) : sans ce
+        message, la personne ignorerait que le fichier dit déjà la nouvelle
+        version ; et l'oublier évite qu'une mise à jour ordinaire, plus tard,
+        propose de « revenir » sur ce vieux passage.
+        """
+        passage = getattr(self, "_version_en_cours", None)
+        self._version_en_cours = None
+        if not passage:
+            return
+        contexte, fichier = passage["contexte"], passage["fichier"]
+        copie = passage["sauvegarde"] or "une copie .bak à côté du fichier"
+        self._evenement(
+            f"Passage de {contexte['logiciel'].service}@{contexte['stack'].name} en "
+            f"{contexte['cible']} interrompu (connexion perdue)", "probleme",
+            "Le fichier porte déjà la nouvelle étiquette ; l'ancien est gardé à côté.",
+        )
+        show_error(
+            self, "Changement de version interrompu",
+            f"La connexion a été perdue pendant la mise à jour. {fichier.chemin} dit "
+            f"déjà {contexte['cible']} ; l'ancien fichier est gardé dans {copie}.\n\n"
+            "Une fois reconnecté, relancez la mise à jour de l'application, ou "
+            "remettez l'ancien fichier avec « Modifier le compose… ».",
+        )
+
+    def _version_resultat(self, code: int) -> bool:
+        """Après pull/up d'un passage de version. True si le cas est traité ici."""
+        passage = getattr(self, "_version_en_cours", None)
+        self._version_en_cours = None
+        if not passage:
+            return False
+        contexte, fichier = passage["contexte"], passage["fichier"]
+        stack, logiciel = contexte["stack"], contexte["logiciel"]
+        tag_avant = separer_image(contexte["changement"].image_avant)[1]
+        quoi = f"{logiciel.service}@{stack.name}"
+        if code == 0:
+            self._evenement(
+                f"Version de {quoi} changée : {tag_avant} → {contexte['cible']}",
+                "reussite",
+                "L'étiquette a été réécrite (copie de l'ancien fichier gardée à côté).",
+            )
+            self._version_evenement_fait = True
+            return False   # suite habituelle (images orphelines)
+        self._evenement(
+            f"Échec du passage de {quoi} en {contexte['cible']}", "probleme",
+            "Le fichier porte déjà la nouvelle étiquette ; l'ancien est gardé à côté.",
+        )
+        copie = passage["sauvegarde"] or "une copie .bak à côté du fichier"
+        texte = (
+            f"La mise à jour a échoué (code {code}). Voir la console et le journal.\n\n"
+            f"Attention : {fichier.chemin} dit déjà {contexte['cible']}. L'ancien "
+            f"fichier est gardé dans {copie}.\n\n"
+            f"Remettre l'ancien fichier, puis relancer {', '.join(contexte['services'])} "
+            f"avec l'ancienne version ({tag_avant}) ?\n\n"
+            "⚠ Si la nouvelle version a démarré avant d'échouer, elle a pu convertir "
+            "ses données : l'ancienne risque alors de ne plus les relire."
+        )
+        if contexte.get("bases"):
+            texte += (
+                " C'est une base de données : en cas de doute, restaurez plutôt la "
+                "sauvegarde faite avant (page Restauration)."
+            )
+        apercu = [
+            f"# {fichier.chemin}",
+            edition_fichier.resume_diff(fichier.apres, fichier.avant),
+            "",
+            build_compose_pull_cmd(
+                stack.compose_file, stack.compose_dir, contexte["services"], stack.name
+            ),
+            build_compose_up_cmd(
+                stack.compose_file, stack.compose_dir, contexte["services"], stack.name
+            ),
+        ]
+        if not confirm_action(
+            self, "Revenir à l'ancienne version", texte, "\n".join(apercu), danger=True,
+        ):
+            return True
+        self._version_gen = getattr(self, "_version_gen", 0) + 1
+        contexte["gen"] = self._version_gen
+        self._busy = True
+        self._set_controls_enabled(False)
+        self._update_actions_enabled()
+        self._version_texte_avant = self._lastcheck_label.text()
+
+        def remis(_bilan):
+            self._evenement(
+                f"Ancien fichier remis pour {quoi} ({tag_avant})", "info",
+                "Après l'échec du passage à une nouvelle version.",
+            )
+            self._busy = False
+            self._run_update(stack, contexte["services"])
+
+        # L'empreinte attendue est celle du fichier tel qu'on l'a écrit : s'il a
+        # bougé depuis, on ne l'écrase pas.
+        self._version_ecrire(
+            contexte, fichier.chemin, fichier.avant, passage["lecture"], remis,
+            sha_attendu=edition_fichier.empreinte(fichier.apres),
+        )
+        return True
+
     # ------------------------------------------------------- mise à jour
     def _update_stack(self, stack, service: str = ""):
         if self._operation_active() or not self._require_connected():
             return
+        # Une mise à jour ordinaire ne reprend jamais un ancien passage de version.
+        self._version_en_cours = None
         if not stack.compose_file or not stack.compose_dir:
             show_error(
                 self,
@@ -1324,13 +1901,16 @@ class UpdatesPage(QWidget):
             )
         return ""
 
-    def _run_update(self, stack, service: str):
+    def _run_update(self, stack, service):
+        """`service` : "" (toute l'appli), un nom, ou une liste de noms."""
         cmd = build_compose_update_cmd(
             stack.compose_file, stack.compose_dir, service, stack.name
         )
+        noms = [service] if isinstance(service, str) else list(service)
+        noms = [n for n in noms if n]
         images_ciblees = {
             c.image for c in stack.containers
-            if c.image and (not service or c.service == service)
+            if c.image and (not noms or c.service in noms)
         }
         for image in images_ciblees or set(stack.images):
             self._digest_cache.pop((stack.name, image), None)
@@ -1345,7 +1925,7 @@ class UpdatesPage(QWidget):
         self._apt_set_controls_enabled(False)
         self._fwupd_set_controls_enabled(False)
         self._console.clear()
-        cible = f"{service}@{stack.name}" if service else stack.name
+        cible = f"{'+'.join(noms)}@{stack.name}" if noms else stack.name
         self._update_cible = cible          # libellé retenu pour l'historique (brique 24)
         self._console.append_line(f"== Mise à jour de {cible} ==")
         self._console.set_running(True)
@@ -1369,12 +1949,16 @@ class UpdatesPage(QWidget):
         self._apt_set_controls_enabled(True)
         self._fwupd_set_controls_enabled(True)
         self.refresh()
+        self._version_evenement_fait = False
+        if self._version_resultat(code):
+            return
         cible = getattr(self, "_update_cible", "") or "l'application"
-        self._evenement(
-            f"Application {cible} mise à jour" if code == 0
-            else f"Échec de la mise à jour de {cible}",
-            "reussite" if code == 0 else "probleme",
-        )
+        if not self._version_evenement_fait:   # un passage de version a déjà le sien
+            self._evenement(
+                f"Application {cible} mise à jour" if code == 0
+                else f"Échec de la mise à jour de {cible}",
+                "reussite" if code == 0 else "probleme",
+            )
         if code == 0:
             # Une MAJ réussie laisse souvent des images orphelines : on propose de nettoyer.
             self._ssh.run_async(

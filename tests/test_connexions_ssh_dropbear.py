@@ -86,7 +86,12 @@ def servir(cle_hote):
                 transport.add_server_key(cle_hote)
                 try:
                     transport.start_server(server=_Serveur(autorisee))
-                except (paramiko.SSHException, EOFError):
+                except (paramiko.SSHException, EOFError, OSError):
+                    # Le client (cle_presentee) raccroche dès la clé lue : selon
+                    # le moment, le serveur voit une fin propre (EOFError) ou une
+                    # connexion coupée net (ConnectionResetError, un OSError).
+                    # Sans ce dernier cas, ce fil s'arrêtait et la connexion
+                    # suivante n'avait plus de réponse (échec intermittent).
                     pass
 
         threading.Thread(target=accepter, daemon=True).start()

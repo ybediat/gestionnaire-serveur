@@ -109,6 +109,10 @@ SUDO = r"^(?:sudo (?:-S -p '' )?)?"
 
 # (regex, "fichier:<nom>.txt" | texte littéral | fonction sans argument, exit_code)
 FIXTURES: list[tuple[str, object, int]] = [
+    # ── Éditeur de fichiers : projet Compose des conteneurs d'un dossier ──
+    # EN TÊTE (un `docker ps` générique le capterait). Réponse vide = aucun
+    # conteneur : « Redémarrer la stack » retombe sur `cd <dossier> && up -d`.
+    (r"^docker ps -a --filter '?label=com\.docker\.compose\.project\.working_dir=", "", 0),
     # ── Test complet de restauration (core/essai_restauration.py) ──
     # EN TÊTE : `docker ps -a`, `docker inspect -f`, `sh -c` et `docker run`
     # sont captés plus bas par des motifs génériques.
@@ -306,6 +310,8 @@ FIXTURES: list[tuple[str, object, int]] = [
      "fichier:edition_lecture_compose_vaultwarden.txt", 0),
     (r"gs-edition-lecture", "fichier:edition_lecture.txt", 0),
     (r"gs-edition-ecriture", "ECRIT|/opt/stacks/demo/uploads.ini\n", 0),
+    # Bouton « Vérifier » : validation d'un temporaire, rien n'est écrit.
+    (r"gs-edition-verification", "VALIDATION|compose|ok\n", 0),
     # ── Disques et montages (brique 77) ──
     # EN TÊTE aussi : `lsblk` générique (brique 10), `mkdir -p`, `mount ` et
     # `findmnt` captent ces commandes plus bas. Le `lsblk` de la 77 porte deux

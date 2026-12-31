@@ -33,8 +33,9 @@ Cinq gardes, dans cet ordre :
    avec rotation des dix versions les plus récentes ;
 3. **écriture atomique** : temporaire dans le MÊME dossier puis `mv`, jamais de
    troncature en place — une coupure réseau laisse l'ancien fichier intact ;
-4. **validation quand elle existe** : JSON, Docker Compose, sudoers et sshd sont
-   contrôlés sur le fichier temporaire. Un outil absent ne bloque jamais
+4. **validation quand elle existe** : JSON, Docker Compose (et le `.env` d'une
+   stack, par son compose voisin), sudoers, sshd et fstab sont contrôlés sur le
+   fichier temporaire. Un outil absent ne bloque jamais
    l'écriture ; une configuration refusée demande une décision explicite ;
 5. **métadonnées reprises, jamais inventées** : mode, propriétaire, groupe,
    ACL et attributs étendus sont recopiés sur le temporaire après l'écriture ;
@@ -52,6 +53,7 @@ import difflib
 import hashlib
 import os
 import posixpath
+import re
 import shlex
 from dataclasses import dataclass
 
@@ -77,6 +79,7 @@ MARQUEUR_EOF = "GS_EDITION_EOF"
 # à chaque appel, pas eux.
 MARQUEUR_LECTURE = "gs-edition-lecture"
 MARQUEUR_ECRITURE = "gs-edition-ecriture"
+MARQUEUR_VERIFICATION = "gs-edition-verification"
 
 # Le caractère de remplacement d'un décodage raté (`run()` décode en
 # `errors="replace"`) : sa présence dit « ce fichier n'est pas de l'UTF-8 ».
@@ -121,6 +124,27 @@ _VALIDATEURS = {
         "command -v sshd >/dev/null 2>&1",
         'sshd -t -f "$T"',
     ),
+    # Un `.env` de stack change l'interpolation du compose voisin (étiquettes
+    # d'image, ports…) : on valide CE compose en lui donnant le `.env` candidat.
+    # `--env-file` remplace le `.env` du dossier pour l'interpolation ; les
+    # `env_file:` des services, eux, lisent toujours le fichier réel (sans
+    # effet sur `config --quiet`).
+    "env_compose": ValidateurFichier(
+        "env_compose",
+        "Docker Compose (avec ce .env)",
+        (
+            "command -v docker >/dev/null 2>&1 && "
+            "docker compose version >/dev/null 2>&1 && "
+            '{ [ -f "$D/compose.yaml" ] || [ -f "$D/compose.yml" ] || '
+            '[ -f "$D/docker-compose.yaml" ] || [ -f "$D/docker-compose.yml" ]; }'
+        ),
+        (
+            "C=; for N in compose.yaml compose.yml docker-compose.yaml "
+            'docker-compose.yml; do if [ -f "$D/$N" ]; then C="$D/$N"; break; fi; '
+            'done; docker compose --project-directory "$D" --env-file "$T" '
+            '-f "$C" config --quiet'
+        ),
+    ),
     # Brique 77 : une ligne fausse dans fstab peut bloquer le démarrage (et,
     # sur un serveur distant, l'accès SSH). `findmnt --verify` relit le
     # fichier CANDIDAT — sources introuvables, dossiers absents, types
@@ -148,6 +172,45 @@ def validateur_pour(chemin: str) -> ValidateurFichier | None:
         return _VALIDATEURS["fstab"]
     if nom.endswith(".json"):
         return _VALIDATEURS["json"]
+    if nom == ".env":
+        return _VALIDATEURS["env_compose"]
+    return None
+
+
+# Validateurs qui contrôlent le fichier édité lui-même : un numéro de ligne cité
+# dans leur erreur désigne une ligne de l'éditeur. Pour `env_compose`, l'erreur
+# porte sur le compose voisin, pas sur le `.env` : on ne s'y fie pas.
+_VALIDATEURS_LIGNE_FIABLE = {"json", "compose", "sudoers", "sshd", "fstab"}
+
+# « line 12 » (YAML de Compose, json.tool, sshd, visudo), « ligne 12 » au cas
+# où un outil serait traduit.
+_MOTIF_LIGNE = re.compile(r"\b(?:line|ligne)\s+(\d+)", re.IGNORECASE)
+_MOTIF_CHEMIN = re.compile(r"(?<![\w.])/[\w.@+-]+(?:/[\w.@+-]+)+")
+
+
+def ligne_erreur(validateur: str, sortie: str) -> int | None:
+    """Numéro de ligne (à partir de 1) cité par l'erreur d'un validateur.
+
+    `None` si l'outil n'en cite pas, ou si l'erreur ne porte pas sur le fichier
+    édité (voir `_VALIDATEURS_LIGNE_FIABLE`).
+    """
+    if validateur not in _VALIDATEURS_LIGNE_FIABLE:
+        return None
+    for texte in (sortie or "").splitlines():
+        trouve = _MOTIF_LIGNE.search(texte)
+        if not trouve:
+            continue
+        # Une erreur qui cite un AUTRE fichier (le `.env` voisin d'un compose,
+        # un `Include` de sshd) ne désigne pas une ligne de l'éditeur. Les
+        # temporaires de l'éditeur, eux, sont bien le texte affiché.
+        chemins = [
+            c for c in _MOTIF_CHEMIN.findall(texte)
+            if ".gs-edition-" not in c and not c.startswith("/tmp/tmp.")
+        ]
+        if chemins:
+            continue
+        numero = int(trouve.group(1))
+        return numero if numero >= 1 else None
     return None
 
 
@@ -193,6 +256,7 @@ N=0
 for B in "$F".bak-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]*; do
   [ -f "$B" ] && [ ! -L "$B" ] || continue
   N=$((N + 1))
+  printf 'BAK|%s\n' "$B"
 done
 printf 'SAUVEGARDES|%s\n' "$N"
 printf 'DEBUT\n'
@@ -218,6 +282,9 @@ class LectureFichier:
     proprietaire: bool = True
     nb_liens: int = 1
     nb_sauvegardes: int = 0
+    # Chemins des copies `.bak-<horodatage>` trouvées à côté du fichier, dans
+    # l'ordre du shell (donc du plus ancien au plus récent).
+    sauvegardes: tuple[str, ...] = ()
     cible_lien: str = ""
     chemin_reel: str = ""
     validateur: str = ""
@@ -377,8 +444,13 @@ def analyser_lecture(stdout: str) -> LectureFichier:
         return LectureFichier(etat="erreur")
 
     champs = {}
+    sauvegardes = []
     for ligne in lignes:
         cle, _, valeur = ligne.partition("|")
+        if cle == "BAK":
+            if valeur:
+                sauvegardes.append(valeur)
+            continue
         champs[cle] = valeur
     inscriptible = champs.get("INSCRIPTIBLE") == "oui"
     # Repli pour les anciennes fixtures : avant l'ajout de ce champ, un fichier
@@ -398,6 +470,7 @@ def analyser_lecture(stdout: str) -> LectureFichier:
         proprietaire=champs.get("PROPRIETAIRE", "oui") == "oui",
         nb_liens=max(1, _entier(champs.get("LIENS", "1"))),
         nb_sauvegardes=max(0, _entier(champs.get("SAUVEGARDES", "0"))),
+        sauvegardes=tuple(sauvegardes),
         chemin_reel=champs.get("CHEMIN_REEL", ""),
         **infos_validateur,
         binaire="\x00" in contenu,
@@ -880,3 +953,421 @@ def motif_prudence(chemin: str) -> str:
         elif base == motif or base.startswith(motif):
             return texte
     return ""
+
+
+# ============================================================================
+#                     VÉRIFIER SANS ENREGISTRER (bouton « Vérifier »)
+# ============================================================================
+# Le texte part dans un temporaire de `mktemp` (dossier temporaire du système,
+# privé grâce à `umask 077`), le validateur le contrôle, le temporaire est
+# effacé. Le fichier du serveur n'est jamais touché : pas de sauvegarde, pas de
+# confirmation. `$D` reste le dossier du fichier, pour que Compose résolve ses
+# chemins relatifs et son `.env` comme à l'enregistrement.
+_SCRIPT_VERIFICATION = r"""
+# __MARQUEUR__
+umask 077
+F=__FICHIER__
+D=__DOSSIER__
+__GARDE_RACINE__
+T=$(mktemp) || {
+  printf 'ERREUR|temporaire impossible\n' >&2
+  exit 8
+}
+trap 'rm -f -- "$T"' EXIT
+__CORPS__
+__VALIDATION__
+"""
+
+
+def build_verification_cmd(
+    chemin: str, contenu: str, validateur: str,
+    sudo: bool = False, racine_autorisee: str = "",
+) -> str:
+    """Valide `contenu` comme s'il remplaçait `chemin`, sans rien écrire."""
+    cible = valider_chemin(chemin)
+    if not validateur:
+        raise ErreurEdition("Aucun contrôle n'est prévu pour ce type de fichier.")
+    if MARQUEUR_EOF in contenu:
+        raise ErreurEdition(
+            f"Ce contenu porte le mot « {MARQUEUR_EOF} », qui sert de marqueur de "
+            "fin à l'écriture. Renommez-le."
+        )
+    if len(contenu.encode("utf-8")) > PLAFOND:
+        raise ErreurEdition(
+            f"Texte trop gros pour cet éditeur (plafond {PLAFOND // 1024} Kio)."
+        )
+    garde_racine = ""
+    if racine_autorisee:
+        garde_racine = _GARDE_RACINE_ECRITURE.replace(
+            "__RACINE__", shlex.quote(valider_chemin(racine_autorisee))
+        )
+    ecrit = contenu_ecrit(contenu)
+    corps = (
+        f"cat > \"$T\" <<'{MARQUEUR_EOF}'\n{ecrit}{MARQUEUR_EOF}"
+        if ecrit else ': > "$T"'
+    )
+    script = (
+        _SCRIPT_VERIFICATION.replace("__MARQUEUR__", MARQUEUR_VERIFICATION)
+        .replace("__GARDE_RACINE__", garde_racine)
+        .replace("__CORPS__", corps)
+        .replace("__VALIDATION__", _script_validation(validateur, False))
+        .replace("__FICHIER__", shlex.quote(cible))
+        .replace("__DOSSIER__", shlex.quote(dossier_parent(cible)))
+        .strip()
+    )
+    return f"sudo sh -c {shlex.quote(script)}" if sudo else script
+
+
+def resume_verification(chemin: str) -> str:
+    """Ligne de journal : la commande contient le texte (secrets d'un `.env`)."""
+    return f"vérification de {chemin} (sans enregistrer)"
+
+
+# ============================================================================
+#                     APPLIQUER : REDÉMARRER LA STACK
+# ============================================================================
+_NOMS_COMPOSE = (
+    "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml",
+)
+
+
+_LABEL_PROJET = "com.docker.compose.project"
+_LABEL_FICHIERS = "com.docker.compose.project.config_files"
+_LABEL_DOSSIER = "com.docker.compose.project.working_dir"
+
+
+def build_projet_stack_cmd(chemin: str) -> str:
+    """Lecture : sous quel projet Compose tournent les conteneurs de ce dossier ?
+
+    Une stack peut avoir été lancée sous un autre nom que celui de son dossier
+    (Portainer range ses stacks dans `/data/compose/12/`, ou un `-p` à la main),
+    et avec plusieurs fichiers (`compose.override.yaml`…). Les étiquettes que
+    Compose pose sur chaque conteneur le disent : on les relit plutôt que de
+    deviner, sinon `up -d` créerait un SECOND projet sur les mêmes dossiers.
+    """
+    dossier = dossier_parent(valider_chemin(chemin))
+    filtre = shlex.quote(f"label={_LABEL_DOSSIER}={dossier}")
+    return (
+        f"docker ps -a --filter {filtre} --format "
+        f"'{{{{.Label \"{_LABEL_PROJET}\"}}}}|{{{{.Label \"{_LABEL_FICHIERS}\"}}}}'"
+    )
+
+
+def analyser_projet_stack(sortie: str) -> tuple[str, str]:
+    """(projet, fichiers séparés par des virgules), ou ("", "") si aucun conteneur.
+
+    Lève `ErreurEdition` si le dossier porte plusieurs projets : redémarrer
+    l'un ou l'autre au hasard serait pire que ne rien faire.
+    """
+    couples = []
+    for ligne in (sortie or "").splitlines():
+        projet, _, fichiers = ligne.strip().partition("|")
+        couple = (projet.strip(), fichiers.strip())
+        if couple[0] and couple not in couples:
+            couples.append(couple)
+    if not couples:
+        return "", ""
+    if len(couples) > 1:
+        noms = ", ".join(sorted({p for p, _ in couples}))
+        raise ErreurEdition(
+            "Les conteneurs de ce dossier appartiennent à plusieurs projets "
+            f"Docker Compose ({noms}). Redémarrez celui qui convient depuis la "
+            "page Applications ou la Console."
+        )
+    return couples[0]
+
+
+def build_redemarrage_stack_cmd(chemin: str, projet: str = "", fichiers: str = "") -> str:
+    """`docker compose up -d --wait` pour la stack du fichier édité.
+
+    `up -d` ne recrée que les conteneurs dont la configuration a changé, et
+    télécharge l'image si l'étiquette est nouvelle : c'est « appliquer ce que je
+    viens d'écrire ». `--wait` fait attendre que les conteneurs tournent (ou
+    soient en bonne santé) : un conteneur qui redémarre en boucle fait échouer
+    la commande au lieu d'annoncer un faux succès.
+
+    `projet` / `fichiers` viennent de `analyser_projet_stack` : avec eux, la
+    commande vise exactement le projet qui tourne (même construction que la
+    page Mises à jour). Sans conteneur trouvé, Compose choisit lui-même ses
+    fichiers dans le dossier (`compose.yaml` ET `compose.override.yaml`) : pas
+    de `-f`, qui écarterait les surcharges.
+    """
+    dossier = dossier_parent(valider_chemin(chemin))
+    if projet and fichiers:
+        from core.updates import build_compose_up_cmd
+
+        return build_compose_up_cmd(fichiers, dossier, project_name=projet)
+    return (
+        f"cd {shlex.quote(dossier)} && "
+        "docker compose up -d --wait --wait-timeout 120"
+    )
+
+
+# ============================================================================
+#                          VERSIONS PRÉCÉDENTES (.bak)
+# ============================================================================
+_MOTIF_BAK = re.compile(r"\.bak-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-(\d+))?$")
+
+
+def cle_sauvegarde(chemin_bak: str) -> tuple[str, int]:
+    """Clé de tri chronologique d'une copie (horodatage, puis suffixe -2, -3…)."""
+    trouve = _MOTIF_BAK.search(chemin_bak or "")
+    if not trouve:
+        return ("", 0)
+    return ("".join(trouve.groups()[:6]), int(trouve.group(7) or 1))
+
+
+def date_sauvegarde(chemin_bak: str) -> str:
+    """« 29/12/2026 à 23:41:07 » d'après le nom de la copie, ou "" si illisible."""
+    trouve = _MOTIF_BAK.search(chemin_bak or "")
+    if not trouve:
+        return ""
+    a, m, j, h, mi, se, n = trouve.groups()
+    texte = f"{j}/{m}/{a} à {h}:{mi}:{se}"
+    return texte + (f" (n° {n})" if n else "")
+
+
+def sauvegardes_recentes_d_abord(sauvegardes) -> list[str]:
+    """Copies triées de la plus récente à la plus ancienne."""
+    return sorted(
+        (b for b in sauvegardes or () if cle_sauvegarde(b)[0]),
+        key=cle_sauvegarde, reverse=True,
+    )
+
+
+# ============================================================================
+#              FUSION : LE FICHIER A CHANGÉ PENDANT QU'ON L'ÉDITAIT
+# ============================================================================
+def _changements(base: list[str], autre: list[str]) -> list[tuple[int, int, list[str]]]:
+    """Blocs (début, fin, lignes de remplacement) qui font passer `base` à `autre`."""
+    sm = difflib.SequenceMatcher(None, base, autre, autojunk=False)
+    return [
+        (i1, i2, autre[j1:j2])
+        for etiquette, i1, i2, j1, j2 in sm.get_opcodes()
+        if etiquette != "equal"
+    ]
+
+
+def fusionner(base: str, mien: str, serveur: str) -> str | None:
+    """Reporte « base → mien » sur « serveur ». `None` si les deux se touchent.
+
+    Fusion à trois prudente : deux modifications qui portent sur les mêmes
+    lignes, ou sur des lignes voisines, sont un conflit — on préfère demander
+    que deviner. Une modification faite à l'identique des deux côtés n'en est
+    pas un.
+    """
+    lignes_base = contenu_ecrit(base).splitlines(keepends=True)
+    lignes_miennes = contenu_ecrit(mien).splitlines(keepends=True)
+    lignes_serveur = contenu_ecrit(serveur).splitlines(keepends=True)
+    a = _changements(lignes_base, lignes_miennes)
+    b = _changements(lignes_base, lignes_serveur)
+    retenus = list(b)
+    for debut, fin, lignes in a:
+        if (debut, fin, lignes) in b:
+            continue  # même modification des deux côtés
+        for debut_b, fin_b, _ in b:
+            # Intervalles fermés : des blocs simplement adjacents comptent
+            # comme un conflit (l'ordre des lignes insérées serait arbitraire).
+            if debut <= fin_b and debut_b <= fin:
+                return None
+        retenus.append((debut, fin, lignes))
+    resultat = list(lignes_base)
+    for debut, fin, lignes in sorted(retenus, key=lambda c: (c[0], c[1]), reverse=True):
+        resultat[debut:fin] = lignes
+    return "".join(resultat)
+
+
+# ============================================================================
+#                 CARACTÈRES PIÈGES (collés depuis une page web)
+# ============================================================================
+# Invisibles à l'œil, ils cassent une configuration sans message clair : une
+# espace insécable dans une indentation YAML, des guillemets typographiques
+# autour d'une valeur, un « – » à la place du « - » d'une liste.
+#
+# Prudence (relecture de la PR 21) : un texte français a le droit d'avoir des
+# apostrophes typographiques et des espaces insécables dans ses VALEURS et ses
+# commentaires. On ne signale donc ces caractères qu'aux endroits où ils ne
+# peuvent pas être voulus : indentation, juste après « : » ou « = », en tête
+# ou en fin de valeur, marqueur de liste. Seuls les invisibles sont signalés
+# partout.
+_INVISIBLES = {
+    "\u200b": ("caractère invisible", ""),
+    "\u200c": ("caractère invisible", ""),
+    "\u200d": ("caractère invisible", ""),
+    "\u2060": ("caractère invisible", ""),
+    "\ufeff": ("marque d'encodage invisible", ""),
+}
+_ESPACES = {
+    "\u00a0": ("espace insécable", " "),
+    "\u202f": ("espace fine insécable", " "),
+    "\u2007": ("espace insécable", " "),
+}
+_GUILLEMETS = {
+    "\u2018": ("apostrophe typographique", "'"),
+    "\u2019": ("apostrophe typographique", "'"),
+    "\u201c": ("guillemet typographique", '"'),
+    "\u201d": ("guillemet typographique", '"'),
+}
+_TIRETS = {
+    "\u2013": ("tiret typographique", "-"),
+    "\u2014": ("tiret typographique", "-"),
+}
+_BLANCS = " \t" + "".join(_ESPACES) + "".join(_INVISIBLES)
+# Fichiers de texte libre : seuls les invisibles y sont des pièges.
+_PROSE = (".md", ".markdown", ".txt", ".rst", ".html", ".htm", ".xml")
+# Début d'un bloc littéral YAML (`cle: |`, `- >-`…) : son contenu est du texte
+# brut, tabulations comprises.
+_DEBUT_BLOC_YAML = re.compile(r"(?:^|[:\-])[ \t]*[|>][-+0-9]*[ \t]*(?:#.*)?$")
+
+
+@dataclass(frozen=True)
+class Piege:
+    """Un caractère piège : ligne et colonne comptées à partir de 0."""
+
+    ligne: int
+    colonne: int
+    longueur: int
+    nature: str
+    remplacement: str
+
+
+def _est_yaml(chemin: str) -> bool:
+    return (chemin or "").lower().endswith((".yaml", ".yml"))
+
+
+def _est_env(chemin: str) -> bool:
+    nom = posixpath.basename((chemin or "").lower())
+    return nom == ".env" or nom.endswith(".env")
+
+
+def _est_commentaire(ligne: str) -> bool:
+    return ligne.lstrip(_BLANCS).startswith(("#", ";"))
+
+
+def _indentation(ligne: str) -> int:
+    return len(ligne) - len(ligne.lstrip(_BLANCS))
+
+
+def _debuts_de_valeur(ligne: str) -> set[int]:
+    """Colonnes où commence une valeur : après « - », après « : » / « = »."""
+    debuts = set()
+    i = _indentation(ligne)
+    if ligne[i:i + 1] in ("-", "\u2013", "\u2014") and ligne[i + 1:i + 2] in tuple(_BLANCS):
+        i += 1
+        while i < len(ligne) and ligne[i] in _BLANCS:
+            i += 1
+    debuts.add(i)
+    for separateur in (":", "="):
+        position = ligne.find(separateur, i)
+        if position >= 0:
+            j = position + 1
+            while j < len(ligne) and ligne[j] in _BLANCS:
+                j += 1
+            debuts.add(j)
+    return debuts
+
+
+def caracteres_pieges(texte: str, chemin: str = "") -> list[Piege]:
+    """Repère les caractères qui cassent une configuration sans se voir.
+
+    Plus : les tabulations en début de ligne d'un YAML (interdites par le
+    format, sauf dans un bloc littéral `|` / `>`) et les espaces en fin de
+    ligne d'un `.env` (Compose les retire, d'autres programmes les gardent).
+    """
+    pieges: list[Piege] = []
+    yaml = _est_yaml(chemin)
+    env = _est_env(chemin)
+    prose = (chemin or "").lower().endswith(_PROSE)
+    bloc_parent = None  # indentation de la clé qui ouvre un bloc littéral YAML
+    for numero, ligne in enumerate((texte or "").split("\n")):
+        # Les invisibles d'abord : ils sont des pièges partout.
+        for colonne, car in enumerate(ligne):
+            if car in _INVISIBLES:
+                nature, remplacement = _INVISIBLES[car]
+                pieges.append(Piege(numero, colonne, 1, nature, remplacement))
+        if prose:
+            continue
+        indentation = _indentation(ligne)
+        if yaml and bloc_parent is not None:
+            if not ligne.strip(_BLANCS) or indentation > bloc_parent:
+                continue  # contenu du bloc littéral : texte brut, on n'y touche pas
+            bloc_parent = None
+        if _est_commentaire(ligne):
+            continue
+        if yaml and _DEBUT_BLOC_YAML.search(ligne.split(" #")[0].rstrip()):
+            bloc_parent = indentation
+
+        debuts = _debuts_de_valeur(ligne)
+        fin = len(ligne.rstrip(_BLANCS)) - 1
+        ouvre_guillemet = any(ligne[d:d + 1] in _GUILLEMETS for d in debuts)
+        for colonne, car in enumerate(ligne):
+            if car in _ESPACES:
+                avant = ligne[colonne - 1] if colonne else ""
+                if colonne < indentation or avant in (":", "=", ",", "-"):
+                    nature, remplacement = _ESPACES[car]
+                    pieges.append(Piege(numero, colonne, 1, nature, remplacement))
+            elif car in _GUILLEMETS:
+                if colonne in debuts or (ouvre_guillemet and colonne == fin):
+                    nature, remplacement = _GUILLEMETS[car]
+                    pieges.append(Piege(numero, colonne, 1, nature, remplacement))
+            elif car in _TIRETS:
+                # Marqueur de liste, ou option collée à un mot (« –force »).
+                suivant = ligne[colonne + 1:colonne + 2]
+                avant = ligne[colonne - 1] if colonne else " "
+                if colonne == indentation or (avant in _BLANCS and suivant.isalpha()):
+                    nature, remplacement = _TIRETS[car]
+                    pieges.append(Piege(numero, colonne, 1, nature, remplacement))
+        if yaml:
+            tabs = len(ligne) - len(ligne.lstrip("\t"))
+            if tabs:
+                pieges.append(Piege(
+                    numero, 0, tabs, "tabulation en début de ligne (interdite en YAML)",
+                    "  " * tabs,
+                ))
+        if env:
+            fin_texte = len(ligne.rstrip(" \t"))
+            if fin_texte < len(ligne) and ligne.strip():
+                pieges.append(Piege(
+                    numero, fin_texte, len(ligne) - fin_texte,
+                    "espace en fin de ligne (gardée par certains programmes)", "",
+                ))
+    return pieges
+
+
+def corriger_pieges(texte: str, chemin: str = "") -> str:
+    """Remplace exactement ce que `caracteres_pieges` signale, rien d'autre."""
+    lignes = (texte or "").split("\n")
+    # De la fin vers le début de chaque ligne, pour que les colonnes restent
+    # justes ; un piège qui en recouvre un autre déjà traité est sauté.
+    limite = {}
+    for piege in sorted(
+        caracteres_pieges(texte, chemin),
+        key=lambda p: (p.ligne, p.colonne), reverse=True,
+    ):
+        if piege.colonne + piege.longueur > limite.get(piege.ligne, 10**9):
+            continue
+        limite[piege.ligne] = piege.colonne
+        ligne = lignes[piege.ligne]
+        lignes[piege.ligne] = (
+            ligne[:piege.colonne] + piege.remplacement
+            + ligne[piege.colonne + piege.longueur:]
+        )
+    return "\n".join(lignes)
+
+
+def resume_pieges(pieges: list[Piege], limite: int = 4) -> str:
+    """« 2 espaces insécables (lignes 3, 8), 1 guillemet typographique (ligne 5) »."""
+    par_nature: dict[str, list[int]] = {}
+    for piege in pieges:
+        par_nature.setdefault(piege.nature, [])
+        if piege.ligne + 1 not in par_nature[piege.nature]:
+            par_nature[piege.nature].append(piege.ligne + 1)
+    morceaux = []
+    for nature, lignes in par_nature.items():
+        nombre = sum(1 for p in pieges if p.nature == nature)
+        numeros = ", ".join(str(n) for n in lignes[:limite])
+        if len(lignes) > limite:
+            numeros += "…"
+        mot = "ligne" if len(lignes) == 1 else "lignes"
+        morceaux.append(f"{nombre} × {nature} ({mot} {numeros})")
+    return " ; ".join(morceaux)

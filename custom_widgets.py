@@ -10,7 +10,7 @@ import sys
 
 from PySide6.QtWidgets import (
     QComboBox, QLineEdit, QCompleter, QTextEdit, QHBoxLayout, QPushButton, QFrame,
-    QListView, QWidget, QCheckBox, QApplication, QSizePolicy
+    QListView, QWidget, QCheckBox, QApplication, QSizePolicy, QTabBar
 )
 from PySide6.QtGui import QStandardItemModel, QStandardItem, QColor, QFontMetrics, QKeySequence, QAction, QPainter, QPainterPath, QRegion
 from PySide6.QtCore import Qt, QDate, QTimer, Signal, QEvent, QSize, QPropertyAnimation, QRect, QRectF, QEasingCurve
@@ -21,6 +21,7 @@ __all__ = [
     "SegmentedSwitch",
     "ToggleSwitch",
     "SafeComboBox",
+    "SafeTabBar",
     "MultiSelectComboBox",
     "SmartDateEdit",
     "AutoResizingTextEdit",
@@ -555,6 +556,25 @@ class ToggleSwitch(QWidget):
         self._place_handle(animate=True)
         self.update()
         self.toggled.emit(self._checked)
+
+
+class SafeTabBar(QTabBar):
+    """
+    Barre d'onglets qui ne change jamais d'onglet à la molette.
+
+    Pourquoi (31/12/2026, demande de Yannis) : sous Windows, un `QTabBar`
+    natif passe à l'onglet voisin quand la molette tourne au-dessus de lui.
+    Dans une page qui défile (fiche d'un parcours, pages à onglets), la barre
+    passait sous le curseur en plein défilement et « volait » la molette :
+    l'onglet changeait et la page s'arrêtait. Ici l'événement est ignoré, donc
+    remonté au parent (la zone de défilement) : la page continue de défiler.
+    L'onglet ne change qu'au clic ou au clavier (flèches quand la barre a le
+    focus). Même logique que `SafeComboBox`, sans exception « a le focus » :
+    un clic donne le focus à la barre, la molette suivante la reprendrait.
+    """
+
+    def wheelEvent(self, event):
+        event.ignore()
 
 
 class SafeComboBox(QComboBox):

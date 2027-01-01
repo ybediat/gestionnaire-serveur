@@ -83,6 +83,10 @@ MOTS: dict[str, str] = {
     "a+r": "Ajoute (`+`) le droit de lecture (`r`) pour tous (`a`).",
     "chown": "Change le propriétaire d'un fichier ou d'un dossier.",
     "chown -R": "Aussi pour tout ce que le dossier contient (*récursif*).",
+    "chgrp": "Change le groupe propriétaire d'un fichier : ici `docker`, pour que le "
+             "groupe Docker puisse le lire sans le rendre lisible par tous.",
+    "umask": "Règle les droits des fichiers créés ensuite ; `077` : lisibles par votre "
+             "seul compte.",
     "1000:1000": "Utilisateur 1000, groupe 1000 : le compte sous lequel tourne le conteneur.",
     "1001:1001": "Utilisateur 1001, groupe 1001 : le compte sous lequel tourne le serveur SFTP.",
     "usermod": "Modifie un compte utilisateur.",
@@ -104,10 +108,20 @@ MOTS: dict[str, str] = {
     "docker compose -f": "Le fichier `compose.yaml` à utiliser (chemin qui suit).",
     "docker compose up": "Crée et démarre les conteneurs (télécharge les images si besoin).",
     "docker compose up -d": "En arrière-plan (*detached*) : la commande rend la main aussitôt.",
+    "docker compose up --force-recreate": (
+        "Recrée le conteneur même si son réglage n'a pas changé : il repart de "
+        "zéro et relit ses fichiers."
+    ),
+    "docker ps": "Liste les conteneurs.",
+    "docker ps --format": "Choisit les colonnes affichées pour chaque conteneur (gabarit qui suit).",
     "docker compose stop": "Arrête les conteneurs, sans rien supprimer.",
     "docker network": "Gère les réseaux Docker.",
     "docker exec": "Lance une commande **à l'intérieur** d'un conteneur qui tourne déjà.",
     "docker exec -i": "Transmet l'entrée standard à la commande du conteneur.",
+    "docker exec --env-file": (
+        "Donne à la commande du conteneur les variables du fichier qui suit : un mot "
+        "de passe n'apparaît ainsi ni dans la commande, ni au journal."
+    ),
     "docker run": "Crée et lance un conteneur.",
     "docker run --rm": "Le conteneur est supprimé dès qu'il a fini : un outil d'un seul usage.",
     "docker run --network": "Le réseau du conteneur : `host` lui fait partager celui du serveur.",

@@ -123,6 +123,9 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="choisir_reglages_coffre",
+                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
+                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
+                sensible=True,
                 requiert=("outils_principal",),
                 essentiel=(
                     "On indique l'adresse par laquelle le serveur principal joint le second, "
@@ -351,6 +354,9 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="tester_coffre",
+                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
+                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
+                sensible=True,
                 requiert=("depot",),
                 essentiel=(
                     "On envoie une petite version d'essai, on la relit, puis on essaie de "
@@ -445,6 +451,9 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="brancher_kuma_coffre",
+                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
+                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
+                sensible=True,
                 optionnelle=True,
                 requiert=("envoi",),
                 essentiel=(

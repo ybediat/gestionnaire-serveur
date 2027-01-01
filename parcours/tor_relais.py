@@ -538,6 +538,20 @@ def get_parcours() -> Parcours:
                             )
                             + ' "$CODENAME" > /etc/apt/sources.list.d/tor.sources'
                         ),
+                        lisible=(
+                            "# Le nom de code de la distribution du serveur (noble, jammy…)\n"
+                            "CODENAME=$(lsb_release -cs)\n"
+                            "# Écrit /etc/apt/sources.list.d/tor.sources, avec ce nom à la\n"
+                            "# place de %s :\n"
+                            "#   Types: deb deb-src\n"
+                            "#   URIs: https://deb.torproject.org/torproject.org/\n"
+                            "#   Suites: %s\n"
+                            "#   Components: main\n"
+                            "#   Signed-By: /usr/share/keyrings/deb.torproject.org-keyring.gpg\n"
+                            "# Signed-By : apt n'acceptera de ce dépôt que des paquets signés\n"
+                            "# par la clé installée à la commande suivante.\n"
+                            "printf '…' \"$CODENAME\" > /etc/apt/sources.list.d/tor.sources"
+                        ),
                         legende=(
                             "Déclare le dépôt officiel du projet Tor pour la "
                             "distribution détectée sur ce serveur."
@@ -549,6 +563,15 @@ def get_parcours() -> Parcours:
                             "wget -qO- https://deb.torproject.org/torproject.org/"
                             "A3C4F0F979CAA22CDBA8F512EE8CBC9E886DDD89.asc | "
                             "gpg --dearmor > /usr/share/keyrings/deb.torproject.org-keyring.gpg"
+                        ),
+                        lisible=(
+                            "# Télécharge la clé publique du projet Tor (wget -qO- : sans\n"
+                            "# affichage, vers la sortie)…\n"
+                            "wget -qO- https://deb.torproject.org/torproject.org/"
+                            "A3C4F0F979CAA22CDBA8F512EE8CBC9E886DDD89.asc |\n"
+                            "# …et la convertit (gpg --dearmor) au format qu'apt lit, dans le\n"
+                            "# fichier désigné par Signed-By à la commande précédente\n"
+                            "    gpg --dearmor > /usr/share/keyrings/deb.torproject.org-keyring.gpg"
                         ),
                         legende="Télécharge et installe la clé de signature du dépôt Tor Project.",
                     ),
@@ -781,6 +804,13 @@ def get_parcours() -> Parcours:
                     Commande(
                         "sudo sh -c 'docker logs --tail 50 tor-bridge 2>&1 || "
                         "journalctl -u tor@default -n 50 --no-pager'",
+                        lisible=(
+                            "# Lecture seule. Les 50 dernières lignes du pont (conteneur\n"
+                            "# tor-bridge)…\n"
+                            "docker logs --tail 50 tor-bridge 2>&1 ||\n"
+                            "# …ou, s'il n'existe pas, celles du relais (service tor@default)\n"
+                            "    journalctl -u tor@default -n 50 --no-pager"
+                        ),
                         legende="Affiche les derniers journaux du pont, ou à défaut ceux du relais.",
                     ),
                 ),

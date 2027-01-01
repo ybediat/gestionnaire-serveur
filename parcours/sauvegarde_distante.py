@@ -293,6 +293,9 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="verifier_liaison_backup_distant",
+                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
+                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
+                sensible=True,
                 section="Vérification et activation",
                 requiert=("compte_distant",),
                 essentiel=(

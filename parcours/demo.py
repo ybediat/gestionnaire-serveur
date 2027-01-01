@@ -156,7 +156,10 @@ def get_parcours() -> Parcours:
                 condition="systemctl get-default | grep -q graphical",
                 check="test -f /etc/demo-veille-desactivee",
                 commandes=(
-                    Commande("echo 'veille désactivée (démonstration)'"),
+                    Commande(
+                        "echo 'veille désactivée (démonstration)'",
+                        legende="Affiche un message, sans rien changer (démonstration).",
+                    ),
                 ),
             ),
             # ── 4. COMMANDES SENSIBLE + OPTIONNELLE ────────────────────────
@@ -182,7 +185,10 @@ def get_parcours() -> Parcours:
                 ),
                 check="systemctl is-active --quiet cron",
                 commandes=(
-                    Commande("sudo systemctl restart cron"),
+                    Commande(
+                        "sudo systemctl restart cron",
+                        legende="Redémarre le service cron, qui lance les tâches planifiées.",
+                    ),
                 ),
                 verification="systemctl is-active --quiet cron",
             ),

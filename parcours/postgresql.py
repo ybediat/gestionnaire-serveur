@@ -80,6 +80,20 @@ _DIR_CLE = "/etc/pg-replica-tunnel"
 CLE_TUNNEL_REPLICA = _DIR_CLE + "/id_tunnel"
 _CLE = CLE_TUNNEL_REPLICA
 
+# Version commentée de la création du compte du tunnel (onglet « Ce que
+# l'appli va faire », 31/12/2026) : la même commande sert sur le primaire,
+# dans le parcours simple et dans celui à deux serveurs.
+_LISIBLE_COMPTE_TUNNEL = (
+    "# Le compte existe déjà ? Rien à faire.\n"
+    f"id -u {COMPTE_TUNNEL} && exit 0\n"
+    "# Sinon, on le crée :\n"
+    "#   --create-home      avec un dossier personnel (pour sa clé autorisée)\n"
+    "#   --shell nologin    sans shell : ce compte ne peut rien lancer,\n"
+    "#                      seulement porter le tunnel\n"
+    f"useradd --create-home --shell /usr/sbin/nologin \\\n"
+    f'    --comment "Tunnel SSH vers PostgreSQL" {COMPTE_TUNNEL}'
+)
+
 _COMPOSE_POSTGRES = """\
 services:
   db:
@@ -556,6 +570,7 @@ def get_parcours() -> Parcours:
                         f"sudo sh -c 'id -u {COMPTE_TUNNEL} >/dev/null 2>&1 || "
                         f'useradd --create-home --shell /usr/sbin/nologin '
                         f'--comment "Tunnel SSH vers PostgreSQL" {COMPTE_TUNNEL}\'',
+                        lisible=_LISIBLE_COMPTE_TUNNEL,
                         legende="Crée le compte pgtunnel sans shell (commande rejouable).",
                     ),
                     Commande(
@@ -576,6 +591,9 @@ def get_parcours() -> Parcours:
                 titre="Créer et autoriser la clé du tunnel",
                 type="speciale",
                 action_id="installer_cle_tunnel",
+                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
+                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
+                sensible=True,
                 requiert=("compte_tunnel",),
                 optionnelle=True,
                 essentiel=(
@@ -960,6 +978,7 @@ def get_parcours() -> Parcours:
                         f"sudo sh -c 'id -u {COMPTE_TUNNEL} >/dev/null 2>&1 || "
                         f'useradd --create-home --shell /usr/sbin/nologin '
                         f'--comment "Tunnel SSH vers PostgreSQL" {COMPTE_TUNNEL}\'',
+                        lisible=_LISIBLE_COMPTE_TUNNEL,
                         legende="Crée le compte pgtunnel sans shell (commande rejouable).",
                     ),
                     Commande(
@@ -1113,6 +1132,17 @@ def get_parcours() -> Parcours:
                     Commande(
                         'sudo docker exec postgres-metier sh -c '
                         '\'echo "host replication replicator samenet md5" >> /var/lib/postgresql/data/pg_hba.conf\'',
+                        lisible=(
+                            "# Dans le conteneur postgres-metier, ajoute (>>) à la fin de\n"
+                            "# pg_hba.conf, le fichier des connexions admises, la ligne :\n"
+                            "#   host         une connexion par le réseau\n"
+                            "#   replication  pour copier la base (pas pour la lire)\n"
+                            "#   replicator   seulement ce rôle\n"
+                            "#   samenet      seulement depuis le réseau du conteneur (le tunnel)\n"
+                            "#   md5          avec son mot de passe\n"
+                            'echo "host replication replicator samenet md5" \\\n'
+                            "    >> /var/lib/postgresql/data/pg_hba.conf"
+                        ),
                         legende="Autorise la réplication tunnelée dans le pg_hba.conf du primaire.",
                     ),
                     Commande(
@@ -1163,6 +1193,14 @@ def get_parcours() -> Parcours:
                     Commande(
                         f"sudo sh -c 'test -f {_CLE} || ssh-keygen -t ed25519 -N \"\" "
                         f"-C pg-replica-tunnel -f {_CLE}'",
+                        lisible=(
+                            "# La clé existe déjà ? On la garde : le primaire l'a peut-être\n"
+                            "# déjà autorisée.\n"
+                            f"test -f {_CLE} && exit 0\n"
+                            "# Sinon : une clé Ed25519, sans phrase de passe (-N \"\") car le\n"
+                            "# service du tunnel doit l'utiliser seul ; -C : son étiquette.\n"
+                            f"ssh-keygen -t ed25519 -N \"\" -C pg-replica-tunnel -f {_CLE}"
+                        ),
                         legende="Crée la clé Ed25519 dédiée au tunnel (rejouable).",
                     ),
                 ),
@@ -1175,6 +1213,9 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="autoriser_cle_replica",
+                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
+                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
+                sensible=True,
                 requiert=("preparer_tunnel_primaire", "generer_cle_tunnel"),
                 essentiel=(
                     "On autorise la [clé publique](lexique:cle-ssh) **du réplica** sur le "
@@ -1287,6 +1328,20 @@ def get_parcours() -> Parcours:
                         f"-i {CLE_TUNNEL_REPLICA} -p __PRIMARY_SSH_PORT__ "
                         f"-W 127.0.0.1:5432 {COMPTE_TUNNEL}@__PRIMARY_HOST__ < /dev/null'",
                         timeout=60,
+                        lisible=(
+                            "# Une connexion d'essai vers le primaire, avec la clé du tunnel :\n"
+                            "#   BatchMode=yes        jamais de question (pas de mot de passe)\n"
+                            "#   ConnectTimeout=10    abandonne après 10 secondes\n"
+                            "#   accept-new           retient la clé du primaire à la 1re visite,\n"
+                            "#                        la refuse si elle change ensuite\n"
+                            f"#   -W 127.0.0.1:5432    relie à PostgreSQL du primaire, rien d'autre\n"
+                            "# < /dev/null : rien à envoyer, la connexion se referme aussitôt.\n"
+                            "ssh -o BatchMode=yes -o ConnectTimeout=10 \\\n"
+                            "    -o StrictHostKeyChecking=accept-new \\\n"
+                            f"    -o UserKnownHostsFile={_DIR_CLE}/known_hosts \\\n"
+                            f"    -i {CLE_TUNNEL_REPLICA} -p __PRIMARY_SSH_PORT__ \\\n"
+                            f"    -W 127.0.0.1:5432 {COMPTE_TUNNEL}@__PRIMARY_HOST__ < /dev/null"
+                        ),
                         legende="Ouvre la redirection une seule fois pour prouver que la clé passe.",
                     ),
                 ),

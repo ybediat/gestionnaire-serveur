@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from core import apercu_speciales as ap
 from core import coffre_installation as ci
 from core import coffre_restic as cr
 from core.backup_distant import (
@@ -162,6 +163,49 @@ class ActionsCoffre:
             "installer_envoi_coffre": self.installer_envoi,
             "brancher_kuma_coffre": self.brancher_kuma,
         }
+
+    def apercus(self) -> dict:
+        """Aperçu des commandes des étapes sensibles, pour la fenêtre de
+        confirmation (`DeroulementParcours.preparer_apercu`). Chaque
+        fournisseur LIT d'abord ce dont l'action aura besoin (réglages, clé
+        publique : rien de secret, sans sudo), puis rappelle avec le texte."""
+        fournisseurs = {
+            action_id: (lambda etape, rappel, a=action_id: self._apercu_avec_reglages(a, rappel))
+            for action_id in ap.APERCUS_AVEC_REGLAGES
+        }
+        fournisseurs["installer_compte_coffre"] = lambda etape, rappel: self._apercu_compte(rappel)
+        # Commandes fixes : les valeurs choisies ensuite passent par stdin.
+        fournisseurs["choisir_reglages_coffre"] = lambda etape, rappel: rappel(
+            (f"# {ap.NOTE_SIMULATION}\n" if self._fake() else "") + ap.apercu_reglages())
+        return fournisseurs
+
+    def _apercu_avec_reglages(self, action_id: str, rappel) -> None:
+        # `ap.rappeler` : une fabrication qui échoue donne quand même une
+        # fenêtre (sans aperçu), jamais une page qui attend pour rien.
+        fabricant = ap.APERCUS[action_id]
+        if self._fake():
+            # Simulation : pas de lecture serveur, réglages d'exemple.
+            ap.rappeler(rappel, lambda: f"# {ap.NOTE_SIMULATION}\n" + fabricant(ci.ReglagesCoffre(
+                host=self._page._in_second_host.text().strip() or "second-serveur.lan")))
+            return
+        self._ssh.run_async(
+            cr.build_lire_fichier_cmd(ci.FICHIER_REGLAGES),
+            lambda res: ap.rappeler(rappel, lambda: fabricant(
+                ci.lire_reglages(res.stdout if res.exit_code == 0 else ""))),
+            timeout=ap.DELAI_LECTURE_APERCU,
+        )
+
+    def _apercu_compte(self, rappel) -> None:
+        if self._fake():
+            ap.rappeler(rappel, lambda: f"# {ap.NOTE_SIMULATION}\n"
+                        + ap.apercu_compte_tunnel(ap.CLE_EXEMPLE_ED25519))
+            return
+        self._ssh.run_async(
+            ci.build_lire_cle_tunnel_cmd(),
+            lambda res: ap.rappeler(rappel, lambda: ap.apercu_compte_tunnel(
+                res.stdout if res.exit_code == 0 else None)),
+            timeout=ap.DELAI_LECTURE_APERCU,
+        )
 
     # ------------------------------------------------------------- outils
     @property

@@ -88,6 +88,7 @@ from common_styles import (
     RADIUS_SM,
     apply_button_style_to_widget,
 )
+from custom_widgets import SafeTabBar
 from core.glances import FORMAT_HORODATAGE
 from core.ssh import ENVELOPPE_ENTREE, REPERE_FIN_SUDO
 
@@ -1668,6 +1669,10 @@ class DynamicTabWidget(QTabWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # Barre qui ignore la molette (31/12/2026) : ces pages défilent, et la
+        # barre native changeait d'onglet quand le curseur passait dessus.
+        # Posée avant tout addTab, comme l'exige Qt.
+        self.setTabBar(SafeTabBar(self))
         self.currentChanged.connect(lambda _idx: self.updateGeometry())
 
     def _taille(self, hint_page: QSize, hint_barre: QSize) -> QSize:

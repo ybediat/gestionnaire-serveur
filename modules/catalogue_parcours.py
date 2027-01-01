@@ -224,6 +224,19 @@ class CatalogueParcours:
             self._foulee = (self._page._engine, self.fiche.logiciel.etape_principale,
                             self.fiche.logiciel.foulee)
 
+    def _lancer_foulee(self, moteur, suite: str) -> None:
+        """Lance le complément coché par le même chemin qu'un clic sur
+        « Exécuter » (`InstallationPage.executer_etape`) : cible connectée,
+        fenêtre de confirmation s'il écrit sur le serveur (`sensible`),
+        protection de la coupure du mot de passe. L'enchaînement automatique ne
+        contourne jamais ces gardes (relecture du 31/12/2026)."""
+        if moteur is None or moteur is not self._page._engine:
+            return
+        etape = next((e for e in moteur.parcours.etapes if e.etape_id == suite), None)
+        if etape is None:
+            return
+        self._page.executer_etape(etape, avant_execution=False)
+
     def sur_etat(self, etape_id: str, etat) -> None:
         """Changement d'état d'une étape du moteur courant."""
         if self._foulee is not None and etape_id == self._foulee[1]:
@@ -235,8 +248,7 @@ class CatalogueParcours:
                 self._foulee = None
                 if etat in (Etat.REUSSIE, Etat.DEJA_FAIT):
                     # Après le traitement de ce signal : le moteur a fini son étape.
-                    QTimer.singleShot(0, lambda: moteur is self._page._engine
-                                      and moteur is not None and moteur.executer(suite))
+                    QTimer.singleShot(0, lambda: self._lancer_foulee(moteur, suite))
         if self.mode_fiche():
             self.maj_fiche()
 

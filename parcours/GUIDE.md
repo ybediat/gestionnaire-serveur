@@ -84,13 +84,20 @@ Champs **obligatoires** : `etape_id`, `titre`, `explication`. Tout le reste a un
 | `timeout` | `120` | secondes ; monter à `600` pour `apt upgrade` & co |
 | `legende` | `""` | **une** ligne (pas de `\n`), « ce que fait cette commande », affichée en titre de la commande (onglet « Ce que l'appli va faire ») **et reprise dans le résumé « Exécuter va : … » de la barre d'action, collée en bas de l'écran** : l'écrire comme une phrase qui se comprend seule (sans commande, sans « voir ci-dessus ») |
 | `decortique` | `()` | couples `(mot, explication)` propres à cette commande, en plus du dictionnaire partagé `parcours/decorticage.py` (mots expliqués au survol) |
-| `lisible` | `""` | pour une commande-script (`sudo sh -c '…'`) : le même script réécrit ligne par ligne, commenté, montré à la place du mot à mot |
+| `lisible` | `""` | pour une commande-script (`sudo sh -c '…'`) : le même script réécrit ligne par ligne, commenté : c'est lui que la page montre d'emblée, la commande exacte (illisible, `'"'"'` compris) étant repliée dessous |
 | `entree` | `""` | données envoyées sur l'**entrée standard** du programme : c'est là que passe un secret (mot de passe généré, requête SQL qui en contient un), jamais dans `shell`. Jetons substitués ; avec `sudo`, le moteur place le mot de passe sudo d'abord, sur sa propre ligne |
 
 Une écriture de fichier se fait avec `commande_ecrire_fichier_sudo(chemin, contenu,
 legende=…, ecraser=…, annotations=…)` : la page affiche alors le fichier **en
 clair**, et `annotations` (couples `(fragment de ligne, explication)`) complète
 les règles partagées `LIGNES` de `parcours/decorticage.py`.
+
+Le décorticage lit une commande mot par mot : le premier mot (après `sudo` ou
+`VAR=…`) est le programme, et ses options sont cherchées sous
+`"<programme> <option>"` dans `MOTS`. Après `&&`, `||`, `|` ou `;`, un nouveau
+programme commence ; après `docker exec <conteneur>`, aussi (le programme lancé
+dans le conteneur, `psql -U`…). Un script entre apostrophes reste **un seul
+mot**, que le décorticage n'ouvre pas : d'où `lisible` pour tout `sh -c`.
 
 ### `BlocAColler`
 
@@ -392,7 +399,11 @@ Ces tests s'appliquent automatiquement à votre nouveau parcours. Anticipez-les 
   **ni** dans les textes pédagogiques : `docker system prune`, `docker volume
   prune`, `rm -r`, `mkfs`, `dd`… ;
 - chaque commande a une réponse en `--fake` (complétude) ;
-- une `legende` tient sur une seule ligne ;
+- une `legende` tient sur une seule ligne, et chaque commande en a une ;
+- tout `sh -c` a sa version `lisible` (ou passe par
+  `commande_ecrire_fichier_sudo`) ;
+- tout fichier de réglages écrit en clair a au moins une ligne expliquée au
+  survol (`LIGNES` ou `annotations` ; `.py` et `.html` exclus) ;
 - tout lien `lexique:` pointe vers une définition existante ;
 - tout lien `fiche:` pointe vers un parcours chargé ;
 - tout lien `tunnel:` est bien formé et vise un `container_name:` déclaré.
@@ -441,6 +452,8 @@ FAKE_CHECKS = [(r"command -v truc",         "truc_installe")]
 - [ ] `<id>` ajouté à `PARCOURS_IDS` dans `parcours/__init__.py`.
 - [ ] Chaque commande a une réponse `--fake` (FAKE_CHECKS / FAKE_ETAT / FIXTURES).
 - [ ] Au plus un `sudo` par commande ; aucune commande interdite.
+- [ ] Onglet « Ce que l'appli va faire » relu : légende partout, `lisible` pour
+      chaque script, mots inconnus ajoutés à `MOTS` ou à `decortique`.
 - [ ] Liens `lexique:` → tous définis dans `parcours/lexique.py`.
 - [ ] Adresse `http://__HOST_LAN__:port` proposée à l'utilisateur → doublée d'un
       `bloc_ouvrir_a_distance(...)` (§7).

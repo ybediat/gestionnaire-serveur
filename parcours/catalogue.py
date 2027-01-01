@@ -59,7 +59,7 @@ from __future__ import annotations
 from core.backup_sources import ArchiveSpec, BaseMariaSpec, BaseSpec, SourceSauvegarde
 import shlex
 
-from core.parcours import IDS_COMPTE_SSH, bloc_ouvrir_par_l_appli, BlocAColler, Commande, Etape, Logiciel, Parcours, commande_ecrire_fichier_sudo, stack_en_marche
+from core.parcours import IDS_COMPTE_SSH, IDS_COMPTE_SSH_LISIBLE, bloc_ouvrir_par_l_appli, BlocAColler, Commande, Etape, Logiciel, Parcours, commande_ecrire_fichier_sudo, stack_en_marche
 
 # ── Composes (affichés intégralement à l'utilisateur avant écriture) ────────
 # Homepage reste volontairement non déployée tant que son domaine n'a pas été
@@ -252,6 +252,10 @@ services:
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      # Le jour où l'image passe à une version majeure suivante, la base est
+      # mise à niveau toute seule au démarrage (après une copie de ses tables
+      # système) au lieu de tourner avec des tables d'une autre version.
+      MARIADB_AUTO_UPGRADE: "1"
     volumes:
       - ./db:/var/lib/mysql
 
@@ -438,6 +442,9 @@ services:
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      # Mise à niveau automatique de la base quand l'image change de version
+      # majeure (voir la base de Nextcloud, plus haut).
+      MARIADB_AUTO_UPGRADE: "1"
     volumes:
       - ./db:/var/lib/mysql
 
@@ -1420,6 +1427,55 @@ _ANNOTATIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "listmonk/compose.yaml": (
         ("LISTMONK_app__address:", "listmonk écoute sur toutes les adresses du "
                                    "conteneur, port 9000."),
+    ),
+    # Fichiers de réglages hors compose (31/12/2026) : sans ces lignes,
+    # l'onglet « Ce que l'appli va faire » les montrait sans aucune explication.
+    "homepage/config/settings.yaml": (
+        ("title:", "Le titre affiché en haut de la page."),
+        ("theme:", "Thème sombre (`dark`) ou clair (`light`)."),
+        ("language:", "La langue de l'interface."),
+        ("quicklaunch:", "La recherche rapide (taper au clavier sur la page)."),
+        ("hideInternetSearch:", "La recherche rapide ne cherche que dans vos "
+                                "services, jamais sur le web."),
+        ("disableIndexing:", "Demande aux moteurs de recherche de ne pas "
+                             "référencer la page."),
+    ),
+    "radicale/config": (
+        ("type = http_x_remote_user", "Radicale ne demande aucun mot de passe : il "
+         "croit le nom que lui transmet OpenCloud, qui a déjà vérifié la connexion."),
+        ("type = multifilesystem", "Agendas et carnets rangés en simples fichiers, "
+                                   "dans le dossier de données."),
+        ("type = none", "Pas d'interface web : on passe par OpenCloud ou par "
+                        "l'application d'agenda."),
+    ),
+    "opencloud/config/proxy.yaml": (
+        ("endpoint:", "Une adresse d'OpenCloud renvoyée vers Radicale."),
+        ("backend:", "Radicale, joint par son nom sur le réseau Docker."),
+        ("remote_user_header:", "OpenCloud transmet le nom de la personne connectée "
+                                "dans cet en-tête : Radicale s'y fie."),
+        ("skip_x_access_token:", "Le jeton interne d'OpenCloud n'est pas transmis "
+                                 "à Radicale, qui n'en a pas l'usage."),
+        ("X-Script-Name:", "Dit à Radicale sous quel chemin il est publié."),
+    ),
+    "wordpress/uploads.ini": (
+        ("upload_max_filesize", "Taille maximale d'un fichier envoyé."),
+        ("post_max_size", "Taille maximale d'un envoi complet (fichier compris)."),
+        ("memory_limit", "Mémoire maximale d'une page PHP."),
+        ("max_execution_time", "Durée maximale d'une page PHP, en secondes."),
+        ("max_input_time", "Durée maximale de réception d'un envoi, en secondes."),
+        ("file_uploads", "Autorise l'envoi de fichiers."),
+    ),
+    "mailpit/ui-auth": (
+        ("admin:", "Le compte `admin` et son mot de passe, tiré au sort au "
+                   "lancement : Mailpit le demande pour ouvrir son interface."),
+    ),
+    "ntfy/.env": (
+        ("NTFY_BASE_URL=", "L'adresse publique de ntfy, celle que vos téléphones "
+                           "utiliseront."),
+    ),
+    "sftp/users.conf": (
+        ("fichiers:", "Un compte par ligne : nom `fichiers`, mot de passe tiré au "
+                      "sort au lancement, numéro de compte 1001."),
     ),
 }
 
@@ -3623,6 +3679,14 @@ def get_parcours() -> Parcours:
                     ),
                     Commande(
                         _COMPTE_ADMIN_NTFY,
+                        decortique=(
+                            ("user", "Gère les comptes de ntfy."),
+                            ("add", "Crée un compte (son mot de passe vient de NTFY_PASSWORD, "
+                                    "lu dans admin.env)."),
+                            ("--ignore-exists", "Ne fait rien si le compte existe déjà : "
+                                                "l'étape se rejoue sans erreur."),
+                            ("--role=admin", "Le compte peut tout lire et tout publier."),
+                        ),
                         legende="Crée le compte admin de ntfy avec le mot de passe généré (rien ne change s'il existe déjà).",
                     ),
                 ),
@@ -3707,6 +3771,16 @@ def get_parcours() -> Parcours:
                             "mkdir -p __MEDIATHEQUE_DIR__/series __MEDIATHEQUE_DIR__/films; "
                             'chown "$u:$g" __MEDIATHEQUE_DIR__ '
                             "__MEDIATHEQUE_DIR__/series __MEDIATHEQUE_DIR__/films"
+                        ),
+                        lisible=(
+                            IDS_COMPTE_SSH_LISIBLE
+                            + "# Crée la médiathèque et ses deux dossiers (-p : sans erreur\n"
+                            "# s'ils existent déjà)\n"
+                            "mkdir -p __MEDIATHEQUE_DIR__/series __MEDIATHEQUE_DIR__/films\n"
+                            "# Les donne à ce compte. Pas de -R : le contenu d'une médiathèque\n"
+                            "# déjà remplie garde son propriétaire.\n"
+                            'chown "$u:$g" __MEDIATHEQUE_DIR__ \\\n'
+                            "    __MEDIATHEQUE_DIR__/series __MEDIATHEQUE_DIR__/films"
                         ),
                         legende=(
                             "Prépare la médiathèque partagée (séries, films) et la donne "
@@ -4297,6 +4371,17 @@ def get_parcours() -> Parcours:
                         "https://languagetool.org/download/ngram-data/ngrams-fr-20150913.zip "
                         "&& unzip -q -o ngrams-fr.zip && rm -f ngrams-fr.zip)'",
                         timeout=1800,
+                        lisible=(
+                            "# Déjà décompressés ? On s'arrête là (rien à télécharger).\n"
+                            "test -d __STACKS_DIR__/languagetool/ngrams/fr && exit 0\n"
+                            "cd __STACKS_DIR__/languagetool/ngrams\n"
+                            "# Télécharge l'archive officielle (~1,7 Go), sans barre de progression\n"
+                            "wget -q -O ngrams-fr.zip \\\n"
+                            "    https://languagetool.org/download/ngram-data/ngrams-fr-20150913.zip\n"
+                            "# La décompresse (crée le dossier fr), puis supprime l'archive\n"
+                            "unzip -q -o ngrams-fr.zip\n"
+                            "rm -f ngrams-fr.zip"
+                        ),
                         legende="Télécharge puis décompresse les n-grams français (~1,7 Go), sauf s'ils sont déjà là.",
                     ),
                     _ecrire(
@@ -4692,6 +4777,14 @@ def get_parcours() -> Parcours:
                     ),
                     Commande(
                         _SECRET_RALLLY,
+                        lisible=(
+                            "# 32 octets au hasard (/dev/urandom), écrits en hexadécimal par od ;\n"
+                            "# tr retire les espaces et retours à la ligne.\n"
+                            "cle=$(od -An -N32 -tx1 /dev/urandom | tr -d \" \\n\")\n"
+                            "# Ajoute (>>) la ligne SECRET_PASSWORD=… à la fin du .env.\n"
+                            "# La clé n'apparaît ni dans la commande, ni dans le journal.\n"
+                            'printf "SECRET_PASSWORD=%s\\n" "$cle" >> __STACKS_DIR__/rallly/.env'
+                        ),
                         legende="Tire sur le serveur la clé de chiffrement des sessions et l'ajoute au .env.",
                     ),
                     Commande(
@@ -4953,10 +5046,22 @@ def get_parcours() -> Parcours:
                     ),
                     Commande(
                         _CLES_HOTE_SFTP,
+                        lisible=(
+                            "cd __STACKS_DIR__/sftp\n"
+                            "# Chaque clé n'est créée que si elle manque : une clé d'hôte qui\n"
+                            "# change fait refuser la connexion par les clients déjà venus.\n"
+                            "# -N \"\" : sans phrase de passe (le serveur doit la lire seul).\n"
+                            "test -f ssh_host_ed25519_key || \\\n"
+                            "    ssh-keygen -q -t ed25519 -N \"\" -f ssh_host_ed25519_key\n"
+                            "# La clé RSA, pour les clients anciens qui ne connaissent pas ed25519\n"
+                            "test -f ssh_host_rsa_key || \\\n"
+                            "    ssh-keygen -q -t rsa -b 3072 -N \"\" -f ssh_host_rsa_key"
+                        ),
                         legende="Crée les clés d'hôte du serveur une seule fois, pour qu'elles survivent à une recréation.",
                     ),
                     commande_ecrire_fichier_sudo(
                         "__STACKS_DIR__/sftp/users.conf", _USERS_SFTP, ecraser=False,
+                        annotations=_ANNOTATIONS["sftp/users.conf"],
                         legende="Écrit la liste des utilisateurs avec un mot de passe généré (jamais écrasée).",
                     ),
                     Commande(

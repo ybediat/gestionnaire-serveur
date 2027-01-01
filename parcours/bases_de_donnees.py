@@ -41,6 +41,9 @@ _MARIADB_COMPOSE = """services:
       MARIADB_DATABASE: app
       MARIADB_USER: app
       MARIADB_PASSWORD: __ALEA_2__
+      # Mise à niveau automatique de la base quand l'image change de version
+      # majeure (après une copie de ses tables système).
+      MARIADB_AUTO_UPGRADE: "1"
     volumes:
       - __MARIADB_DATA_DIR__:/var/lib/mysql
     ports:
@@ -485,6 +488,13 @@ def get_parcours() -> Parcours:
                     Commande(
                         "sudo sh -c 'docker network inspect bdd >/dev/null 2>&1 "
                         "|| docker network create bdd'",
+                        lisible=(
+                            "# Le réseau bdd existe déjà ? (réponse jetée : seul compte\n"
+                            "# oui ou non)…\n"
+                            "docker network inspect bdd >/dev/null 2>&1 ||\n"
+                            "# …sinon (||), on le crée\n"
+                            "    docker network create bdd"
+                        ),
                         legende=(
                             "Crée le réseau partagé « bdd » (idempotent) : les "
                             "bases installées d'ici le rejoignent dès leur déploiement."
@@ -584,6 +594,14 @@ def get_parcours() -> Parcours:
                         "-f '{{range .Containers}}{{.Name}} {{end}}' "
                         "| grep -qw postgres-metier "
                         "|| docker network connect bdd postgres-metier\"",
+                        lisible=(
+                            "# Les conteneurs déjà reliés au réseau bdd, sur une ligne…\n"
+                            "docker network inspect bdd -f '{{range .Containers}}{{.Name}} {{end}}' |\n"
+                            "# …postgres-metier en fait partie (grep -qw : le mot entier) ?\n"
+                            "    grep -qw postgres-metier ||\n"
+                            "# Sinon (||), on l'y relie\n"
+                            "    docker network connect bdd postgres-metier"
+                        ),
                         legende=(
                             "Attache postgres-metier au réseau bdd, sauf s'il "
                             "l'a déjà rejoint."

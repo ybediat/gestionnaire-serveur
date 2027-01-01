@@ -342,12 +342,13 @@ et ne touchant jamais `$CODE` en cas d'échec du `curl`.
    `.env` : supprimerait l'étape manuelle. Reporté — obtenir ce jeton n'est pas
    documenté côté interface de Kuma, et une étape manuelle honnête vaut mieux qu'un
    contournement fragile.
-5. **Le tag `uptime-kuma-v1-master` reste-t-il maintenu ?** Confirmé présent sur
-   le registre au moment de l'écriture (aucun tag majeur flottant générique
-   disponible), mais c'est un tag de COMPATIBILITÉ sur un projet jeune, pas une
-   ligne de version stable comme `dockge:1`. À revoir à l'occasion, comme pour
-   Glances/File Browser/listmonk (voir le paragraphe « Un détail à ne pas
-   oublier » du bilan de `docker_apps.py`).
+5. **Le tag `uptime-kuma-v1-master` reste-t-il maintenu ?** Réglé le 31/12/2026 :
+   AutoKuma publie maintenant un tag majeur `2` (2.0.0, prévu pour Kuma 2), que
+   l'appli utilise avec `louislam/uptime-kuma:2`. Les tags `uptime-kuma-v1-*` ne
+   servent plus qu'aux serveurs restés en Kuma 1. L'étape `autokuma` vérifie que
+   les deux sont de la même version majeure (sa première commande et son `check`)
+   et s'arrête avec un message clair sinon, sans jamais convertir Kuma elle-même :
+   cette conversion est irréversible.
 
 ## Critères d'acceptation
 
@@ -380,9 +381,9 @@ et ne touchant jamais `$CODE` en cas d'échec du `curl`.
   pour qu'un profil créé avant cette brique ne fasse jamais planter
   `generer_script`. Ça a aussi évité d'élargir le stub `_FakeConfig`, partagé par
   48 tests existants de `tests/test_planificateur.py`.
-- **Image AutoKuma** : `uptime-kuma-v1-master` (tag de compatibilité, pas de tag
-  majeur flottant publié par le projet) plutôt que `latest` — voir le point 5
-  ajouté ci-dessous.
+- **Image AutoKuma** : `uptime-kuma-v1-master` à l'époque (tag de compatibilité,
+  pas de tag majeur flottant publié par le projet) plutôt que `latest`. Depuis le
+  31/12/2026 : tag `2`, voir le point 5 ci-dessus.
 
 ## Note — travail concurrent découvert pendant l'implémentation (02-03/09/2026)
 

@@ -302,7 +302,7 @@ def _page_cle_tunnel(tmp_path, monkeypatch):
         _ssh=_SshCleLocale(),
         _in_user=SimpleNamespace(text=lambda: "root"),
     )
-    for nom in ("_dossier_cle_gestionnaire", "_chemin_cle_existante"):
+    for nom in ("_dossier_cle_gestionnaire", "_chemin_cle_existante", "_chemin_cle_tunnel_client"):
         setattr(page, nom, types.MethodType(getattr(InstallationPage, nom), page))
     return page
 

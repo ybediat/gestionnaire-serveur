@@ -156,6 +156,7 @@ import shlex
 from core.backup_sources import ArchiveSpec, SourceSauvegarde
 from core.parcours import (
     IDS_COMPTE_SSH,
+    IDS_COMPTE_SSH_LISIBLE,
     bloc_ouvrir_par_l_appli,
     Commande,
     Etape,
@@ -252,6 +253,14 @@ def _ecrire_env_compte(dossier: str, nom: str) -> Commande:
     )
     return Commande(
         f"sudo sh -c {shlex.quote(script)}",
+        lisible=(
+            f"f=__STACKS_DIR__/{dossier}/.env\n"
+            "# Déjà là ? On n'y touche pas (vous l'avez peut-être modifié).\n"
+            'if [ -e "$f" ]; then exit 0; fi\n'
+            + IDS_COMPTE_SSH_LISIBLE
+            + "# Écrit les deux lignes lues par le compose : PUID=… et PGID=…\n"
+            "printf 'PUID=%s\\nPGID=%s\\n' \"$u\" \"$g\" > \"$f\""
+        ),
         legende=(
             f"Écrit le .env de {nom} : le numéro de votre compte SSH et de son "
             "groupe (1000 si vous êtes connecté en root), sauf s'il existe déjà."
@@ -707,6 +716,11 @@ def get_parcours() -> Parcours:
                     Commande(
                         "sudo sh -c " + shlex.quote(
                             f"{_IDS_COMPTE}; "
+                            'chown -R "$u:$g" __MEDIATHEQUE_DIR__'
+                        ),
+                        lisible=(
+                            IDS_COMPTE_SSH_LISIBLE
+                            + "# Donne la médiathèque et tout son contenu (-R) à ce compte\n"
                             'chown -R "$u:$g" __MEDIATHEQUE_DIR__'
                         ),
                         legende=(
@@ -1265,6 +1279,15 @@ def get_parcours() -> Parcours:
                 commandes=(
                     Commande(
                         "sudo sh -c " + shlex.quote(_SCRIPT_PERSO),
+                        lisible=(
+                            "# Crée le dossier perso et ses deux sous-dossiers (-p : sans\n"
+                            "# erreur s'ils existent déjà)\n"
+                            "mkdir -p __MEDIATHEQUE_DIR__/perso/films __MEDIATHEQUE_DIR__/perso/series\n"
+                            "# Les donne au compte 1000, celui de SFTPGo. Pas de -R : le contenu\n"
+                            "# d'un dossier déjà rempli garde son propriétaire.\n"
+                            "chown 1000:1000 __MEDIATHEQUE_DIR__/perso \\\n"
+                            "    __MEDIATHEQUE_DIR__/perso/films __MEDIATHEQUE_DIR__/perso/series"
+                        ),
                         legende=(
                             "Crée le dossier perso (films, séries) dans la médiathèque "
                             "et le donne au compte 1000, celui de SFTPGo."
@@ -1272,6 +1295,20 @@ def get_parcours() -> Parcours:
                     ),
                     Commande(
                         "sudo sh -c " + shlex.quote(_SCRIPT_SFTPGO_VOLUME),
+                        lisible=(
+                            "f=__STACKS_DIR__/sftpgo/compose.yaml\n"
+                            "# Les deux dossiers y sont déjà ? Rien à faire.\n"
+                            "if grep -q ':/srv/mediatheque' \"$f\" && grep -q ':/srv/perso' \"$f\"; then exit 0; fi\n"
+                            "# La ligne de repère (le dossier config de SFTPGo) est introuvable :\n"
+                            "# le compose a été modifié à la main, on s'arrête sans rien changer.\n"
+                            f"if ! grep -qx '{_LIGNE_SFTPGO_REPERE}' \"$f\"; then exit 1; fi\n"
+                            "# Copie de sécurité du compose, une seule fois\n"
+                            '[ -e "$f.avant-mediatheque" ] || cp -p "$f" "$f.avant-mediatheque"\n'
+                            "# Ajoute sous le repère chaque ligne qui manque (sed -i : modifie\n"
+                            "# le fichier sur place) :\n"
+                            f"#{_LIGNE_SFTPGO_PERSO[1:]}\n"
+                            f"#{_LIGNE_SFTPGO_MEDIATHEQUE[1:]}   (:ro = lecture seule)"
+                        ),
                         legende=(
                             "Ajoute à SFTPGo la médiathèque (lecture seule) et le "
                             "dossier perso (écriture), après une copie de sécurité "

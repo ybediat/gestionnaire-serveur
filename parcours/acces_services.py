@@ -56,6 +56,7 @@ from core.reseaux import (
 # Gabarits partagés avec le parcours Docker : écrits une seule fois là-bas.
 from parcours.docker_apps import (
     CHECK_SFTPGO_DRIVE,
+    LISIBLE_SFTPGO_DRIVE,
     SCRIPT_SFTPGO_DRIVE,
     SFTPGO_PORT_DRIVE,
     VERIF_SFTPGO_DRIVE,
@@ -1409,6 +1410,7 @@ def _etapes_drive_sftpgo() -> tuple[Etape, ...]:
                 commandes=(
                     Commande(
                         "sudo sh -c " + shlex.quote(SCRIPT_SFTPGO_DRIVE),
+                        lisible=LISIBLE_SFTPGO_DRIVE,
                         legende=(
                             "Ajoute l'entrée drive au compose de SFTPGo s'il ne l'a pas "
                             "encore (copie de l'original gardée à côté) ; ne change rien "

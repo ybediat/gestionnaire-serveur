@@ -689,6 +689,9 @@ def get_parcours() -> Parcours:
                 section="Sécuriser l'accès",
                 type="speciale",
                 action_id="installer_cle_ssh",
+                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
+                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
+                sensible=True,
                 essentiel=(
                     "On crée une [clé SSH](lexique:cle-ssh) pour remplacer le mot de passe, puis "
                     "on vérifie qu'elle ouvre bien le serveur. Le mot de passe reste actif pendant "
@@ -859,8 +862,8 @@ def get_parcours() -> Parcours:
                     "3. **Appliquer** avec `systemctl reload ssh` : le service relit sa "
                     "configuration sans couper les connexions déjà ouvertes.\n\n"
 
-                    "Le premier geste est un petit script : « Lire ce script ligne par "
-                    "ligne », sous sa commande, le détaille. Le sens de chaque réglage est "
+                    "Le premier geste est un petit script, montré ligne par ligne et "
+                    "commenté (la commande exacte est repliée dessous). Le sens de chaque réglage est "
                     "dans « Pour aller plus loin »."
                 ),
                 aller_plus_loin=(
@@ -1769,6 +1772,9 @@ def get_parcours() -> Parcours:
                 section=_SECTION_DROPBEAR,
                 type="speciale",
                 action_id="poser_cle_dropbear",
+                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
+                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
+                sensible=True,
                 optionnelle=True,
                 condition=_CONDITION_RACINE_CHIFFREE,
                 requiert=("cle_ssh",),

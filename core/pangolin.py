@@ -18,7 +18,7 @@ from core.reseaux import NOMS_FAMILLES, yaml_reseaux_service
 # sans rien casser ; ses notes n'exigent aucune autre version (seulement Newt
 # ≥ 1.18.0 pour les ressources privées via un nœud de sortie).
 # 04/12/2026 : passage au jeu que pose l'installateur officiel de Pangolin
-# 1.27.2 (dernière stable, 30/11/2026) : Gerbil 1.6.0 et Badger v1.8.0 (les
+# 1.27.2 (alors dernière stable, 30/11/2026) : Gerbil 1.6.0 et Badger v1.8.0 (les
 # derniers tags, que sa chaîne de publication injecte), Traefik v3.7 (son
 # compose fige v3.7.20, PAS la v3.8 sortie le 23/11/2026). Pas encore essayé
 # sur le serveur de Yannis. Une installation neuve part directement de ce jeu ;

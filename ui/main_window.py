@@ -77,7 +77,7 @@ from common_styles import (
     apply_button_style_to_widget,
     apply_title_style_to_label,
 )
-from custom_widgets import SafeComboBox
+from custom_widgets import SafeComboBox, SafeTabBar
 from core import evenements as evts_mod
 from core import oubli_serveur
 from core.evenements import Evenement
@@ -718,6 +718,8 @@ class SettingsDialog(QDialog):
         # brique 16) et « Application » (verrou, coffre, fichiers locaux — ce qui
         # relève de l'appli sur ce PC, pas d'un serveur donné).
         tabs = QTabWidget()
+        # La molette fait défiler les réglages, pas changer d'onglet.
+        tabs.setTabBar(SafeTabBar(tabs))
         layout.addWidget(tabs, 1)
 
         onglet_serveur = QWidget()

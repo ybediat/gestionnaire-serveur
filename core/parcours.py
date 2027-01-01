@@ -195,6 +195,18 @@ IDS_COMPTE_SSH = (
     'if [ "$u" = 0 ]; then u=1000; g=1000; fi'
 )
 
+# Le même fragment, commenté pour l'onglet « Ce que l'appli va faire »
+# (`Commande.lisible`, 31/12/2026) : les commandes qui commencent par
+# `IDS_COMPTE_SSH` mettent ces lignes en tête de leur version lisible.
+IDS_COMPTE_SSH_LISIBLE = (
+    "# Les numéros de votre compte SSH et de son groupe (1000 si introuvables)\n"
+    "u=$(id -u __USER__)\n"
+    "g=$(id -g __USER__)\n"
+    "# Connecté en root (numéro 0) ? Les applications ne tournent jamais en\n"
+    "# root : on prend alors le compte 1000.\n"
+    'if [ "$u" = 0 ]; then u=1000; g=1000; fi\n'
+)
+
 
 def stack_en_marche(dossier: str, *conteneurs: str) -> str:
     """`check` d'une étape qui déploie une stack : compose présent ET conteneurs
@@ -882,6 +894,7 @@ class DeroulementParcours(QObject):
         actions: dict[str, Callable] | None = None,
         demander_sudo: Callable | None = None,
         voie: str = "",
+        apercus: dict[str, Callable] | None = None,
     ):
         super().__init__()
         self._parcours = parcours
@@ -908,6 +921,10 @@ class DeroulementParcours(QObject):
             self._hosts = {"primaire": host or ""}
 
         self._actions = dict(actions or {})
+        # Aperçu des commandes d'une action `speciale` (même clé que `actions`) :
+        # `fournisseur(etape, rappel)`, qui appelle `rappel(texte)` — voir
+        # `preparer_apercu` et `core/apercu_speciales.py`.
+        self._apercus = dict(apercus or {})
         self._demander_sudo = demander_sudo
 
         self._map: dict[str, Etape] = {e.etape_id: e for e in parcours.etapes}
@@ -1158,6 +1175,24 @@ class DeroulementParcours(QObject):
         """Commandes de l'étape APRÈS substitution — celles montrées à l'écran."""
         jetons = self._jetons(etape.etape_id)
         return [substituer_jetons(c.shell, jetons) for c in etape.commandes]
+
+    def preparer_apercu(self, etape: Etape, rappel: Callable) -> None:
+        """Appelle `rappel(texte)` avec ce que l'étape enverra au serveur,
+        `rappel(None)` si on ne sait pas le dire à l'avance.
+
+        Étape ordinaire : ses commandes substituées, tout de suite. Étape
+        `speciale` : son fournisseur d'aperçu, qui peut d'abord LIRE sur le
+        serveur (réglages, clé publique) — le rappel est alors asynchrone.
+        Avant le 31/12/2026, une étape spéciale n'avait rien à montrer et la
+        fenêtre affirmait à tort qu'aucune commande n'était envoyée."""
+        if etape.type == "speciale":
+            fournisseur = self._apercus.get(etape.action_id)
+            if fournisseur is None:
+                rappel(None)
+                return
+            fournisseur(etape, rappel)
+            return
+        rappel("\n".join(self.commandes_affichees(etape)))
 
     def blocs_affiches(self, etape: Etape) -> list[BlocAColler]:
         """Blocs à coller APRÈS substitution des jetons de l'étape."""

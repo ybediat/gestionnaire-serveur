@@ -52,10 +52,17 @@ Les compose du catalogue ne s'écrivent qu'à l'installation : un serveur déjà
 garde son ancienne étiquette tant qu'on ne la change pas à la main.
 
 - **Uptime Kuma 1 → 2** : la base est migrée au premier démarrage, sans retour arrière.
-  AutoKuma doit passer en `2` en même temps, sinon il ne parle plus à Kuma.
+  AutoKuma doit passer en `2` en même temps, sinon il ne parle plus à Kuma. Dans
+  l'autre sens, un serveur resté en Kuma 1 qui fait maintenant l'étape AutoKuma
+  recevrait `autokuma:2`. L'étape vérifie donc les deux versions (première commande
+  et `check`) et s'arrête avec un message qui dit quoi faire. Elle ne convertit
+  jamais Kuma elle-même.
 - **Nextcloud 34 → 35 et MariaDB 11 → 12** : Nextcloud monte d'une version majeure à la
   fois (ici une seule, ça va). Pour MariaDB, une montée majeure demande
-  `MARIADB_AUTO_UPGRADE=1` (ou `mariadb-upgrade`) ; sauvegarder la base avant.
+  `MARIADB_AUTO_UPGRADE=1` (ou `mariadb-upgrade`) ; sauvegarder la base avant. Les
+  compose MariaDB neufs (Nextcloud, WordPress, Bases de données) portent maintenant
+  `MARIADB_AUTO_UPGRADE: "1"` ; un compose déjà installé ne l'a pas, il faut l'ajouter
+  à la main avant de changer l'étiquette.
 - **Navidrome 0.66** : au premier démarrage, toutes les dates de la base sont converties ;
   une version plus ancienne ne peut plus la lire.
 - **Pangolin 1.28 et plus** : migration de la base au démarrage, pas de retour arrière

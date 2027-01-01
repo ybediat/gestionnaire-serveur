@@ -222,6 +222,76 @@ networks:
     external: true
 """
 
+# Garde de l'étape « Déployer AutoKuma » (relecture du 31/12/2026). Les compose
+# ne sont jamais réécrits (`ecraser=False`) : un serveur installé avant le
+# passage en Kuma 2 garde `louislam/uptime-kuma:1`. Y poser maintenant le
+# compose neuf (`autokuma:2`, qui ne parle qu'à Kuma 2) donnerait un AutoKuma
+# « en marche » qui ne crée aucune surveillance. Le cas inverse (AutoKuma resté
+# en `uptime-kuma-v1-*` face à un Kuma passé en 2) casse de la même façon.
+# L'étape S'ARRÊTE alors et le dit ; elle ne migre JAMAIS Kuma elle-même : la
+# conversion de sa base en version 2 est irréversible, c'est à l'utilisateur
+# de la décider (sauvegarde du dossier data d'abord).
+# Lecture seule : `docker inspect` et `grep`, sous `sudo sh -c` comme les
+# autres commandes Docker du parcours.
+_SCRIPT_GARDE_AUTOKUMA = (
+    "f=__STACKS_DIR__/autokuma/compose.yaml\n"
+    "img=$(docker inspect -f '{{.Config.Image}}' uptime-kuma 2>/dev/null)\n"
+    'case "$img" in *:1|*:1.*) kuma1=oui ;; *) kuma1= ;; esac\n'
+    'if [ ! -f "$f" ] && [ -n "$kuma1" ]; then\n'
+    '  echo "Uptime Kuma est encore en version 1 ($img) : AutoKuma 2 ne peut pas s’y '
+    'connecter. Rien n’a été installé. Passez d’abord Uptime Kuma en version 2 (sa base '
+    'est convertie sans retour arrière : sauvegardez son dossier data avant), puis '
+    'relancez cette étape." >&2\n'
+    "  exit 1\n"
+    "fi\n"
+    'if [ -f "$f" ] && [ -n "$kuma1" ] && ! grep -q "autokuma:uptime-kuma-v1" "$f"; then\n'
+    '  echo "AutoKuma est réglé pour Uptime Kuma 2 alors qu’Uptime Kuma est encore en '
+    'version 1 ($img) : il ne peut pas s’y connecter. Passez Uptime Kuma en version 2 '
+    '(base convertie sans retour arrière : sauvegardez son dossier data avant), ou, dans '
+    '$f, remplacez l’image d’AutoKuma par ghcr.io/bigboot/autokuma:uptime-kuma-v1-master ; '
+    'puis relancez cette étape." >&2\n'
+    "  exit 1\n"
+    "fi\n"
+    'if [ -f "$f" ] && [ -n "$img" ] && [ -z "$kuma1" ] '
+    '&& grep -q "autokuma:uptime-kuma-v1" "$f"; then\n'
+    '  echo "AutoKuma est réglé pour Uptime Kuma 1 alors qu’Uptime Kuma est en '
+    'version 2 ($img) : il ne peut plus s’y connecter. Dans $f, remplacez son image '
+    'par ghcr.io/bigboot/autokuma:2, puis relancez cette étape." >&2\n'
+    "  exit 1\n"
+    "fi\n"
+    "exit 0"
+)
+_GARDE_AUTOKUMA_VERSION_KUMA = f"sudo sh -c {shlex.quote(_SCRIPT_GARDE_AUTOKUMA)}"
+# Sa version commentée, pour l'onglet « Ce que l'appli va faire » (31/12/2026).
+_LISIBLE_GARDE_AUTOKUMA = (
+    "# Rien n'est modifié : on compare deux versions, et on s'arrête si elles\n"
+    "# ne vont pas ensemble.\n"
+    "f=__STACKS_DIR__/autokuma/compose.yaml\n"
+    "# L'image d'Uptime Kuma en marche (son étiquette dit sa version)\n"
+    "img=$(docker inspect -f '{{.Config.Image}}' uptime-kuma)\n"
+    "# Étiquette :1 ou :1.x → Uptime Kuma est en version 1\n"
+    'case "$img" in *:1|*:1.*) kuma1=oui ;; esac\n'
+    "# 1. Première installation face à un Kuma 1 : AutoKuma 2 ne saurait pas\n"
+    "#    s'y connecter. Arrêt, avec la marche à suivre.\n"
+    'if [ ! -f "$f" ] && [ -n "$kuma1" ]; then exit 1; fi\n'
+    "# 2. AutoKuma déjà là, réglé pour Kuma 2, face à un Kuma 1 : arrêt.\n"
+    "# 3. AutoKuma réglé pour Kuma 1 (image uptime-kuma-v1), face à un Kuma 2 :\n"
+    "#    arrêt. Chaque arrêt dit quelle ligne changer dans $f.\n"
+    "exit 0   # versions compatibles : la suite de l'étape peut continuer"
+)
+
+# `check` de l'étape : stack en marche (comme `stack_en_marche`), puis la même
+# garde de version. « Tout vérifier » repère ainsi un AutoKuma en marche mais
+# désaccordé avec Kuma ; l'exécution de l'étape dit alors pourquoi (message de
+# la garde). Un seul `sudo sh -c` (jamais deux `sudo` dans une lecture).
+_SCRIPT_CHECK_AUTOKUMA = (
+    "test -f __STACKS_DIR__/autokuma/compose.yaml || exit 1\n"
+    "test \"$(docker inspect -f '{{.State.Running}}' autokuma 2>/dev/null "
+    "| grep -cx true)\" -eq 1 || exit 1\n"
+    + _SCRIPT_GARDE_AUTOKUMA
+)
+_CHECK_AUTOKUMA = f"sudo sh -c {shlex.quote(_SCRIPT_CHECK_AUTOKUMA)}"
+
 # `pid: host` suffit pour observer les processus de l'hôte et reste compatible
 # avec un réseau Docker. On évite volontairement `network_mode: host` : Glances
 # rejoint ainsi la famille `supervision`, où Kuma et le reverse proxy le joignent
@@ -754,6 +824,21 @@ SCRIPT_SFTPGO_DRIVE = (
     "exit 1; fi; "
     '[ -e "$f.avant-drive" ] || cp -p "$f" "$f.avant-drive"; '
     f"sed -i 's#^{_LIGNE_SFTPGO_RESTART}$#&\\n{_SED_ENV_DRIVE}#' \"$f\""
+)
+# Sa version commentée, pour l'onglet « Ce que l'appli va faire » (31/12/2026).
+LISIBLE_SFTPGO_DRIVE = (
+    "f=__STACKS_DIR__/sftpgo/compose.yaml\n"
+    "# L'entrée drive y est déjà ? Rien à faire.\n"
+    f"if grep -qx '      - {_ENV_DRIVE_EXIGES[1]}' \"$f\"; then exit 0; fi\n"
+    "# Arrêt sans rien changer si le compose a été modifié à la main :\n"
+    "# une 2e entrée existe déjà, ou un bloc environment:, ou la ligne de\n"
+    f"# repère « {_LIGNE_SFTPGO_RESTART.strip()} » manque.\n"
+    "# Copie de sécurité du compose, une seule fois\n"
+    '[ -e "$f.avant-drive" ] || cp -p "$f" "$f.avant-drive"\n'
+    "# Insère sous le repère (sed -i : modifie le fichier sur place) :\n"
+    + "".join(f"#{ligne}\n" for ligne in _YAML_ENV_DRIVE.rstrip("\n").split("\n"))
+    + f"# {SFTPGO_PORT_DRIVE} : le drive seul, sans administration (ENABLE_WEB_ADMIN=false)\n"
+    "# ni accès de programme (ENABLE_REST_API=false)."
 )
 
 # Contrôle (un seul `sudo sh -c`, règle « un sudo par commande ») :
@@ -2192,15 +2277,29 @@ def get_parcours() -> Parcours:
                     "Si le conteneur ne démarre pas, lisez ses journaux (page "
                     "**Logs**, conteneur `autokuma`). Une erreur de connexion à Uptime "
                     "Kuma est normale à ce stade : ses identifiants arrivent à "
-                    "l'étape suivante."
+                    "l'étape suivante.\n\n"
+                    "Si l'étape s'arrête dès sa première commande, AutoKuma et Uptime "
+                    "Kuma ne sont pas de la même version majeure (un serveur installé "
+                    "avant le passage en Kuma 2 garde Kuma 1). Le message dit quoi "
+                    "faire. L'application ne convertit jamais Kuma elle-même : sa "
+                    "base passe en version 2 sans retour arrière, sauvegardez d'abord "
+                    "son dossier `data` (page **Sauvegardes**)."
                 ),
                 bilan=(
                     "AutoKuma est en place, sans accès au socket Docker. Il ne fait "
                     "encore rien : il lui manque un compte Uptime Kuma pour se "
                     "connecter (étape suivante)."
                 ),
-                check=stack_en_marche("autokuma", "autokuma"),
+                # En marche ET de la même version majeure que Kuma : un AutoKuma
+                # qui ne peut pas s'y connecter n'est pas « en place ».
+                check=_CHECK_AUTOKUMA,
                 commandes=(
+                    Commande(
+                        _GARDE_AUTOKUMA_VERSION_KUMA,
+                        lisible=_LISIBLE_GARDE_AUTOKUMA,
+                        legende="Vérifie qu'AutoKuma et Uptime Kuma sont de la même "
+                                "version majeure (lecture seule, rien n'est modifié).",
+                    ),
                     Commande(
                         "sudo mkdir -p __STACKS_DIR__/autokuma/monitors",
                         legende="Crée le dossier de la stack ET le sous-dossier des moniteurs.",
@@ -2357,6 +2456,9 @@ def get_parcours() -> Parcours:
                 titre="Générer les moniteurs de base",
                 type="speciale",
                 action_id="generer_moniteurs_kuma",
+                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
+                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
+                sensible=True,
                 requiert=("autokuma_relancer",),
                 essentiel=(
                     "L'application fait l'inventaire des conteneurs qui tournent et "

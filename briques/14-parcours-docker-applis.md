@@ -29,8 +29,9 @@
   l'existant.
 - **Uptime Kuma d'abord** : un conteneur, pas de base, résultat visible en 30 secondes —
   la victoire rapide qui met en confiance avant Nextcloud.
-- **Images épinglées** (jamais `:latest` nu) : `louislam/dockge:1`, `louislam/uptime-kuma:1`,
-  `jc21/nginx-proxy-manager:2`, `postgres:17-alpine`, `nextcloud:31-apache`,
+- **Images épinglées** (jamais `:latest` nu) : `louislam/dockge:1`, `louislam/uptime-kuma:2`
+  (Kuma 1 à l'origine, passé en 2 le 31/12/2026), `jc21/nginx-proxy-manager:2`,
+  `postgres:17-alpine`, `nextcloud:35-apache` (31 à l'origine),
   `listmonk/listmonk:<tag stable courant>` — **vérifier les tags du moment à la
   réalisation** de la brique, le principe (majeure épinglée) étant, lui, testé.
 - **Ports ouverts au moment du besoin** : chaque appli embarque son `sudo ufw allow <port>`

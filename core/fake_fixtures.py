@@ -109,6 +109,12 @@ SUDO = r"^(?:sudo (?:-S -p '' )?)?"
 
 # (regex, "fichier:<nom>.txt" | texte littéral | fonction sans argument, exit_code)
 FIXTURES: list[tuple[str, object, int]] = [
+    # ── Parcours Docker : garde de version Kuma / AutoKuma (31/12/2026) ──
+    # EN TÊTE : son `sh -c`, son `docker inspect -f` et son `grep` seraient
+    # captés plus bas. Réponse : versions accordées (rien à dire, code 0). Vaut
+    # aussi pour le `check` de l'étape, qui commence par l'état de la stack.
+    (SUDO + r"sh -c [\s\S]*autokuma/compose\.yaml\s+img=\$\(docker inspect -f .{0,12}"
+     r"\{\{\.Config\.Image\}\}.{0,12} uptime-kuma", "", 0),
     # ── Éditeur de fichiers : projet Compose des conteneurs d'un dossier ──
     # EN TÊTE (un `docker ps` générique le capterait). Réponse vide = aucun
     # conteneur : « Redémarrer la stack » retombe sur `cd <dossier> && up -d`.

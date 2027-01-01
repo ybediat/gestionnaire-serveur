@@ -61,7 +61,6 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
-    QTabBar,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -112,6 +111,7 @@ from core.cles_ssh import (
     motif_cle_publique,
 )
 from core.fichiers_proteges import dossier_donnees
+from core import apercu_speciales as ap
 from core import backup_sources
 from core.backup_distant import (
     DOSSIER_DISTANT_DEFAUT,
@@ -198,7 +198,7 @@ from core.presentation_etape import (
 from core.ssh import FakeSshService, _Runnable, make_ssh_service
 from modules.catalogue_parcours import CatalogueParcours
 from modules.coffre_parcours import ActionsCoffre
-from custom_widgets import SegmentedSwitch
+from custom_widgets import SafeTabBar, SegmentedSwitch
 from ui.cartes import CarteCliquable, GrilleCartes
 from ui.champ_emplacement import ChampEmplacement, demander_emplacement
 
@@ -852,6 +852,15 @@ class _DialoguePangolin(QDialog):
         )
 
 
+# Dépôt de la clé publique de CE PC sur le compte SSH (étape « Installer une
+# clé SSH ») : la clé arrive par l'entrée standard. Partagé par l'action et
+# l'aperçu de sa fenêtre de confirmation.
+DEPOT_CLE_PC = (
+    "mkdir -p ~/.ssh && chmod 700 ~/.ssh && "
+    "cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+)
+
+
 def construire_depot_cle_tunnel(ligne: str) -> str:
     """Commande qui autorise une ligne de clé (déjà restreinte) sur `pgtunnel`.
 
@@ -1289,6 +1298,9 @@ class InstallationPage(QWidget):
         self._fake = isinstance(services.ssh, FakeSshService)
         # Actions du parcours « Coffre hors-site » (modules/coffre_parcours.py).
         self._actions_coffre = ActionsCoffre(self)
+        # Moteur dont la fenêtre de confirmation attend son aperçu (lecture
+        # serveur en cours) : un second clic pendant ce temps est ignoré.
+        self._apercu_en_attente = None
 
         self._parcours_charges = charger_tous_les_parcours()  # [(Parcours, etat, checks)]
         self._ssh = None                # service dédié (créé à la connexion)
@@ -2970,7 +2982,8 @@ class InstallationPage(QWidget):
         # ── Onglets à la place des cartes repliables empilées. Barre d'onglets +
         # pile dont la hauteur suit l'onglet affiché : pas de défilement dans le
         # défilement, la page entière défile.
-        self._onglets = QTabBar()
+        # SafeTabBar : la molette fait défiler la page, pas changer d'onglet.
+        self._onglets = SafeTabBar()
         self._onglets.setExpanding(False)
         self._onglets.setUsesScrollButtons(True)
         self._onglets.setDrawBase(False)
@@ -4059,6 +4072,14 @@ class InstallationPage(QWidget):
             demander_sudo=self._demander_sudo,
             # Voie du serveur VISÉ par les parcours (pas forcément celui de l'appli).
             voie=self._magasin.voie(parcours),
+            # Aperçu des commandes des étapes spéciales sensibles, montré par
+            # la fenêtre de confirmation (`core/apercu_speciales.py`).
+            # Table des méthodes : `ap.APERCUS_PAGE` (le test vérifie qu'elles existent).
+            apercus={
+                **{action_id: getattr(self, methode)
+                   for action_id, methode in ap.APERCUS_PAGE.items()},
+                **self._actions_coffre.apercus(),
+            },
         )
         # Clé publique de CE PC, cherchée par le check « clé SSH » de Base saine
         # (jeton `__CLE_PC__`). Sans clé sur ce PC, le défaut du moteur ne
@@ -4632,7 +4653,8 @@ class InstallationPage(QWidget):
             if cmd_obj.fichier:
                 self._ajouter_fichier_ecrit(layout, etape, cmd_obj, ligne, legende, copier_ici)
             else:
-                self._ajouter_commande(layout, cmd_obj, ligne, legende, copier_ici)
+                self._ajouter_commande(layout, cmd_obj, ligne, legende, copier_ici,
+                                       etape=etape)
         return len(lignes)
 
     # ── Outils d'explication (12/10/2026, ui/explications.py) ─────────────
@@ -4653,23 +4675,36 @@ class InstallationPage(QWidget):
         rangee.addWidget(copier, 0, Qt.AlignTop)
         layout.addLayout(rangee)
 
-    def _ajouter_commande(self, layout, cmd_obj, ligne: str, legende, copier=None) -> None:
+    def _ajouter_commande(self, layout, cmd_obj, ligne: str, legende, copier=None,
+                          etape=None) -> None:
         """Une commande, mots connus en bleu (explication au survol).
 
         Juste dessous, sa légende ; puis un dépliant « Décortiquer » qui donne
-        les mêmes explications en tableau ; pour une commande-script, il montre
-        plutôt sa version lisible, ligne par ligne et commentée
-        (`Commande.lisible`).
+        les mêmes explications en tableau.
+
+        Commande-script (`Commande.lisible`, 31/12/2026) : c'est sa version
+        commentée, ligne par ligne, qui s'affiche d'emblée ; la commande exacte,
+        un seul bloc `sudo sh -c '…'` hérissé de `'"'"'` (une apostrophe
+        dans un texte entre apostrophes), passe dans un dépliant. Avant, c'était
+        l'inverse : le bloc illisible en premier, l'explication repliée. Ce qui
+        s'exécute et ce que « Copier » copie ne changent pas.
         """
         vue = VueCommande(ligne, cmd_obj.decortique)
         # La légende (« ce que fait cette commande ») passe AVANT le code : c'est
         # la phrase à comprendre, la commande n'en est que l'écriture.
         self._rangee_avec_copier(layout, legende, copier)
-        layout.addWidget(vue)
         if cmd_obj.lisible:
-            layout.addWidget(Depliant("Lire ce script ligne par ligne",
-                                      bloc_lisible(cmd_obj.lisible)))
-        elif vue.mots_expliques():
+            texte = (self._substituer(etape, cmd_obj.lisible) if etape is not None
+                     else cmd_obj.lisible)
+            if ligne.lstrip().startswith("sudo "):
+                # La version lisible ne répète pas `sudo` : le dire une fois.
+                texte = ("# Lancé en administrateur (sudo), d'un seul bloc :\n"
+                         + texte)
+            layout.addWidget(bloc_lisible(texte))
+            layout.addWidget(Depliant("Voir la commande exacte envoyée au serveur", vue))
+            return
+        layout.addWidget(vue)
+        if vue.mots_expliques():
             layout.addWidget(Depliant("Décortiquer cette commande — ou survolez les mots en bleu",
                                       tableau_explications(vue.mots_expliques())))
 
@@ -5094,12 +5129,32 @@ class InstallationPage(QWidget):
             return
         if self._demander_champs_optionnels():
             return
+        self.executer_etape(etape)
+
+    def executer_etape(self, etape, avant_execution: bool = True) -> None:
+        """Exécute `etape` comme un clic sur « Exécuter » : cible connectée,
+        fenêtre de confirmation si elle est `sensible`, puis `_lancer_execution`
+        (qui protège aussi la coupure du mot de passe SSH).
+
+        Partagé avec le complément du catalogue (`CatalogueParcours`), qui
+        passe `avant_execution=False` : il ne doit pas réarmer son propre
+        enchaînement (relecture du 31/12/2026 : il contournait la cible et la
+        protection du mot de passe)."""
         if not self._verifier_cible_prete(etape):
             return
-        if etape.sensible and not self._confirmer_sensible(etape):
+        moteur = self._engine
+
+        def lancer():
+            if moteur is None or moteur is not self._engine:
+                return
+            if avant_execution:
+                self._cat.avant_execution()
+            self._lancer_execution(etape)
+
+        if etape.sensible:
+            self._confirmer_sensible(etape, lancer)
             return
-        self._cat.avant_execution()
-        self._lancer_execution(etape)
+        lancer()
 
     def _lancer_execution(self, etape) -> None:
         """Exécute l'étape ; pour une étape qui coupe le mot de passe SSH,
@@ -5229,15 +5284,90 @@ class InstallationPage(QWidget):
         if etape and self._engine and etape.type == "manuelle":
             self._engine.marquer_echouee(etape.etape_id, "")
 
-    def _confirmer_sensible(self, etape) -> bool:
-        cmds = "\n".join(self._engine.commandes_affichees(etape))
-        return confirm_action(
-            self,
-            f"Confirmer : {etape.titre}",
-            "Cette étape modifie le serveur. Vérifiez la commande avant de continuer.",
-            cmds or "# aucune commande envoyée au serveur",
-            danger=etape.sensible,
-        )
+    def _confirmer_sensible(self, etape, si_oui, si_non=None) -> bool:
+        """Fenêtre de confirmation d'une étape `sensible`, avec ce qu'elle
+        enverra au serveur, puis `si_oui()` ou `si_non()`.
+
+        L'aperçu vient du moteur (`preparer_apercu`) : tout de suite pour une
+        étape ordinaire, après une courte LECTURE serveur pour une étape
+        `speciale` dont les commandes dépendent de réglages ou d'une clé
+        publique (la console le dit). Si la page a changé de parcours ou
+        d'étape entre-temps, la réponse arrivée trop tard est jetée (et
+        `si_non()` appelé).
+
+        Renvoie False, sans rien appeler, si une autre fenêtre de confirmation
+        est déjà en préparation : l'appelant le dit (« Enchaîner » s'arrête au
+        lieu de rester figé, relecture du 31/12/2026).
+
+        Plus jamais « aucune commande envoyée au serveur » pour une étape qui
+        en envoie (31/12/2026) : sans aperçu, la fenêtre dit que les commandes
+        sont construites pendant l'exécution et où les relire. C'est aussi le
+        cas si la fabrication de l'aperçu échoue : le verrou est toujours
+        libéré, jamais une page qui n'ouvre plus aucune fenêtre."""
+        moteur = self._engine
+        if moteur is None:
+            return False
+        if self._apercu_en_attente is moteur:
+            self._console.append_line(
+                "— Une fenêtre de confirmation est déjà en préparation : attendez-la.")
+            return False
+        self._apercu_en_attente = moteur
+        etape_au_clic = self._etape_courante
+        reponse = {"recue": False}
+
+        def montrer(texte):
+            if reponse["recue"]:
+                return              # un seul rappel compte
+            reponse["recue"] = True
+            if self._apercu_en_attente is moteur:
+                self._apercu_en_attente = None
+            if moteur is not self._engine:
+                return
+            if self._etape_courante != etape_au_clic:
+                # Une fenêtre pour une étape qu'on ne regarde plus serait
+                # trompeuse : on n'exécute rien et on le dit.
+                self._console.append_line(
+                    f"— Confirmation de « {etape.titre} » abandonnée : vous avez "
+                    "changé d'étape pendant sa préparation. Rien n'a été envoyé.")
+                if si_non is not None:
+                    si_non()
+                return
+            if texte is not None and not texte.strip():
+                # Étape ordinaire sans commande : c'est alors vrai.
+                texte = "# aucune commande envoyée au serveur"
+                consigne = "Cette étape modifie le serveur."
+            elif texte is None:
+                texte = (
+                    "# Les commandes de cette étape sont construites pendant son "
+                    "exécution : elles s'afficheront dans la console, et le panneau "
+                    "Journal les garde (sans les mots de passe)."
+                )
+                consigne = "Cette étape modifie le serveur."
+            else:
+                consigne = (
+                    "Cette étape modifie le serveur. Vérifiez les commandes avant de continuer."
+                    if etape.type == "speciale" or texte.count("\n") else
+                    "Cette étape modifie le serveur. Vérifiez la commande avant de continuer."
+                )
+            if confirm_action(self, f"Confirmer : {etape.titre}", consigne, texte,
+                              danger=etape.sensible):
+                si_oui()
+            elif si_non is not None:
+                si_non()
+
+        try:
+            moteur.preparer_apercu(etape, montrer)
+        except Exception:  # noqa: BLE001
+            if reponse["recue"]:
+                raise           # erreur APRÈS la fenêtre (dans si_oui) : pas la nôtre
+            # Fabrication de l'aperçu impossible : la fenêtre s'ouvre quand même.
+            montrer(None)
+            return True
+        if not reponse["recue"]:
+            self._console.append_line(
+                f"— Préparation de la confirmation de « {etape.titre} » "
+                "(lecture sur le serveur)…")
+        return True
 
     # ======================================================================
     #                        TOUT VÉRIFIER / ENCHAÎNER
@@ -5330,14 +5460,31 @@ class InstallationPage(QWidget):
                     "En attente : connectez le second serveur (écran « Parcours ») "
                     f"pour l'étape « {etape.titre} »."
                 )
-            if etape.sensible and not self._confirmer_sensible(etape):
-                return self._stop_enchainement("Enchaînement interrompu (confirmation refusée).")
-            self._enchainer_attente = etape.etape_id
-            self._enchainer_rang += 1
-            self._maj_detail_boutons()
-            self._lancer_execution(etape)
+            if etape.sensible:
+                if not self._confirmer_sensible(
+                    etape,
+                    lambda: self._lancer_enchainee(etape),
+                    # Déjà arrêté à la main pendant la préparation : rien à redire.
+                    lambda: self._enchainer_actif and self._stop_enchainement(
+                        "Enchaînement interrompu (confirmation refusée ou abandonnée)."),
+                ):
+                    # Une autre fenêtre est déjà en préparation : s'arrêter
+                    # plutôt que rester figé sans rien dire.
+                    return self._stop_enchainement(
+                        "Enchaînement arrêté : une fenêtre de confirmation était déjà "
+                        "en préparation. Relancez-le une fois celle-ci fermée.")
+                return
+            self._lancer_enchainee(etape)
             return
         self._stop_enchainement("Toutes les étapes sont en place.")
+
+    def _lancer_enchainee(self, etape) -> None:
+        if not self._enchainer_actif or self._engine is None:
+            return
+        self._enchainer_attente = etape.etape_id
+        self._enchainer_rang += 1
+        self._maj_detail_boutons()
+        self._lancer_execution(etape)
 
     def _stop_enchainement(self, message: str):
         self._enchainer_actif = False
@@ -5758,10 +5905,7 @@ class InstallationPage(QWidget):
         # Réel : déposer la clé publique (fichiers de l'utilisateur → sans sudo),
         # la clé passant par stdin (input_data) — jamais en argument.
         self._cles_en_test[etape.etape_id] = priv
-        depot = (
-            "mkdir -p ~/.ssh && chmod 700 ~/.ssh && "
-            "cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
-        )
+        depot = DEPOT_CLE_PC
 
         def apres_depot(res):
             if res.exit_code != 0:
@@ -5885,10 +6029,7 @@ class InstallationPage(QWidget):
         son mot de passe (CLAUDE.md). Ce n'est pas un secret — une clé publique
         est faite pour être publiée.
         """
-        chemin_attendu = Path(
-            self._chemin_cle_existante(NOM_CLE_TUNNEL_CLIENT, Path(dossier_donnees()) / "cles")
-            or self._dossier_cle_gestionnaire() / NOM_CLE_TUNNEL_CLIENT
-        )
+        chemin_attendu = self._chemin_cle_tunnel_client()
         existait = chemin_attendu.is_file()
         try:
             chemin_prive, texte = generer_paire_ed25519(
@@ -6275,6 +6416,175 @@ class InstallationPage(QWidget):
         engine.emettre_sortie(etape.etape_id, "Lecture de la clé publique sur le primaire…")
         self._ssh.run_async(f"cat {CHEMIN_CLE}.pub", apres_lecture_pub)
 
+    def _apercu_compte_backup_distant(self, etape, rappel) -> None:
+        """Aperçu de `_action_installer_compte_backup_distant` pour la fenêtre
+        de confirmation : relit la clé PUBLIQUE et son chemin sur le primaire
+        (lectures seules, comme l'action le fera), puis rappelle avec les
+        commandes exactes (`core/apercu_speciales.py`)."""
+        if not str(self._config.get("backup_remote_host") or "").strip():
+            rappel(ap.formater([], (
+                "Adresse de sauvegarde manquante : l'étape s'arrêtera sans rien "
+                "envoyer. Relancez l'étape précédente.",)))
+            return
+        compte = str(self._config.get("backup_remote_user") or UTILISATEUR_DISTANT_DEFAUT)
+        jours = int(self._config.get("backup_remote_retention_jours") or 30)
+        try:
+            dossier = normaliser_dossier_distant(self._config.get("backup_remote_dir"))
+        except ValueError as exc:
+            rappel(ap.formater([], (f"Dossier distant refusé ({exc}) : l'étape "
+                                    "s'arrêtera sans rien modifier.",)))
+            return
+
+        def fabriquer(cle_pub: str, chemin_resolu: str) -> str:
+            decoupe = decouper_ligne(cle_pub.strip()) if cle_pub.strip() else None
+            ligne = f"{decoupe[1]} {decoupe[2]} backup-distant" if decoupe else None
+            try:
+                return ap.apercu_compte_backup_distant(
+                    CHEMIN_CLE, ligne, chemin_resolu.strip() or None, compte, dossier, jours)
+            except ValueError as exc:
+                return ap.formater([], (f"Compte restreint impossible à préparer ({exc}) : "
+                                        "l'étape s'arrêtera sans rien modifier.",))
+
+        if self._fake:
+            rappel(f"# {ap.NOTE_SIMULATION}\n"
+                   + fabriquer(ap.CLE_EXEMPLE_ED25519, "/home/admin/.backup-distant/id_backup"))
+            return
+
+        def apres_pub(res):
+            cle_pub = res.stdout if res.exit_code == 0 else ""
+            self._ssh.run_async(
+                f"readlink -f {CHEMIN_CLE}",
+                lambda res2: ap.rappeler(rappel, lambda: fabriquer(
+                    cle_pub, res2.stdout if res2.exit_code == 0 else "")),
+                timeout=ap.DELAI_LECTURE_APERCU,
+            )
+
+        self._ssh.run_async(f"cat {CHEMIN_CLE}.pub", apres_pub, timeout=ap.DELAI_LECTURE_APERCU)
+
+    # ------------------------------------------------------------------
+    # Aperçus des étapes spéciales (fenêtre de confirmation, 31/12/2026).
+    # Table : `ap.APERCUS_PAGE`. Chaque aperçu reprend les commandes de son
+    # action (mêmes fonctions, mêmes constantes) sans rien écrire nulle part.
+    # ------------------------------------------------------------------
+    def _rappel_apercu(self, rappel, texte: str) -> None:
+        """Ajoute la mention du mode simulation, puis rappelle."""
+        rappel((f"# {ap.NOTE_SIMULATION}\n" if self._fake else "") + texte)
+
+    def _apercu_installer_cle_ssh(self, etape, rappel) -> None:
+        priv = self._cle_privee_du_pc()
+        notes = []
+        if priv:
+            entree = f"clé publique de ce PC ({Path(priv).as_posix()}.pub)"
+        else:
+            entree = "clé publique de ce PC, créée au lancement"
+            notes.append("Ce PC n'a pas encore de clé : elle sera créée sur ce PC, "
+                         f"dans {self._dossier_cle_gestionnaire().as_posix()}.")
+        notes.append("Ensuite, une seconde connexion depuis ce PC vérifie que la clé "
+                     "ouvre bien le serveur (aucune autre commande).")
+        self._rappel_apercu(rappel, ap.formater(
+            [ap.Envoi(ap.SERVEUR, DEPOT_CLE_PC, entree=entree)], tuple(notes)))
+
+    def _apercu_poser_cle_dropbear(self, etape, rappel) -> None:
+        priv = (self._config.get("install_key_path") or "").strip()
+        pub_path = priv + ".pub" if priv else ""
+        if not priv or not os.path.isfile(pub_path):
+            self._rappel_apercu(rappel, ap.formater([], (
+                "Aucune clé SSH connue sur ce PC : l'étape s'arrêtera sans rien "
+                "envoyer. Réalisez d'abord « Installer une clé SSH ».",)))
+            return
+        pub = Path(pub_path).read_text(encoding="utf-8").strip()
+        self._rappel_apercu(rappel, ap.formater(
+            [ap.Envoi(ap.SERVEUR, construire_depot_cle_dropbear(pub))]))
+
+    def _chemin_cle_tunnel_client(self) -> Path:
+        """Clé dédiée du tunnel PostgreSQL de ce PC (existante, sinon celle à créer)."""
+        return Path(
+            self._chemin_cle_existante(NOM_CLE_TUNNEL_CLIENT, Path(dossier_donnees()) / "cles")
+            or self._dossier_cle_gestionnaire() / NOM_CLE_TUNNEL_CLIENT
+        )
+
+    def _apercu_installer_cle_tunnel(self, etape, rappel) -> None:
+        chemin = self._chemin_cle_tunnel_client()
+        decoupe = decouper_ligne(lire_publique_existante(str(chemin)) or "") if chemin.is_file() else None
+        notes = ()
+        if decoupe:
+            _options, type_cle, blob, _commentaire = decoupe
+            cle = f"{type_cle} {blob}"
+        else:
+            cle = "‹clé publique créée sur ce PC›"
+            notes = (f"La clé dédiée sera d'abord créée sur ce PC ({chemin.as_posix()}) ; "
+                     "sa partie publique prendra la place de ‹ › ci-dessous.",)
+        ligne = f"{OPTIONS_CLE_TUNNEL} {cle} {NOM_CLE_TUNNEL_CLIENT}"
+        self._rappel_apercu(rappel, ap.formater(
+            [ap.Envoi(ap.PRINCIPAL, construire_depot_cle_tunnel(ligne))], notes))
+
+    def _apercu_autoriser_cle_replica(self, etape, rappel) -> None:
+        # La clé du réplica n'est lisible qu'avec sudo : elle n'est pas relue
+        # avant la fenêtre (une lecture automatique ne demande rien).
+        ligne = f"{OPTIONS_CLE_TUNNEL} ‹clé publique lue sur le réplica› pg-replica-tunnel"
+        self._rappel_apercu(rappel, ap.formater([
+            ap.Envoi(ap.SECOND, f"sudo cat {CLE_TUNNEL_REPLICA}.pub"),
+            ap.Envoi(ap.PRINCIPAL, construire_depot_cle_tunnel(ligne)),
+        ], ("La clé lue sur le second serveur (le réplica) prendra la place de ‹ › "
+            "ci-dessous.",)))
+
+    def _apercu_verifier_liaison_backup_distant(self, etape, rappel) -> None:
+        _cible, script = self._script_test_liaison_distante()
+        if script is None and self._fake:
+            # L'action simulée réussit sans réglages : on ne prédit pas d'arrêt.
+            self._rappel_apercu(rappel, ap.formater([], (
+                "Liaison non configurée dans cette simulation : le test sera simulé.",)))
+            return
+        if script is None:
+            self._rappel_apercu(rappel, ap.formater([], (
+                "Liaison non configurée : l'étape s'arrêtera sans rien envoyer.",)))
+            return
+        self._rappel_apercu(rappel, ap.formater(
+            [ap.Envoi(ap.PRINCIPAL, script)],
+            ("Un petit fichier de test (la date du jour) est créé sur le principal, "
+             "envoyé au second serveur par rsync, puis effacé du principal.",)))
+
+    def _apercu_generer_moniteurs_kuma(self, etape, rappel) -> None:
+        """Relit l'inventaire Docker (lecture seule, sans sudo), comme l'action,
+        pour montrer le script exact. Le jeton Push, tiré au sort au lancement,
+        est remplacé par une mention."""
+        stacks_dir = str(self._config.get("stacks_dir") or "/opt/stacks").rstrip("/")
+        dossier = f"{stacks_dir}/autokuma/monitors"
+        host_lan = getattr(self._ssh, "ip_lan", "") or self._in_host.text().strip()
+        lecture = ap.Envoi(ap.SERVEUR, "docker ps -a --no-trunc --format '{{json .}}'")
+        if not host_lan:
+            self._rappel_apercu(rappel, ap.formater([lecture], (
+                "Adresse du serveur inconnue : l'étape s'arrêtera après cette lecture.",)))
+            return
+        moteur = self._engine
+
+        def fabriquer(res) -> str:
+            if res.exit_code != 0:
+                return ap.formater([lecture], (
+                    "Inventaire Docker illisible : l'étape s'arrêtera après cette lecture.",))
+            fichiers = kuma.moniteurs_depuis_conteneurs(parse_docker_ps(res.stdout), hote=host_lan)
+            jeton = "JETON_TIRE_AU_SORT_AU_LANCEMENT"
+            notes = [f"{len(fichiers)} moniteur(s) HTTP, un par conteneur qui publie un port."]
+            if kuma.url_push(self._config) is None:
+                fichiers["sauvegarde.json"] = kuma.moniteur_push("Sauvegarde automatique", jeton)
+                notes.append(f"Premier passage : moniteur « Sauvegarde automatique » en plus, "
+                             f"{jeton} sera remplacé par un jeton tiré au sort.")
+            return ap.formater(
+                [lecture, ap.Envoi(ap.SERVEUR, kuma.build_ecriture_moniteurs_cmd(dossier, fichiers))],
+                tuple(notes))
+
+        def apres_ps(res):
+            if moteur is not self._engine:
+                rappel(None)
+                return
+            # `ap.rappeler` : une sortie inattendue donne une fenêtre sans
+            # aperçu, jamais une page qui attend pour rien.
+            ap.rappeler(lambda texte: rappel(None) if texte is None
+                        else self._rappel_apercu(rappel, texte),
+                        lambda: fabriquer(res))
+
+        self._ssh.run_async(lecture.commande, apres_ps, timeout=ap.DELAI_LECTURE_APERCU)
+
     def _port_second_ou_defaut(self) -> int:
         try:
             return int(self._in_second_port.text().strip() or "22")
@@ -6406,25 +6716,10 @@ class InstallationPage(QWidget):
         )
         self._ssh_second.run_async(CMD_LIRE_CLES_HOTE, apres_lecture)
 
-    def _action_verifier_liaison_backup_distant(self, engine, etape):
-        """Rejoue `build_push_cmd` avec un fichier de test, depuis le primaire.
-
-        `rsync` s'y connecte lui-même comme un client : pas besoin de rouvrir de
-        connexion vers le second serveur pour vérifier — exactement ce que fera
-        le script cron. `type="speciale"` (et non `"commandes"`) pour la même
-        raison que l'étape précédente : la commande dépend de réglages connus
-        seulement à l'exécution (`backup_remote_*`), que le système de jetons
-        `__X__` du moteur — volontairement fermé, il ne connaît aucun parcours
-        en particulier — ne peut pas fournir.
-        """
-        if self._fake:
-            self._ssh.poser_marqueur("liaison_distante_ok")
-            engine.emettre_sortie(
-                etape.etape_id, "Mode simulation : test de la liaison simulé (succès)."
-            )
-            engine.marquer_reussie(etape.etape_id)
-            return
-
+    def _script_test_liaison_distante(self):
+        """(cible, script) du test de liaison rsync, ou (cible, None) si la
+        liaison n'est pas configurée. Partagé par l'action et l'aperçu de sa
+        fenêtre de confirmation : les deux montrent le même script."""
         cible = CibleDistante(
             host=str(self._config.get("backup_remote_host") or ""),
             port=int(self._config.get("backup_remote_port") or 22),
@@ -6434,12 +6729,7 @@ class InstallationPage(QWidget):
             retention_jours=int(self._config.get("backup_remote_retention_jours") or 30),
         )
         if not cible.host or not cible.key_path:
-            engine.marquer_echouee(
-                etape.etape_id,
-                "Liaison non configurée (étape précédente non terminée) — rien à tester.",
-            )
-            return
-
+            return cible, None
         # `build_push_cmd` passe la source par `shlex.quote` : un `~` littéral
         # (non développé entre guillemets, CLAUDE.md) casserait le test. On
         # part donc du chemin de clé, déjà résolu en ABSOLU par `readlink -f`
@@ -6462,6 +6752,35 @@ class InstallationPage(QWidget):
             f'date > "$f" && {{ {push_cmd}; code=$?; '
             f'rm -f "$f"; rmdir {d} 2>/dev/null; exit $code; }}'
         )
+        return cible, script
+
+    def _action_verifier_liaison_backup_distant(self, engine, etape):
+        """Rejoue `build_push_cmd` avec un fichier de test, depuis le primaire.
+
+        `rsync` s'y connecte lui-même comme un client : pas besoin de rouvrir de
+        connexion vers le second serveur pour vérifier — exactement ce que fera
+        le script cron. `type="speciale"` (et non `"commandes"`) pour la même
+        raison que l'étape précédente : la commande dépend de réglages connus
+        seulement à l'exécution (`backup_remote_*`), que le système de jetons
+        `__X__` du moteur — volontairement fermé, il ne connaît aucun parcours
+        en particulier — ne peut pas fournir.
+        """
+        if self._fake:
+            self._ssh.poser_marqueur("liaison_distante_ok")
+            engine.emettre_sortie(
+                etape.etape_id, "Mode simulation : test de la liaison simulé (succès)."
+            )
+            engine.marquer_reussie(etape.etape_id)
+            return
+
+        cible, script = self._script_test_liaison_distante()
+        if script is None:
+            engine.marquer_echouee(
+                etape.etape_id,
+                "Liaison non configurée (étape précédente non terminée) — rien à tester.",
+            )
+            return
+
 
         def apres(res):
             if res.exit_code != 0:

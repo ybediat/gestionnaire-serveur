@@ -23,6 +23,10 @@ import re
 # est un nouveau programme.
 OPERATEURS = ("&&", "||", "|", ";")
 
+# Options de `docker exec` suivies d'une valeur : ce mot-là n'est pas encore
+# le nom du conteneur.
+_OPTIONS_EXEC_A_VALEUR = ("-e", "--env", "--env-file", "-u", "--user", "-w", "--workdir")
+
 
 def decouper_commande(shell: str) -> list[str]:
     """Découpe `shell` en morceaux : mots et blancs, dans l'ordre.
@@ -121,6 +125,10 @@ def decortiquer(
     resultat: list[tuple[str, str]] = []
     contexte: list[str] = []      # programme puis sous-commandes : ["docker", "compose", "up"]
     precedent = ""
+    # `docker exec <conteneur> <programme> …` (31/12/2026) : après le nom du
+    # conteneur, c'est un AUTRE programme qui commence (`psql -U`, `sh -c`) ;
+    # sans cela, ses options étaient cherchées comme des options de docker.
+    programme_suivant = False
 
     for morceau in decouper_commande(shell):
         if morceau.isspace():
@@ -133,7 +141,16 @@ def decortiquer(
             contexte, precedent = [], ""
             continue
 
+        if programme_suivant:
+            contexte, programme_suivant = [], False
         explication = dict_propres.get(mot, "")
+        if (contexte[:2] == ["docker", "exec"] and len(contexte) == 2
+                and not mot.startswith("-") and precedent not in _OPTIONS_EXEC_A_VALEUR):
+            # Le nom du conteneur : le mot suivant est le programme lancé dedans.
+            resultat.append((mot, explication or "Le conteneur dans lequel la commande est lancée."))
+            programme_suivant = True
+            precedent = mot
+            continue
         avant_programme = not contexte and (
             mot == "sudo" or re.fullmatch(r"[A-Z_][A-Z0-9_]*=\S*", mot)
         )
@@ -157,7 +174,13 @@ def decortiquer(
         if not explication and contexte and mot != contexte[0]:
             # Argument d'un programme : sa place compte plus que le mot seul
             # (`docker` après `usermod -aG` est un groupe, pas le programme).
-            explication = _explication_generique(mot, contexte, precedent, mots)
+            # Sauf une affectation que le dictionnaire connaît
+            # (`ON_ERROR_STOP=1`) : son sens précis vaut mieux que « donne une
+            # valeur à la variable ».
+            if re.fullmatch(r"[A-Z_][A-Z0-9_]*=\S*", mot) and mot in mots:
+                explication = mots[mot]
+            else:
+                explication = _explication_generique(mot, contexte, precedent, mots)
         if not explication:
             explication = mots.get(mot, "") or _explication_generique(
                 mot, contexte, precedent, mots

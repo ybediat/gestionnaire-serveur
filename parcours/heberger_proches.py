@@ -307,8 +307,9 @@ def get_parcours() -> Parcours:
                 check="docker --version",
                 verification="docker --version",
             ),
-            # ══ 3. Responsabilités (manuelle, SENSIBLE) ════════════════════════
-            # La page « responsabilités ». sensible=True → confirmation. Les
+            # ══ 3. Responsabilités (manuelle) ═══════════════════════════════════
+            # La page « responsabilités » : un engagement qu'on coche, pas une
+            # fenêtre de confirmation (règle du 02/01/2027). Les
             # installations portent requiert=("responsabilites",) : elles refusent de
             # partir tant que celle-ci n'est pas cochée (mécanisme de la brique 12).
             Etape(
@@ -317,7 +318,6 @@ def get_parcours() -> Parcours:
                 titre="Ce dont vous devenez responsable",
                 sous_titre="À lire et cocher avant d'installer",
                 type="manuelle",
-                sensible=True,
                 optionnelle=True,
                 essentiel=(
                     "On fait le point sur ce qu'on prend en charge en hébergeant pour "

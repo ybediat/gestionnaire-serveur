@@ -2456,9 +2456,8 @@ def get_parcours() -> Parcours:
                 titre="Générer les moniteurs de base",
                 type="speciale",
                 action_id="generer_moniteurs_kuma",
-                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
-                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
-                sensible=True,
+                # Écrit sur le serveur, sans fenêtre (pas de risque d'accès) : l'aperçu
+                # des commandes se lit dans « Ce que l'appli va faire » (apercu_speciales).
                 requiert=("autokuma_relancer",),
                 essentiel=(
                     "L'application fait l'inventaire des conteneurs qui tournent et "

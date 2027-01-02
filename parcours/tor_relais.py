@@ -287,8 +287,9 @@ def get_parcours() -> Parcours:
                     "protéger soi-même ». Reste à voir ce que contribuer implique."
                 ),
             ),
-            # ══ 3. Ce que vous acceptez (manuelle, SENSIBLE) ═══════════════════
-            # La page « risques ». sensible=True → la page fait confirmer. Les étapes
+            # ══ 3. Ce que vous acceptez (manuelle) ═════════════════════════════
+            # La page « risques » : un engagement qu'on coche, pas une fenêtre de
+            # confirmation (règle du 02/01/2027). Les étapes
             # suivantes portent requiert=("risques",) : elles refusent de s'exécuter
             # tant que celle-ci n'est pas cochée (mécanisme de la brique 12).
             Etape(
@@ -296,7 +297,6 @@ def get_parcours() -> Parcours:
                 titre="Ce que vous acceptez",
                 sous_titre="À cocher avant d'installer",
                 type="manuelle",
-                sensible=True,
                 optionnelle=True,
                 essentiel=(
                     "On fait le point sur ce que coûte un maillon : de la bande passante, une"

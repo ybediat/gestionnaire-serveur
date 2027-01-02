@@ -591,9 +591,8 @@ def get_parcours() -> Parcours:
                 titre="Créer et autoriser la clé du tunnel",
                 type="speciale",
                 action_id="installer_cle_tunnel",
-                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
-                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
-                sensible=True,
+                # Écrit sur le serveur, sans fenêtre (pas de risque d'accès) : l'aperçu
+                # des commandes se lit dans « Ce que l'appli va faire » (apercu_speciales).
                 requiert=("compte_tunnel",),
                 optionnelle=True,
                 essentiel=(
@@ -637,12 +636,18 @@ def get_parcours() -> Parcours:
                     f"sudo grep -Eq 'permitopen=\"127[.]0[.]0[.]1:5432\".* {NOM_CLE_TUNNEL_CLIENT}$' "
                     f"/home/{COMPTE_TUNNEL}/.ssh/authorized_keys"
                 ),
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027, comme les autres étapes qui ont
+                # perdu leur fenêtre).
+                verification=(
+                    f"sudo grep -Eq 'permitopen=\"127[.]0[.]0[.]1:5432\".* {NOM_CLE_TUNNEL_CLIENT}$' "
+                    f"/home/{COMPTE_TUNNEL}/.ssh/authorized_keys"
+                ),
             ),
             # ══ 6. Second verrou : drop-in sshd ════════════════════════════
             Etape(
                 etape_id="sshd_tunnel",
                 titre="Verrouiller le compte côté serveur SSH",
-                sensible=True,
                 requiert=("compte_tunnel", "cle_tunnel"),
                 optionnelle=True,
                 essentiel=(
@@ -1096,7 +1101,6 @@ def get_parcours() -> Parcours:
                 etape_id="autoriser_replication_hba",
                 titre="Autoriser la réplication (pg_hba.conf)",
                 cible="primaire",
-                sensible=True,
                 requiert=("creer_role_replication",),
                 essentiel=(
                     "On autorise le rôle `replicator` à se connecter pour la "
@@ -1128,6 +1132,9 @@ def get_parcours() -> Parcours:
                     "arrivant par le tunnel, sans qu'aucun port ne soit ouvert sur le réseau."
                 ),
                 check='sudo docker exec postgres-metier grep -q "host replication replicator samenet" /var/lib/postgresql/data/pg_hba.conf',
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027).
+                verification='sudo docker exec postgres-metier grep -q "host replication replicator samenet" /var/lib/postgresql/data/pg_hba.conf',
                 commandes=(
                     Commande(
                         'sudo docker exec postgres-metier sh -c '
@@ -1213,9 +1220,8 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="autoriser_cle_replica",
-                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
-                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
-                sensible=True,
+                # Écrit sur le serveur, sans fenêtre (pas de risque d'accès) : l'aperçu
+                # des commandes se lit dans « Ce que l'appli va faire » (apercu_speciales).
                 requiert=("preparer_tunnel_primaire", "generer_cle_tunnel"),
                 essentiel=(
                     "On autorise la [clé publique](lexique:cle-ssh) **du réplica** sur le "
@@ -1351,7 +1357,6 @@ def get_parcours() -> Parcours:
                 etape_id="installer_tunnel",
                 titre="Installer le tunnel permanent (service systemd)",
                 cible="replica",
-                sensible=True,
                 # `essai_tunnel_replica` est un PRÉREQUIS, pas une politesse : on
                 # n'installe une boucle de reconnexion qu'après avoir vu
                 # l'authentification réussir une fois (voir le commentaire de

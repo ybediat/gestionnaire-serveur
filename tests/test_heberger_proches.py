@@ -129,8 +129,10 @@ def test_aucune_inscription_ouverte_nulle_part():
 # ============================================================================
 #                    RESPONSABILITÉS : ÉTAPE SENSIBLE ET COMPLÈTE
 # ============================================================================
-def test_responsabilites_est_sensible():
-    assert _ETAPES["responsabilites"].sensible is True
+def test_responsabilites_est_un_engagement_pas_une_confirmation():
+    # « C'est fait » vaut accord ; pas de fenêtre de risque (02/01/2027).
+    assert _ETAPES["responsabilites"].sensible is False
+    assert _ETAPES["responsabilites"].type == "manuelle"
 
 
 def test_responsabilites_enonce_les_points_cles():

@@ -636,3 +636,54 @@ def titre_sans_numero(titre: str) -> str:
     """« 1 - Base saine (…) » → « Base saine (…) » : le numéro d'ordre conseillé
     sert dans la liste des parcours, pas en tête de l'écran d'étape."""
     return _NUMERO_EN_TETE.sub("", titre or "", count=1)
+
+
+# ============================================================================
+#              AVANT / APRÈS (lecture `Etape.constat`, 02/01/2027)
+# ============================================================================
+def texte_lecture(lecture) -> str:
+    """Ce qu'on affiche d'une lecture avant / après : sa sortie, ou une phrase
+    quand il n'y a rien à montrer. `lecture` = (code, texte) ou None."""
+    if lecture is None:
+        return "(lecture impossible : la connexion n'a pas répondu)"
+    code, texte = lecture
+    if texte.strip():
+        return texte
+    return "(aucune sortie)" if code == 0 else "(rien à lire : pas encore en place)"
+
+
+def constat_a_montrer(etape: Etape, etat, constats: Mapping) -> bool:
+    """L'avant / après se montre après une exécution réussie de cette session,
+    quand la lecture « après » a répondu. Jamais sur un simple « déjà en
+    place » : il n'y a alors pas eu d'avant."""
+    return bool(etape.constat) and etat == Etat.REUSSIE and constats.get("apres") is not None
+
+
+# ============================================================================
+#            ONGLET AFFICHÉ SELON LE MOMENT (règle de Yannis, 02/01/2027)
+# ============================================================================
+# L'onglet suit ce qui se passe, toujours de la même façon, pour qu'on sache
+# où l'on en est sans chercher : on ouvre une étape → « Pourquoi » ; on
+# l'exécute → « Ce que l'appli va faire » ; elle réussit → « Aller plus loin » ;
+# elle échoue → « Si ça échoue ». Plus de souvenir de l'onglet d'avant.
+ONGLETS_DU_MOMENT = {
+    "ouverture": ("pourquoi",),
+    "execution": ("commandes", "blocs"),
+    "reussite": ("plus_loin",),
+    "echec": ("echec",),
+}
+
+
+def onglet_du_moment(moment: str, disponibles: Sequence[str], actuel: str | None = None):
+    """L'onglet à montrer pour `moment` parmi `disponibles` (dans l'ordre des
+    onglets). Sans onglet prévu pour ce moment (pas d'« Aller plus loin »,
+    pas d'aide d'échec) : à l'ouverture le premier onglet, sinon on reste sur
+    l'onglet lu (on ne saute pas ailleurs sans raison). None si aucun onglet."""
+    if not disponibles:
+        return None
+    for nom in ONGLETS_DU_MOMENT.get(moment, ()):
+        if nom in disponibles:
+            return nom
+    if moment != "ouverture" and actuel in disponibles:
+        return actuel
+    return disponibles[0]

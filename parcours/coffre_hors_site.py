@@ -123,9 +123,8 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="choisir_reglages_coffre",
-                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
-                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
-                sensible=True,
+                # Écrit sur le serveur, sans fenêtre (pas de risque d'accès) : l'aperçu
+                # des commandes se lit dans « Ce que l'appli va faire » (apercu_speciales).
                 requiert=("outils_principal",),
                 essentiel=(
                     "On indique l'adresse par laquelle le serveur principal joint le second, "
@@ -144,6 +143,9 @@ def get_parcours() -> Parcours:
                 ),
                 bilan="Le second serveur et le dossier du coffre sont enregistrés.",
                 check=f"test -s {_DOSSIER}/{ci.FICHIER_REGLAGES}",
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027).
+                verification=f"test -s {_DOSSIER}/{ci.FICHIER_REGLAGES}",
             ),
             Etape(
                 etape_id="cle_tunnel",
@@ -185,7 +187,6 @@ def get_parcours() -> Parcours:
                 cible="distant",
                 type="speciale",
                 action_id="installer_recepteur_coffre",
-                sensible=True,
                 requiert=("outils_second", "reglages"),
                 essentiel=(
                     "On installe sur le second serveur le récepteur du coffre, en mode "
@@ -222,6 +223,9 @@ def get_parcours() -> Parcours:
                 ),
                 bilan="Le récepteur est en marche sur le second serveur, en mode ajout seulement.",
                 check=ci.build_recepteur_en_place_cmd(ci.DOSSIER_SECOND_DEFAUT),
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027).
+                verification=ci.build_recepteur_en_place_cmd(ci.DOSSIER_SECOND_DEFAUT),
             ),
             Etape(
                 etape_id="compte_tunnel",
@@ -230,7 +234,6 @@ def get_parcours() -> Parcours:
                 cible="distant",
                 type="speciale",
                 action_id="installer_compte_coffre",
-                sensible=True,
                 requiert=("cle_tunnel", "recepteur"),
                 essentiel=(
                     f"On crée sur le second serveur un compte `{cr.UTILISATEUR_TUNNEL}` "
@@ -259,6 +262,9 @@ def get_parcours() -> Parcours:
                 ),
                 bilan="Le compte du tunnel est prêt et l'identité du second serveur est mémorisée.",
                 check=f"id -u {cr.UTILISATEUR_TUNNEL} >/dev/null 2>&1",
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027).
+                verification=f"id -u {cr.UTILISATEUR_TUNNEL} >/dev/null 2>&1",
             ),
             # ══ 3. Serveur principal ══════════════════════════════════════
             Etape(
@@ -312,7 +318,6 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="creer_depot_coffre",
-                sensible=True,
                 requiert=("restic", "compte_tunnel"),
                 essentiel=(
                     "On crée le coffre chiffré sur le second serveur. Son mot de passe est "
@@ -346,6 +351,9 @@ def get_parcours() -> Parcours:
                 ),
                 bilan="Le coffre chiffré est créé et son mot de passe est rangé en lieu sûr.",
                 check=ci.build_depot_en_place_cmd(),
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027).
+                verification=ci.build_depot_en_place_cmd(),
             ),
             Etape(
                 etape_id="tester",
@@ -354,9 +362,8 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="tester_coffre",
-                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
-                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
-                sensible=True,
+                # Écrit sur le serveur, sans fenêtre (pas de risque d'accès) : l'aperçu
+                # des commandes se lit dans « Ce que l'appli va faire » (apercu_speciales).
                 requiert=("depot",),
                 essentiel=(
                     "On envoie une petite version d'essai, on la relit, puis on essaie de "
@@ -383,7 +390,6 @@ def get_parcours() -> Parcours:
                 cible="distant",
                 type="speciale",
                 action_id="installer_nettoyage_coffre",
-                sensible=True,
                 requiert=("depot",),
                 essentiel=(
                     "On programme sur le second serveur, chaque jour, le ménage dans les "
@@ -409,6 +415,9 @@ def get_parcours() -> Parcours:
                 ),
                 bilan="Le nettoyage et le contrôle du coffre sont programmés sur le second serveur.",
                 check=f"test -f {cs.FICHIER_CRON_NETTOYAGE}",
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027).
+                verification=f"test -f {cs.FICHIER_CRON_NETTOYAGE}",
             ),
             Etape(
                 etape_id="envoi",
@@ -417,7 +426,6 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="installer_envoi_coffre",
-                sensible=True,
                 requiert=("tester",),
                 essentiel=(
                     "On installe sur le serveur principal l'envoi automatique, chaque nuit "
@@ -443,6 +451,9 @@ def get_parcours() -> Parcours:
                     "depuis la page « Coffre hors-site »."
                 ),
                 check=ci.build_envoi_en_place_cmd(),
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027).
+                verification=ci.build_envoi_en_place_cmd(),
             ),
             Etape(
                 etape_id="kuma",
@@ -451,9 +462,8 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="brancher_kuma_coffre",
-                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
-                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
-                sensible=True,
+                # Écrit sur le serveur, sans fenêtre (pas de risque d'accès) : l'aperçu
+                # des commandes se lit dans « Ce que l'appli va faire » (apercu_speciales).
                 optionnelle=True,
                 requiert=("envoi",),
                 essentiel=(
@@ -469,6 +479,9 @@ def get_parcours() -> Parcours:
                 ),
                 bilan="L'alerte du coffre est branchée sur Uptime Kuma.",
                 check=f"grep -q '\"url_kuma\": \"http' {_DOSSIER}/{ci.FICHIER_REGLAGES}",
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027).
+                verification=f"grep -q '\"url_kuma\": \"http' {_DOSSIER}/{ci.FICHIER_REGLAGES}",
             ),
         ),
     )

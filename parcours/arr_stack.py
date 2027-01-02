@@ -1212,7 +1212,6 @@ def get_parcours() -> Parcours:
                 titre="Ouvrir la médiathèque dans SFTPGo",
                 sous_titre="Et déposer vos propres films et séries",
                 optionnelle=True,
-                sensible=True,
                 requiert=("dossiers_partages",),
                 section="Configurer",
                 essentiel=(

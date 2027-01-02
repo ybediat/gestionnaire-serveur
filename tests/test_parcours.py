@@ -23,6 +23,7 @@ from core.parcours import (
     Etape,
     Etat,
     Parcours,
+    charger_fake_constats,
     charger_parcours,
     charger_tous_les_parcours,
     chemin_donnees_application,
@@ -795,6 +796,41 @@ def test_legende_une_ligne(parcours, _e, _c):
                 assert "\n" not in c.legende, f"Légende multiligne dans {etape.etape_id}"
 
 
+def test_constats_ont_une_reponse_fake_qui_n_attrape_rien_d_autre():
+    """Chaque lecture avant / après a sa sortie factice ; et comme ces réponses
+    passent AVANT les checks dans `FakeParcoursSsh.run`, aucune ne doit
+    attraper un check, une condition, une vérification ou une commande."""
+    constats = charger_fake_constats()
+    motifs = [rx for rx, _m, _sans, _avec in constats]
+    autres = []
+    for parcours, _etat, _checks in charger_tous_les_parcours():
+        for etape in parcours.etapes:
+            autres += [(f"{parcours.parcours_id}/{etape.etape_id}", _sub(t))
+                       for t in _toutes_commandes(etape)]
+            if etape.constat:
+                lecture = _sub(etape.constat)
+                for forme in (lecture, reecrire_sudo(lecture)):
+                    assert any(re.search(rx, forme) for rx in motifs), (
+                        f"{parcours.parcours_id}/{etape.etape_id} : pas de réponse fake pour « {forme} »"
+                    )
+    for rx in motifs:
+        pris = [ou for ou, cmd in autres if re.search(rx, cmd)]
+        assert not pris, f"« {rx} » attrape aussi : {pris}"
+
+
+def test_constat_est_une_lecture_courte_avec_sa_lecon():
+    """Un constat ne doit rien changer (pas d'écriture, pas de redirection) et
+    toujours dire comment lire la différence."""
+    for parcours, _etat, _checks in charger_tous_les_parcours():
+        for etape in parcours.etapes:
+            if not etape.constat:
+                assert not etape.constat_lecture, etape.etape_id
+                continue
+            assert etape.type == "commandes", etape.etape_id
+            assert etape.constat_lecture.strip(), etape.etape_id
+            assert not re.search(r"(^|[^2])>|\btee\b|\brm\b|\bsed -i", etape.constat), etape.etape_id
+
+
 @pytest.mark.parametrize("parcours,fake_etat,fake_checks", _PARCOURS,
                          ids=[p.parcours_id for p, _e, _c in _PARCOURS])
 def test_completude_fake(parcours, fake_etat, fake_checks):
@@ -833,3 +869,133 @@ def test_fake_a_etat_delegue_les_commandes_hors_parcours():
     res = fake.run("whoami")
     assert res.exit_code == 0
     assert res.stdout.strip() != ""
+
+
+# ============================================================================
+#     ÉTAPE SPÉCIALE : LA VÉRIFICATION EST REJOUÉE APRÈS L'ACTION (02/01/2027)
+# ============================================================================
+def _etape_speciale_verifiee() -> Etape:
+    return Etape("coffre", "Coffre", "e", type="speciale", action_id="agir",
+                 verification="test -f /srv/preuve")
+
+
+def test_speciale_reussie_seulement_si_la_verification_passe():
+    ssh = _SshSync([(r"test -f /srv/preuve", 0, "", "")])
+    moteur = _moteur(_parcours_une_etape(_etape_speciale_verifiee()), ssh,
+                     actions={"agir": lambda m, e: m.marquer_reussie(e.etape_id)})
+    moteur.executer("coffre")
+    assert moteur.etat("coffre") == Etat.REUSSIE
+    assert any("test -f /srv/preuve" in cmd for cmd, _ in ssh.executees)
+
+
+def test_speciale_dont_la_verification_echoue_est_en_echec():
+    """L'action dit « fini », mais le serveur ne montre rien : échec visible
+    tout de suite, pas une réussite affichée à tort."""
+    ssh = _SshSync([(r"test -f /srv/preuve", 1, "", "absent")])
+    moteur = _moteur(_parcours_une_etape(_etape_speciale_verifiee()), ssh,
+                     actions={"agir": lambda m, e: m.marquer_reussie(e.etape_id)})
+    moteur.executer("coffre")
+    assert moteur.etat("coffre") == Etat.ECHOUEE
+
+
+def test_speciale_sans_verification_reste_reussie_tout_de_suite():
+    ssh = _SshSync()
+    etape = Etape("cle", "Clé", "e", type="speciale", action_id="agir")
+    moteur = _moteur(_parcours_une_etape(etape), ssh,
+                     actions={"agir": lambda m, e: m.marquer_reussie(e.etape_id)})
+    moteur.executer("cle")
+    assert moteur.etat("cle") == Etat.REUSSIE
+    assert ssh.executees == []
+
+
+# ============================================================================
+#                AVANT / APRÈS : LECTURE `constat` (02/01/2027)
+# ============================================================================
+class _SshAvantApres(_SshSync):
+    """Le constat répond « vide » tant que l'action n'a pas tourné, « plein » après."""
+
+    def __init__(self, code_action=0):
+        super().__init__()
+        self.fait = False
+        self._code_action = code_action
+
+    def _resoudre(self, cmd):
+        if cmd == "lire":
+            return 0, ("plein" if self.fait else "vide"), ""
+        if cmd == "agir":
+            self.fait = True
+            return self._code_action, "", ""
+        return 0, "", ""
+
+
+def _etape_constatee(**kw) -> Etape:
+    return Etape("e", "E", "x", commandes=(Commande("agir"),), constat="lire",
+                 constat_lecture="Regardez.", **kw)
+
+
+def test_constat_lu_avant_puis_apres():
+    ssh = _SshAvantApres()
+    moteur = _moteur(_parcours_une_etape(_etape_constatee()), ssh)
+    moteur.executer("e")
+    assert moteur.etat("e") == Etat.REUSSIE
+    assert moteur.constat("e") == {"avant": (0, "vide"), "apres": (0, "plein")}
+    ordre = [cmd for cmd, _ in ssh.executees]
+    assert ordre.index("lire") < ordre.index("agir") < len(ordre) - 1
+    assert ordre[-1] == "lire"
+
+
+def test_constat_apres_la_verification():
+    ssh = _SshAvantApres()
+    moteur = _moteur(_parcours_une_etape(_etape_constatee(verification="verifier")), ssh)
+    moteur.executer("e")
+    ordre = [cmd for cmd, _ in ssh.executees]
+    assert ordre[-2:] == ["verifier", "lire"]
+    assert moteur.constat("e")["apres"] == (0, "plein")
+
+
+def test_constat_pas_d_apres_si_l_etape_echoue():
+    ssh = _SshAvantApres(code_action=1)
+    moteur = _moteur(_parcours_une_etape(_etape_constatee()), ssh)
+    moteur.executer("e")
+    assert moteur.etat("e") == Etat.ECHOUEE
+    assert "apres" not in moteur.constat("e")
+
+
+def test_constat_rate_ne_fait_pas_echouer_l_etape():
+    """Une lecture en panne (connexion) ne change rien au sort de l'étape."""
+    ssh = _SshSync([(r"^lire$", -1, "", "connexion perdue")])
+    moteur = _moteur(_parcours_une_etape(_etape_constatee()), ssh)
+    moteur.executer("e")
+    assert moteur.etat("e") == Etat.REUSSIE
+    assert moteur.constat("e") == {"avant": None, "apres": None}
+
+
+def test_constat_avec_sudo_passe_le_mot_de_passe_sur_stdin():
+    ssh = _SshSync()
+    etape = Etape("e", "E", "x", commandes=(Commande("true"),),
+                  constat="sudo ufw status verbose", constat_lecture="Regardez.")
+    moteur = _moteur(_parcours_une_etape(etape), ssh, user="yannis", sudo="secret")
+    moteur.executer("e")
+    lectures = [(cmd, inp) for cmd, inp in ssh.executees if "ufw status verbose" in cmd]
+    assert len(lectures) == 2
+    assert all("secret" not in cmd and inp == "secret" for cmd, inp in lectures)
+
+
+def test_constat_tronque_les_longues_sorties():
+    longue = "\n".join(f"ligne {i}" for i in range(40))
+    ssh = _SshSync([(r"^lire$", 0, longue, "")])
+    moteur = _moteur(_parcours_une_etape(_etape_constatee()), ssh)
+    moteur.executer("e")
+    _code, texte = moteur.constat("e")["avant"]
+    assert texte.splitlines()[-1] == "…"
+    assert len(texte.splitlines()) == DeroulementParcours.CONSTAT_LIGNES_MAX + 1
+
+
+def test_fake_constat_suit_le_marqueur():
+    fake = FakeParcoursSsh(
+        fake_etat=[(r"ufw --force enable", "ufw_actif")], fake_checks=[],
+        fake_constats=[(r"ufw status verbose$", "ufw_actif", "Status: inactive", "Status: active")],
+    )
+    assert fake.run("sudo ufw status verbose").stdout == "Status: inactive"
+    fake.run("sudo ufw --force enable")
+    assert fake.run("sudo ufw status verbose").stdout == "Status: active"

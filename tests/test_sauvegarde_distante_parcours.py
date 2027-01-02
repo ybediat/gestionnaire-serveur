@@ -72,9 +72,10 @@ def test_types_etapes():
     assert _ETAPES["activer_bascule"].action_id == "activer_backup_distant"
 
 
-def test_compte_distant_est_sensible():
-    # Modifie le second serveur (compte système + crontab) : confirmation requise.
-    assert _ETAPES["compte_distant"].sensible is True
+def test_compte_distant_sans_fenetre():
+    # Nouveau compte restreint, rien d'existant touché : plus de fenêtre
+    # (02/01/2027) ; l'étape suivante envoie un fichier de test.
+    assert _ETAPES["compte_distant"].sensible is False
 
 
 def test_cle_locale_sans_sudo_ni_passphrase():

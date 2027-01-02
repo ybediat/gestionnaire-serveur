@@ -56,8 +56,8 @@ def _commandes(texte: str) -> list[str]:
 #                 AUCUNE ÉTAPE SENSIBLE SANS APERÇU (garde-fou)
 # ============================================================================
 def test_toute_etape_speciale_sensible_a_un_apercu():
-    """Une nouvelle étape spéciale sensible doit fournir son aperçu ici, sinon
-    sa fenêtre de confirmation n'aurait rien à montrer."""
+    """Une étape spéciale sensible doit fournir son aperçu ici, sinon sa
+    fenêtre de confirmation n'aurait rien à montrer."""
     sans_apercu = [
         f"{p.parcours_id}/{e.etape_id} ({e.action_id})"
         for p in _tous_les_parcours()
@@ -68,15 +68,18 @@ def test_toute_etape_speciale_sensible_a_un_apercu():
 
 
 def test_toute_etape_speciale_est_classee():
-    """Une étape spéciale est soit sensible (fenêtre + aperçu), soit déclarée
-    sans écriture sur un serveur, soit confirmée par sa propre fenêtre. Une
-    nouvelle action qui n'est dans aucun cas fait échouer ce test : il faut
-    décider."""
+    """Une étape spéciale qui écrit sur un serveur a un aperçu de ses commandes
+    (lu dans l'onglet « Ce que l'appli va faire », et dans la fenêtre si elle
+    est à risque) ; sinon elle est déclarée sans écriture, ou confirmée par sa
+    propre fenêtre. Une nouvelle action qui n'est dans aucun cas fait échouer
+    ce test : il faut décider (règle du 02/01/2027, qui remplace « toute
+    spéciale qui écrit est sensible » du 31/12/2026)."""
     non_classees = [
         f"{p.parcours_id}/{e.etape_id} ({e.action_id})"
         for p in _tous_les_parcours()
         for e in p.etapes
-        if e.type == "speciale" and not e.sensible
+        if e.type == "speciale"
+        and e.action_id not in ap.ACTIONS_AVEC_APERCU
         and e.action_id not in ap.ACTIONS_SANS_ECRITURE_SERVEUR
         and e.action_id not in ap.ACTIONS_CONFIRMEES_PAR_ELLES_MEMES
     ]
@@ -107,13 +110,14 @@ def test_les_fournisseurs_de_la_page_existent():
 
 
 def test_le_releve_couvre_bien_les_etapes_connues():
-    """Le relevé du 31/12/2026 : six étapes déjà sensibles, puis neuf qui
-    écrivaient sur un serveur sans fenêtre de confirmation."""
+    """Le relevé du 31/12/2026 : les quinze étapes spéciales qui écrivent sur
+    un serveur ont toutes un aperçu de leurs commandes (aucune n'est à risque
+    d'accès depuis le 02/01/2027 : plus de fenêtre, l'aperçu est dans l'onglet)."""
     trouvees = {
         (p.parcours_id, e.etape_id)
         for p in _tous_les_parcours()
         for e in p.etapes
-        if e.type == "speciale" and e.sensible
+        if e.type == "speciale" and e.action_id in ap.ACTIONS_AVEC_APERCU
     }
     assert {
         ("coffre_hors_site", "recepteur"),

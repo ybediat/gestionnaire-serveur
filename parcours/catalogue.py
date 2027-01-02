@@ -2173,6 +2173,12 @@ def get_parcours() -> Parcours:
                 titre="Activer pg_stat_statements (optionnel)",
                 optionnelle=True,
                 sensible=True,
+                consequence=(
+                    "PostgreSQL redémarre : les applications qui l'utilisent sont coupées quelques secondes."
+                ),
+                retour=(
+                    "Retirer pg_stat_statements du réglage (ALTER SYSTEM RESET shared_preload_libraries), puis redémarrer le conteneur."
+                ),
                 section="Administration de bases de données",
                 essentiel=(
                     "`pg_stat_statements` n'est **pas un conteneur** : une "

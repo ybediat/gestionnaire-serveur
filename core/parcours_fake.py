@@ -33,7 +33,7 @@ class FakeParcoursSsh(QObject):
     state_changed = Signal(str)
     _async_ready = Signal(object, object)   # (on_done, CommandResult)
 
-    def __init__(self, fake_etat, fake_checks, config=None):
+    def __init__(self, fake_etat, fake_checks, config=None, fake_constats=None):
         super().__init__()
         self._inner = FakeSshService(config)
         self._inner.state_changed.connect(self.state_changed)
@@ -44,6 +44,11 @@ class FakeParcoursSsh(QObject):
         self._etat = [(re.compile(p), marqueur) for p, marqueur in fake_etat]
         self._checks = [(re.compile(p), marqueur) for p, marqueur in fake_checks]
         self._marqueurs: set[str] = set()
+        # Lectures avant / après (`Etape.constat`) : sortie selon le marqueur.
+        if fake_constats is None:
+            from core.parcours import charger_fake_constats
+            fake_constats = charger_fake_constats()
+        self._constats = [(re.compile(p), m, sans, avec) for p, m, sans, avec in fake_constats]
 
     def _deliver_async(self, on_done, result):
         if on_done is not None:
@@ -121,6 +126,13 @@ class FakeParcoursSsh(QObject):
         `resume` (brique 70) ne change que la ligne de journal : il est relayé
         tel quel au service enveloppé, comme les autres paramètres.
         """
+        # 0. Lecture avant / après : la sortie que donnerait le serveur simulé.
+        for rx, marqueur, sans, avec in self._constats:
+            if rx.search(cmd):
+                journal.cmd(f"$ {resume or cmd}")
+                journal.ok("↳ code 0 en 0.00 s")
+                return CommandResult(0, avec if marqueur in self._marqueurs else sans, "", 0.0)
+
         # 1. Check/condition à état : réponse selon la présence du marqueur.
         for rx, marqueur in self._checks:
             if rx.search(cmd):

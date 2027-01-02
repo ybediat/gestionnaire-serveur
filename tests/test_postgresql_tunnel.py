@@ -158,9 +158,11 @@ def test_sshd_valide_avant_de_recharger():
     assert i_test < i_reload
 
 
-def test_le_verrou_sshd_est_sensible_et_vient_apres_la_cle():
+def test_le_verrou_sshd_vient_apres_la_cle():
+    # Sans fenêtre (02/01/2027) : `sshd -t` contrôle la syntaxe avant le
+    # rechargement, et la vérification relit la règle.
     etape = _ETAPES["sshd_tunnel"]
-    assert etape.sensible is True
+    assert etape.sensible is False and etape.verification
     assert set(etape.requiert) == {"compte_tunnel", "cle_tunnel"}
 
 

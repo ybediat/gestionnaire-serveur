@@ -125,6 +125,15 @@ l'appli : dans les boutons personnalisés (`core/services_perso.py`) et les parc
 pédagogiques, les trois commandes restent interdites — quelqu'un qui en est à taper lui-même un
 prune n'a plus besoin d'un logiciel d'apprentissage, il a besoin d'un terminal.
 
+**Parcours : une fenêtre seulement pour un vrai risque** (règle du 02/01/2027, choisie par
+Yannis). Dans un parcours, chaque commande est montrée AVANT le clic (onglet « Ce que l'appli va
+faire ») et pendant (console) : c'est là que vaut « commande exacte affichée ». La fenêtre de
+confirmation (`sensible=True`) est réservée aux étapes qui peuvent couper l'accès au serveur,
+interrompre un service ou se rattrapent mal ; elle dit le risque (`consequence`) et le retour
+arrière (`retour`), la commande y est repliée, à un clic. Les autres étapes, coffre compris, ont à
+la place une vraie vérification après coup. Raison : une fenêtre sur chaque écriture n'est plus
+lue au bout de quelques clics, et celle qui comptait passe inaperçue.
+
 ## Supprimer un stockage : `rm -rf` dans une stack, et nulle part ailleurs
 
 (règle du 28/09/2026, à la demande de Yannis)

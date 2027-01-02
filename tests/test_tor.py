@@ -158,8 +158,10 @@ def test_aucun_noeud_de_sortie_installe():
 # ============================================================================
 #                    RISQUES : ÉTAPE SENSIBLE ET COMPLÈTE
 # ============================================================================
-def test_risques_est_sensible():
-    assert _ETAPES["risques"].sensible is True
+def test_risques_est_un_engagement_pas_une_confirmation():
+    # « C'est fait » vaut accord ; pas de fenêtre de risque (02/01/2027).
+    assert _ETAPES["risques"].sensible is False
+    assert _ETAPES["risques"].type == "manuelle"
 
 
 def test_risques_enonce_les_couts_reels():

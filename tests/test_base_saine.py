@@ -349,8 +349,16 @@ def test_dropbear_cle_est_speciale_et_requiert_la_cle_ssh():
     assert "cle_ssh" in etape.requiert
 
 
-def test_dropbear_initramfs_est_sensible():
-    assert _ETAPES["dropbear_initramfs"].sensible is True
+def test_dropbear_initramfs_sans_fenetre():
+    # Ubuntu reconstruit l'initramfs à chaque noyau : le risque est au
+    # redémarrage, que l'étape « Faire l'essai » couvre (02/01/2027).
+    assert _ETAPES["dropbear_initramfs"].sensible is False
+
+
+def test_etapes_qui_peuvent_couper_l_acces_gardent_leur_fenetre():
+    for eid in ("durcir_sshd", "pare_feu", "dropbear_reseau"):
+        assert _ETAPES[eid].sensible is True, eid
+        assert _ETAPES[eid].consequence and _ETAPES[eid].retour, eid
 
 
 def test_aucune_commande_ni_texte_ne_redemarre_ni_ne_formate():

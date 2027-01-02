@@ -492,3 +492,32 @@ def test_etape_ignoree_distincte_d_une_faite_et_reversible():
     hors_ligne = barre_action(_etape(type="manuelle", optionnelle=True), Etat.PASSEE,
                               connecte=False)
     assert "ne_plus_ignorer" not in _roles(hors_ligne)
+
+
+# ============================================================================
+#            ONGLET SELON LE MOMENT (règle de Yannis, 02/01/2027)
+# ============================================================================
+from core.presentation_etape import onglet_du_moment
+
+_TOUS = ["pourquoi", "commandes", "plus_loin", "echec"]
+
+
+def test_onglet_ouverture_toujours_pourquoi():
+    assert onglet_du_moment("ouverture", _TOUS, actuel="echec") == "pourquoi"
+    # Sans « Pourquoi » : le premier onglet, jamais l'onglet lu avant.
+    assert onglet_du_moment("ouverture", ["commandes", "echec"], actuel="echec") == "commandes"
+
+
+def test_onglet_execution_reussite_echec():
+    assert onglet_du_moment("execution", _TOUS, actuel="pourquoi") == "commandes"
+    assert onglet_du_moment("execution", ["pourquoi", "blocs"], actuel="pourquoi") == "blocs"
+    assert onglet_du_moment("reussite", _TOUS, actuel="commandes") == "plus_loin"
+    assert onglet_du_moment("echec", _TOUS, actuel="commandes") == "echec"
+
+
+def test_onglet_absent_on_reste_sur_l_onglet_lu():
+    sans = ["pourquoi", "commandes"]
+    assert onglet_du_moment("reussite", sans, actuel="commandes") == "commandes"
+    assert onglet_du_moment("echec", sans, actuel="commandes") == "commandes"
+    assert onglet_du_moment("reussite", sans, actuel=None) == "pourquoi"
+    assert onglet_du_moment("reussite", [], actuel=None) is None

@@ -238,7 +238,6 @@ def get_parcours() -> Parcours:
                 type="speciale",
                 action_id="installer_compte_backup_distant",
                 section="Connexion entre les deux serveurs",
-                sensible=True,
                 requiert=("choisir_adresse", "retention_distante"),
                 essentiel=(
                     "On crée sur le second serveur un compte réservé à la réception des "
@@ -293,9 +292,8 @@ def get_parcours() -> Parcours:
                 cible="primaire",
                 type="speciale",
                 action_id="verifier_liaison_backup_distant",
-                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
-                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
-                sensible=True,
+                # Écrit sur le serveur, sans fenêtre (pas de risque d'accès) : l'aperçu
+                # des commandes se lit dans « Ce que l'appli va faire » (apercu_speciales).
                 section="Vérification et activation",
                 requiert=("compte_distant",),
                 essentiel=(

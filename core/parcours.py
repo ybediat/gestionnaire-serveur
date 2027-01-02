@@ -518,9 +518,24 @@ class Etape:
     blocs: tuple[BlocAColler, ...] = ()   # type "manuelle" : textes à copier/coller
     verification: str | None = None       # cmd post-exécution ; exit != 0 → ECHOUEE
     requiert: tuple[str, ...] = ()        # etape_ids devant être en place avant d'agir
-    sensible: bool = False                # confirm_action (côté page) avant exécution
+    # Fenêtre de confirmation avant d'exécuter, réservée aux VRAIS risques
+    # (02/01/2027) : l'étape peut vous couper l'accès au serveur, interrompre un
+    # service, ou se rattrape mal. Une étape simplement « qui écrit » n'en a pas :
+    # ses commandes se lisent avant, dans « Ce que l'appli va faire ». Une étape
+    # sensible DOIT remplir `consequence` et `retour` (testé) : c'est ce que la
+    # fenêtre dit, la commande n'y est que repliée.
+    sensible: bool = False
+    consequence: str = ""                 # sensible : ce qui arrive si ça tourne mal, une phrase
+    retour: str = ""                      # sensible : comment revenir en arrière, une phrase
     optionnelle: bool = False             # bouton « Passer » mis en avant
     action_id: str = ""                   # type "speciale" : id d'un callback de la page
+    # Avant / après (02/01/2027) : une commande de LECTURE (sudo permis), jouée
+    # juste avant les commandes puis après la vérification. Le bilan montre les
+    # deux sorties, côte à côte : on voit le serveur changer, et on apprend la
+    # commande qui permettra de le revoir seul. N'influe jamais sur l'état de
+    # l'étape (une lecture ratée n'affiche simplement rien).
+    constat: str | None = None
+    constat_lecture: str = ""            # markdown : comment lire la différence, 1-2 phrases
     # Parcours à embranchement : "" = tronc commun ; sinon un identifiant de voie,
     # ou plusieurs séparés par des virgules ("vpn,modulaire") pour une étape
     # partagée par plusieurs voies — écrite une fois, affichée dans chacune.
@@ -933,6 +948,7 @@ class DeroulementParcours(QObject):
         self._sudo_pws: dict[str, str] = {}      # mot de passe sudo par cible (mémoire)
         self._replica_password = alea_hex(24)    # secret de réplication partagé
         self._jetons_dyn: dict[str, str] = {}    # jetons produits par une action `speciale`
+        self._constats: dict[str, dict] = {}     # avant / après de chaque étape exécutée
         # Exécution en cours (une étape à la fois) : son id, le flux de la
         # commande qui tourne, et « Arrêter » demandé ou non.
         self._execution_id: str | None = None
@@ -1148,7 +1164,17 @@ class DeroulementParcours(QObject):
             self._jetons_dyn[nom] = str(valeur)
 
     def marquer_reussie(self, etape_id: str) -> None:
-        """Fin de succès d'une action `speciale` (fournie par la page)."""
+        """Fin de succès d'une action `speciale` (fournie par la page).
+
+        Si l'étape a une `verification`, elle est jouée maintenant, comme
+        après des commandes ordinaires : l'action dit « j'ai fini », la
+        vérification constate le résultat sur le serveur (02/01/2027, à la
+        place d'une fenêtre de confirmation pour les étapes du coffre). Un
+        échec y est donc vu tout de suite, pas des jours plus tard."""
+        etape = self._map.get(etape_id)
+        if etape is not None and etape.type == "speciale" and etape.verification:
+            self._exec_verification(etape)
+            return
         self._set(etape_id, Etat.REUSSIE)
 
     def marquer_echouee(self, etape_id: str, message: str = "") -> None:
@@ -1366,7 +1392,7 @@ class DeroulementParcours(QObject):
         user = self._user_pour_etape(etape)
         if user == "root":
             return False
-        textes = [etape.condition, etape.check, etape.verification]
+        textes = [etape.condition, etape.check, etape.verification, etape.constat]
         textes += [c.shell for c in etape.commandes]
         return any(t and contient_sudo(t) for t in textes)
 
@@ -1518,6 +1544,7 @@ class DeroulementParcours(QObject):
             return
         self._execution_id = etape_id
         self._arret_demande = False
+        self._constats.pop(etape_id, None)    # l'avant/après d'une autre fois
         self._changer_phase(etape_id, "sondes")
         self._set(etape_id, Etat.EN_COURS)
         self._exec_condition(etape)
@@ -1707,7 +1734,55 @@ class DeroulementParcours(QObject):
             )
             self._set(etape.etape_id, Etat.A_FAIRE)
             return
-        self._exec_action(etape)
+        self._exec_constat(etape, "avant", lambda: self._exec_action(etape))
+
+    # ------------------------------------------------------------ avant / après
+    # Lignes gardées de chaque lecture : le bilan doit tenir sur un 13 pouces.
+    CONSTAT_LIGNES_MAX = 12
+
+    def constat(self, etape_id: str) -> dict:
+        """{"avant": Lecture | None, "apres": Lecture | None} de la dernière
+        exécution de l'étape dans cette session ({} si aucune). Une lecture
+        est un couple (code de sortie, texte) ; None = lecture impossible."""
+        return dict(self._constats.get(etape_id, {}))
+
+    def constat_affiche(self, etape: Etape) -> str:
+        """La commande de lecture telle qu'un humain la tape (jetons remplacés)."""
+        return substituer_jetons(etape.constat or "", self._jetons(etape.etape_id))
+
+    def _exec_constat(self, etape: Etape, moment: str, suite: Callable) -> None:
+        """Joue la lecture `constat` (moment « avant » ou « apres »), range sa
+        sortie, puis appelle `suite()` quoi qu'il arrive : un constat raté ne
+        fait jamais échouer l'étape, il n'est juste pas montré."""
+        if not etape.constat or etape.type != "commandes":
+            return suite()
+        ssh = self._service_pour_etape(etape)
+        if ssh is None:
+            return suite()
+        cmd, inp = self._preparer(etape.constat, etape.etape_id)
+        etape_id = etape.etape_id
+
+        def apres(res):
+            if self.motif_technique(res, cmd):
+                lecture = None
+            else:
+                texte = ((res.stdout or "") + (res.stderr or "")).strip("\n")
+                lignes = texte.splitlines()
+                if len(lignes) > self.CONSTAT_LIGNES_MAX:
+                    lignes = lignes[:self.CONSTAT_LIGNES_MAX] + ["…"]
+                lecture = (res.exit_code, "\n".join(l.rstrip() for l in lignes))
+            self._constats.setdefault(etape_id, {})[moment] = lecture
+            suite()
+
+        try:
+            ssh.run_async(cmd, apres, input_data=inp)
+        except Exception:  # noqa: BLE001 — une lecture en plus ne bloque jamais
+            suite()
+
+    def _reussir(self, etape: Etape) -> None:
+        """Étape réussie : lecture « après » d'abord (le bilan la montre dès
+        que l'état change), puis REUSSIE."""
+        self._exec_constat(etape, "apres", lambda: self._set(etape.etape_id, Etat.REUSSIE))
 
     def _exec_action(self, etape: Etape) -> None:
         if etape.type == "speciale":
@@ -1803,7 +1878,7 @@ class DeroulementParcours(QObject):
 
     def _exec_verification(self, etape: Etape) -> None:
         if not etape.verification:
-            self._set(etape.etape_id, Etat.REUSSIE)
+            self._reussir(etape)
             return
         self._changer_phase(etape.etape_id, "verification")
         cmd, inp = self._preparer(etape.verification, etape.etape_id)
@@ -1818,7 +1893,7 @@ class DeroulementParcours(QObject):
             if texte.strip():
                 self.sortie.emit(etape.etape_id, texte.rstrip())
             if res.exit_code == 0:
-                self._set(etape.etape_id, Etat.REUSSIE)
+                self._reussir(etape)
                 return
             detail = _premiere_ligne(res.stderr or res.stdout)
             if detail:
@@ -1852,6 +1927,28 @@ def charger_parcours(parcours_id: str):
     if not isinstance(parcours, Parcours):
         return None
     return parcours, fake_etat, fake_checks
+
+
+def charger_fake_constats() -> list:
+    """Réponses factices des lectures avant / après (`Etape.constat`) de tous
+    les parcours : `FAKE_CONSTATS` de chaque fichier, liste de
+    (regex, marqueur, sortie sans le marqueur, sortie avec le marqueur).
+    La sortie suit donc l'état simulé : l'« avant » montre le serveur tel
+    qu'il était, l'« après » tel que l'étape l'a laissé."""
+    import importlib
+
+    try:
+        from parcours import PARCOURS_IDS
+    except Exception:  # noqa: BLE001
+        return []
+    reponses = []
+    for pid in PARCOURS_IDS:
+        try:
+            module = importlib.import_module(f"parcours.{pid}")
+        except Exception:  # noqa: BLE001 — parcours invalide : ignoré, comme ailleurs
+            continue
+        reponses += list(getattr(module, "FAKE_CONSTATS", []))
+    return reponses
 
 
 def charger_tous_les_parcours() -> list:

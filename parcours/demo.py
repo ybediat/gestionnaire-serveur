@@ -171,6 +171,12 @@ def get_parcours() -> Parcours:
                 titre="Redémarrer le planificateur cron",
                 section="Configuration système",
                 sensible=True,
+                consequence=(
+                    "Le planificateur s'arrête une seconde : une tâche prévue à cet instant précis pourrait être sautée."
+                ),
+                retour=(
+                    "Rien à défaire : cron repart tout seul."
+                ),
                 optionnelle=True,
                 explication=(
                     "**Pourquoi ?**\n\n"

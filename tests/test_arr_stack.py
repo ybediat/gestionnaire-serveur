@@ -217,9 +217,11 @@ def test_bazarr_facultatif_et_hors_prerequis_de_relier():
 
 
 # ── Médiathèque dans SFTPGo ─────────────────────────────────────────────────
-def test_sftpgo_etape_facultative_sensible_et_conditionnelle():
+def test_sftpgo_etape_facultative_sans_fenetre_et_conditionnelle():
+    # Plus de fenêtre (02/01/2027) : copie du compose gardée, SFTPGo seul
+    # redémarre ; la vérification constate les montages.
     etape = _ETAPES["sftpgo"]
-    assert etape.optionnelle and etape.sensible
+    assert etape.optionnelle and not etape.sensible
     assert etape.condition == "test -f __STACKS_DIR__/sftpgo/compose.yaml"
     assert etape.verification == etape.check
 

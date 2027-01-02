@@ -289,6 +289,14 @@ def _etape_quitter(etape_id: str, voie: str, quitter: str, installee: str,
         voie=voie,
         section="Préparer la voie",
         sensible=True,
+        consequence=(
+            f"Les services de l'ancienne voie ({quitter}) s'arrêtent ; si vous êtes "
+            "connecté à travers son tunnel, l'application perd sa connexion."
+        ),
+        retour=(
+            "Rien n'est supprimé : rechoisissez l'ancienne voie, puis relancez ses "
+            "stacks depuis Dockge (bouton Start)."
+        ),
         essentiel=(
             "On **arrête** les conteneurs de l'ancienne voie, sans rien supprimer : "
             f"vous pourrez revenir en arrière. {installee} {conflit}\n\n"

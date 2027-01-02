@@ -187,12 +187,15 @@ from core.presentation_etape import (
     agencement,
     barre_action,
     chapitres,
+    constat_a_montrer,
     etape_cible_du_chapitre,
     est_resolue,
+    onglet_du_moment,
     pastilles_etape,
     prochain_arret,
     segments_chapitres,
     situation_etape,
+    texte_lecture,
     titre_sans_numero,
 )
 from core.ssh import FakeSshService, _Runnable, make_ssh_service
@@ -252,6 +255,11 @@ _HAUTEUR_LEXIQUE_BAS = 170
 
 # Onglets de lecture d'une étape, dans l'ordre d'affichage.
 _ONGLET_POURQUOI, _ONGLET_COMMANDES, _ONGLET_BLOCS, _ONGLET_PLUS_LOIN, _ONGLET_ECHEC = range(5)
+# Noms de la règle `onglet_du_moment` (core/presentation_etape.py).
+_NOMS_ONGLETS = {
+    _ONGLET_POURQUOI: "pourquoi", _ONGLET_COMMANDES: "commandes", _ONGLET_BLOCS: "blocs",
+    _ONGLET_PLUS_LOIN: "plus_loin", _ONGLET_ECHEC: "echec",
+}
 
 # Un bouton par rôle de la barre d'action (voir `core.presentation_etape.Bouton`).
 _ROLES_BARRE = (
@@ -1301,6 +1309,9 @@ class InstallationPage(QWidget):
         # Moteur dont la fenêtre de confirmation attend son aperçu (lecture
         # serveur en cours) : un second clic pendant ce temps est ignoré.
         self._apercu_en_attente = None
+        # Aperçu d'étape spéciale demandé dans l'onglet « Ce que l'appli va
+        # faire » : jeton de l'onglet affiché (une réponse tardive est jetée).
+        self._apercu_onglet = None
 
         self._parcours_charges = charger_tous_les_parcours()  # [(Parcours, etat, checks)]
         self._ssh = None                # service dédié (créé à la connexion)
@@ -2959,6 +2970,14 @@ class InstallationPage(QWidget):
         vb.addWidget(self._bilan_titre)
         self._carte_bilan_expl = _texte_pedagogique()
         vb.addWidget(self._carte_bilan_expl)
+        # Avant / après (Etape.constat) : rempli par `_maj_constat`, caché sinon.
+        self._bilan_constat = QWidget()
+        self._bilan_constat.setStyleSheet("background:transparent;")
+        self._bilan_constat_lay = QVBoxLayout(self._bilan_constat)
+        self._bilan_constat_lay.setContentsMargins(0, 6, 0, 2)
+        self._bilan_constat_lay.setSpacing(4)
+        vb.addWidget(self._bilan_constat)
+        self._bilan_constat.setVisible(False)
         lv.addWidget(self._encadre_bilan)
         self._encadre_bilan.setVisible(False)
 
@@ -3018,8 +3037,9 @@ class InstallationPage(QWidget):
             self._pile_onglets.addWidget(enveloppe)
             assert rang == self._pile_onglets.count() - 1
         self._onglets.currentChanged.connect(self._sur_onglet)
-        self._onglets.tabBarClicked.connect(self._sur_onglet_clique)
-        self._onglet_prefere = _ONGLET_POURQUOI
+        # Étape lancée depuis cette page : son résultat choisit l'onglet
+        # (« Aller plus loin » ou « Si ça échoue »), pas un « Tout vérifier ».
+        self._execution_suivie: str | None = None
         self._onglets_poses: list[tuple[int, str]] = []   # (clé, libellé) affichés
         self._onglets_contenu: dict[int, str] = {}        # rempli par `_maj_detail`
         lv.addWidget(self._onglets)
@@ -3081,24 +3101,17 @@ class InstallationPage(QWidget):
         if rang >= 0:
             self._pile_onglets.setCurrentIndex(self._onglets.tabData(rang))
 
-    def _sur_onglet_clique(self, rang: int) -> None:
-        """Choix de l'utilisateur : retenu d'une étape à l'autre (qui lit les
-        commandes avant d'exécuter veut les retrouver à l'étape suivante)."""
-        if rang >= 0:
-            self._onglet_prefere = self._onglets.tabData(rang)
-
-    def _choisir_onglet(self, echec: bool = False) -> None:
-        """Onglet affiché : « Si ça échoue » sur un échec qu'on vient de vivre,
-        sinon le dernier choisi s'il existe pour cette étape, sinon le premier."""
+    def _choisir_onglet(self, moment: str = "ouverture") -> None:
+        """Onglet affiché selon le moment (`onglet_du_moment`) : ouverture →
+        « Pourquoi », exécution → « Ce que l'appli va faire », réussite →
+        « Aller plus loin », échec → « Si ça échoue »."""
         cles = self._cles_onglets()
         if not cles:
             return
-        if echec and _ONGLET_ECHEC in cles:
-            cible = _ONGLET_ECHEC
-        elif self._onglet_prefere in cles:
-            cible = self._onglet_prefere
-        else:
-            cible = cles[0]
+        noms = [_NOMS_ONGLETS[c] for c in cles]
+        actuel = self._onglets.tabData(self._onglets.currentIndex())
+        nom = onglet_du_moment(moment, noms, _NOMS_ONGLETS.get(actuel))
+        cible = cles[noms.index(nom)]
         self._onglets.setCurrentIndex(cles.index(cible))
         self._pile_onglets.setCurrentIndex(cible)
 
@@ -4613,6 +4626,8 @@ class InstallationPage(QWidget):
         substitution) : jamais de secret dedans par construction.
         """
         layout = self._cmds_container.layout()
+        # Un aperçu d'étape spéciale encore en lecture vise l'ancien contenu.
+        self._apercu_onglet = None
         while layout.count():
             child = layout.takeAt(0)
             if child.widget() is not None:
@@ -4624,7 +4639,14 @@ class InstallationPage(QWidget):
                         sous.widget().deleteLater()
                 child.layout().deleteLater()
 
-        if etape.type in ("manuelle", "speciale") or not etape.commandes:
+        if etape.type == "speciale":
+            # Plus de fenêtre pour ces étapes (02/01/2027) : l'aperçu de leurs
+            # commandes se lit ici, avant de cliquer sur « Exécuter ».
+            if etape.action_id not in ap.ACTIONS_AVEC_APERCU:
+                return 0
+            self._ajouter_apercu_speciale(layout, etape)
+            return 1
+        if etape.type == "manuelle" or not etape.commandes:
             return 0
 
         if self._engine is not None:
@@ -4656,6 +4678,56 @@ class InstallationPage(QWidget):
                 self._ajouter_commande(layout, cmd_obj, ligne, legende, copier_ici,
                                        etape=etape)
         return len(lignes)
+
+    def _ajouter_apercu_speciale(self, layout, etape) -> None:
+        """Onglet « Ce que l'appli va faire » d'une étape spéciale.
+
+        Ses commandes sont fabriquées au moment d'agir, d'après des réglages ou
+        une clé lue sur un serveur : l'aperçu (`core/apercu_speciales.py`) fait
+        cette LECTURE, sans sudo, seulement quand on le demande. Jusqu'au
+        31/12/2026 il n'était visible que dans la fenêtre de confirmation ;
+        depuis le 02/01/2027, ces étapes n'ont plus de fenêtre (pas de risque
+        d'accès) et l'aperçu se lit ici, avant d'exécuter."""
+        intro = self._label_legende(
+            "Cette étape fabrique ses commandes au moment d'agir, d'après des "
+            "réglages ou une clé lus sur le serveur. L'aperçu les montre dans "
+            "l'ordre ; le préparer ne fait qu'une lecture."
+        )
+        layout.addWidget(intro)
+        bouton = QPushButton("Afficher les commandes de cette étape")
+        apply_button_style_to_widget(bouton, "secondary")
+        layout.addWidget(bouton, 0, Qt.AlignLeft)
+        jeton = object()
+        self._apercu_onglet = jeton
+        etape_id = etape.etape_id
+
+        def montrer(texte):
+            # Réponse arrivée après un changement d'étape ou une reconstruction
+            # de l'onglet : elle ne concerne plus ce qu'on regarde.
+            if self._apercu_onglet is not jeton or self._etape_courante != etape_id:
+                return
+            if texte is None:
+                texte = (
+                    "# Les commandes de cette étape sont construites pendant son "
+                    "exécution :\n# elles s'afficheront dans la console, et le panneau "
+                    "Journal les garde\n# (sans les mots de passe)."
+                )
+            bouton.setVisible(False)
+            layout.addWidget(bloc_lisible(texte))
+
+        def cliquer():
+            bouton.setEnabled(False)
+            bouton.setText("Lecture sur le serveur…")
+            moteur = self._engine
+            if moteur is None:
+                montrer(None)
+                return
+            try:
+                moteur.preparer_apercu(etape, montrer)
+            except Exception:  # noqa: BLE001 — aperçu impossible : on le dit
+                montrer(None)
+
+        bouton.clicked.connect(cliquer)
 
     # ── Outils d'explication (12/10/2026, ui/explications.py) ─────────────
     @staticmethod
@@ -4763,6 +4835,59 @@ class InstallationPage(QWidget):
         label.linkActivated.connect(lambda lien: self._on_lien_clique(QUrl(lien)))
         label.linkHovered.connect(lambda lien, l=label: infobulle_lien(QUrl(lien), l))
         return label
+
+    def _maj_constat(self, etape, affiche) -> bool:
+        """Remplit l'avant / après du bilan (lecture `Etape.constat` jouée par le
+        moteur avant et après les commandes). Vrai s'il y a quelque chose à montrer.
+
+        C'est le moment d'apprendre : la console a défilé trop vite pour être
+        lue, ici tout est à l'arrêt, côte à côte, avec la commande qui permet
+        de revoir la même chose seul, plus tard, sur son serveur."""
+        self._vider_layout(self._bilan_constat_lay)
+        moteur = self._engine
+        constats = moteur.constat(etape.etape_id) if moteur is not None else {}
+        if moteur is None or not constat_a_montrer(etape, affiche, constats):
+            self._bilan_constat.setVisible(False)
+            return False
+        lay = self._bilan_constat_lay
+        titre = QLabel("Ce qui a changé sur votre serveur")
+        titre.setStyleSheet(
+            f"color:{COLORS['text_primary']}; font-weight:700; font-size:{FONT_PT_SM}px; "
+            "border:none; background:transparent;"
+        )
+        lay.addWidget(titre)
+        commande = QLabel(f"Lu avec : <code>{html.escape(moteur.constat_affiche(etape))}</code>")
+        commande.setTextFormat(Qt.RichText)
+        commande.setWordWrap(True)
+        commande.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        commande.setStyleSheet(
+            f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_SM}px; border:none; background:transparent;"
+        )
+        lay.addWidget(commande)
+        # Avant au-dessus d'après, sur toute la largeur : côte à côte, les
+        # lignes étaient coupées dès 1024 px (essai du 02/01/2027), et l'œil
+        # compare aussi bien deux blocs alignés l'un sous l'autre.
+        rangee = QVBoxLayout()
+        rangee.setSpacing(4)
+        lay.addLayout(rangee)
+        for cle, nom in (("avant", "Avant"), ("apres", "Après")):
+            colonne = QVBoxLayout()
+            colonne.setSpacing(2)
+            rangee.addLayout(colonne, 1)
+            etiquette = QLabel(nom)
+            etiquette.setStyleSheet(
+                f"color:{COLORS['text_secondary']}; font-size:{FONT_PT_XS}px; font-weight:600; "
+                "border:none; background:transparent;"
+            )
+            colonne.addWidget(etiquette)
+            colonne.addWidget(bloc_lisible(texte_lecture(constats.get(cle))))
+        lecture = self._substituer(etape, etape.constat_lecture)
+        if lecture:
+            texte = _texte_pedagogique()
+            lay.addWidget(texte)
+            texte.setHtml(render_markdown(lecture))
+        self._bilan_constat.setVisible(True)
+        return True
 
     def _vider_layout(self, layout) -> None:
         """Supprime récursivement les widgets d'un layout de détail."""
@@ -4895,7 +5020,10 @@ class InstallationPage(QWidget):
         if pourquoi:
             self._onglets_contenu[_ONGLET_POURQUOI] = "Pourquoi"
         if n_cmds:
-            self._onglets_contenu[_ONGLET_COMMANDES] = f"Ce que l'appli va faire · {n_cmds}"
+            # Étape spéciale : ses commandes ne se comptent qu'une fois lues.
+            self._onglets_contenu[_ONGLET_COMMANDES] = (
+                "Ce que l'appli va faire" if etape.type == "speciale"
+                else f"Ce que l'appli va faire · {n_cmds}")
         if n_blocs:
             self._onglets_contenu[_ONGLET_BLOCS] = f"À coller · {n_blocs}"
         if plus_loin:
@@ -4903,8 +5031,8 @@ class InstallationPage(QWidget):
 
         self._maj_situation(etape)
         self._maj_detail_boutons()
-        etat = self._engine.etat(etape.etape_id) if self._engine else Etat.NON_VERIFIEE
-        self._choisir_onglet(echec=etat == Etat.ECHOUEE)
+        # Chaque étape s'ouvre sur « Pourquoi », quel que soit son état.
+        self._choisir_onglet("ouverture")
         # Chaque étape se lit depuis son début.
         self._scroll_area.verticalScrollBar().setValue(0)
 
@@ -4988,14 +5116,17 @@ class InstallationPage(QWidget):
         self._poser_onglets(sorted(onglets.items()))
 
         bilan = self._substituer(etape, etape.bilan)
-        montrer_bilan = est_en_place(affiche) and bool(bilan)
+        avec_constat = self._maj_constat(etape, affiche)
+        montrer_bilan = est_en_place(affiche) and (bool(bilan) or avec_constat)
         self._encadre_bilan.setVisible(montrer_bilan)
         if montrer_bilan:
             self._bilan_titre.setText(
                 "Déjà en place — pour mémoire" if affiche == Etat.DEJA_FAIT
                 else "C'est fait" if affiche == Etat.COCHEE else "C'est en place"
             )
-            self._carte_bilan_expl.setHtml(render_markdown(bilan))
+            self._carte_bilan_expl.setVisible(bool(bilan))
+            if bilan:
+                self._carte_bilan_expl.setHtml(render_markdown(bilan))
 
         # Onglets recréés : garder celui qu'on lisait s'il existe encore.
         cles = self._cles_onglets()
@@ -5349,8 +5480,16 @@ class InstallationPage(QWidget):
                     if etape.type == "speciale" or texte.count("\n") else
                     "Cette étape modifie le serveur. Vérifiez la commande avant de continuer."
                 )
-            if confirm_action(self, f"Confirmer : {etape.titre}", consigne, texte,
-                              danger=etape.sensible):
+            # Étape à risque (02/01/2027) : la fenêtre dit d'abord CE risque et
+            # le retour arrière ; la commande, déjà montrée dans « Ce que l'appli
+            # va faire », est repliée dessous, à un clic.
+            consequence = self._substituer(etape, getattr(etape, "consequence", ""))
+            retour = self._substituer(etape, getattr(etape, "retour", ""))
+            if consequence:
+                consigne = consequence
+            if confirm_action(self, f"{etape.titre} ?", consigne, texte,
+                              danger=etape.sensible, retour=retour,
+                              commande_repliee=bool(consequence), libelle=etape.titre):
                 si_oui()
             elif si_non is not None:
                 si_non()
@@ -5522,12 +5661,26 @@ class InstallationPage(QWidget):
             self._maj_detail_boutons()
             # Réussite ou échec qu'on vient de provoquer : le bilan est en tête de
             # lecture, on y ramène (pas sur DEJA_FAIT, qui arrive en masse à
-            # « Tout vérifier » pendant qu'on lit). Sur un échec, l'onglet
-            # « Si ça échoue » s'ouvre de lui-même.
-            if etat == Etat.ECHOUEE:
-                self._choisir_onglet(echec=True)
+            # « Tout vérifier » pendant qu'on lit).
+            # L'onglet suit l'exécution lancée ici : « Ce que l'appli va faire »
+            # pendant, « Aller plus loin » (ou « Si ça échoue ») à la fin.
+            if etat == Etat.EN_COURS:
+                self._execution_suivie = etape_id
+                self._choisir_onglet("execution")
+            elif self._execution_suivie == etape_id:
+                if etat == Etat.ECHOUEE:
+                    self._choisir_onglet("echec")
+                elif etat in (Etat.REUSSIE, Etat.DEJA_FAIT, Etat.NON_CONCERNEE):
+                    self._choisir_onglet("reussite")
+                # Fin (ou annulation) de l'exécution suivie : on ne suit plus.
+                self._execution_suivie = None
             if etat in (Etat.REUSSIE, Etat.ECHOUEE):
                 QTimer.singleShot(0, lambda: self._scroll_area.verticalScrollBar().setValue(0))
+        elif etape_id == self._execution_suivie and etat != Etat.EN_COURS:
+            # L'étape suivie a fini pendant qu'on en lisait une autre : on ne la
+            # suit plus, sinon un « Tout vérifier » ultérieur sur elle changerait
+            # l'onglet comme si on venait de l'exécuter.
+            self._execution_suivie = None
         # Pilotage de l'enchaînement : n'agir que sur un état TERMINAL de l'étape
         # attendue (EN_COURS est transitoire).
         if self._enchainer_actif and etape_id == self._enchainer_attente:

@@ -70,8 +70,12 @@ Champs **obligatoires** : `etape_id`, `titre`, `explication`. Tout le reste a un
 | `commandes` | `()` | `tuple[Commande, ...]`, exécutées en séquence (arrêt au 1er échec) |
 | `blocs` | `()` | `tuple[BlocAColler, ...]`, textes à copier/coller pour une étape manuelle guidée |
 | `verification` | `None` | commande post-exécution ; exit ≠ 0 → **ECHOUEE** malgré tout |
+| `constat` | `None` | **avant / après** (étape `commandes` seulement) : une commande de **lecture** (sudo permis, aucune écriture) que l'utilisateur pourrait taper lui-même (`sudo ufw status verbose`, `timedatectl`…). Jouée juste avant les commandes, puis après la vérification ; le bilan montre les deux sorties côte à côte (12 lignes au plus chacune). Une lecture ratée ne fait jamais échouer l'étape. Réponse factice obligatoire dans `FAKE_CONSTATS` du fichier : `(regex ancrée, marqueur, sortie sans, sortie avec)` ; la regex ne doit attraper aucune autre commande (test) |
+| `constat_lecture` | `""` | obligatoire avec `constat` : comment lire la différence, 1 à 2 phrases markdown (« Regardez la ligne **Time zone** … ») |
 | `requiert` | `()` | `etape_id`s devant être en place avant d'exécuter celle-ci |
-| `sensible` | `False` | la page fait **confirmer** (commande exacte affichée) avant d'exécuter |
+| `sensible` | `False` | la page fait **confirmer** avant d'exécuter — **seulement pour un vrai risque** : perdre l'accès au serveur, couper un service, ou un geste qui se rattrape mal. Une étape qui écrit sans ce risque n'est **pas** sensible : ses commandes se lisent avant, dans « Ce que l'appli va faire ». Une fenêtre sur chaque écriture finit par ne plus être lue (règle du 02/01/2027, testée) |
+| `consequence` | `""` | obligatoire si `sensible` : ce qui arrive si ça tourne mal, **une phrase** sans markdown. C'est le texte principal de la fenêtre ; la commande n'y est que repliée |
+| `retour` | `""` | obligatoire si `sensible` : comment revenir en arrière, une phrase (« La commande sudo ufw disable coupe le pare-feu. ») |
 | `optionnelle` | `False` | bouton **« Ignorer »** (étape manuelle ou exécutée) ; une étape ignorée ne compte plus comme à faire, « Ne plus ignorer » y revient |
 | `action_id` | `""` | pour `type="speciale"` : nom du callback fourni par la page |
 | `logiciel` | `""` | en présentation « catalogue » : le `logiciel_id` de la fiche où cette étape apparaît |
@@ -249,6 +253,10 @@ contrôle des `requiert` → `commandes` en séquence → `verification` → ét
   de clé SSH, etc.). Le fichier de parcours ne fournit **que** l'`action_id` ; le
   code du callback vit dans la page et doit y être enregistré. N'inventez pas un
   `action_id` sans que la brique prévoie le callback correspondant.
+  Une étape spéciale qui écrit sur un serveur fournit un **aperçu** de ses
+  commandes (`core/apercu_speciales.py`, testé) : il se lit dans « Ce que l'appli
+  va faire ». Si elle a une `verification`, le moteur la joue quand l'action
+  annonce sa réussite : l'étape ne réussit que si le serveur montre le résultat.
 
 ## 5. Règle du `sudo` (rédaction des commandes)
 

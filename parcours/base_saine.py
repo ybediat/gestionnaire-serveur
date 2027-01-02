@@ -49,6 +49,7 @@ spéciale `poser_cle_dropbear` (`modules/installation.py`) écrit les quatre cl�
 """
 from __future__ import annotations
 
+import re
 import shlex
 
 from core.parcours import BlocAColler, Commande, Etape, Parcours, commande_ecrire_fichier_sudo
@@ -552,6 +553,15 @@ def get_parcours() -> Parcours:
                     "ce parcours terminé."
                 ),
                 check='LANG=C sudo apt-get -s upgrade | grep -q "^0 upgraded"',
+                # Avant / après (02/01/2027) : lu avant l'étape, puis après.
+                constat="apt list --upgradable 2>/dev/null",
+                constat_lecture=(
+                    "**Avant**, chaque ligne est un paquet qui avait une version plus récente "
+                    "à installer ; **après**, il ne reste que la première ligne (l'en-tête) : tout est à jour. "
+                    "S'il reste quelques lignes, ce sont des mises à jour qu'Ubuntu "
+                    "distribue par vagues : elles viendront d'elles-mêmes dans quelques jours. "
+                    "Relancez cette commande de temps en temps pour voir ce qui attend."
+                ),
                 commandes=(
                     Commande(
                         "sudo apt-get update", timeout=300,
@@ -675,6 +685,11 @@ def get_parcours() -> Parcours:
                 # `__FUSEAU__` : fuseau IANA de ce PC, contrôlé (core/fuseau.py),
                 # Europe/Paris à défaut. Jamais de saisie libre dans la commande.
                 check="timedatectl show -p Timezone --value | grep -qx __FUSEAU__",
+                constat="timedatectl",
+                constat_lecture=(
+                    "Regardez la ligne **Time zone** : elle est passée à __FUSEAU__, et "
+                    "**Local time** donne maintenant la même heure que votre PC."
+                ),
                 commandes=(
                     Commande(
                         "sudo timedatectl set-timezone __FUSEAU__",
@@ -689,9 +704,8 @@ def get_parcours() -> Parcours:
                 section="Sécuriser l'accès",
                 type="speciale",
                 action_id="installer_cle_ssh",
-                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
-                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
-                sensible=True,
+                # Écrit sur le serveur, sans fenêtre (pas de risque d'accès) : l'aperçu
+                # des commandes se lit dans « Ce que l'appli va faire » (apercu_speciales).
                 essentiel=(
                     "On crée une [clé SSH](lexique:cle-ssh) pour remplacer le mot de passe, puis "
                     "on vérifie qu'elle ouvre bien le serveur. Le mot de passe reste actif pendant "
@@ -798,6 +812,9 @@ def get_parcours() -> Parcours:
                 # quand ce PC n'a pas de clé. `-F` : chaîne fixe, pas une regex
                 # (le base64 contient `+` et `/`).
                 check="grep -qF -- '__CLE_PC__' ~/.ssh/authorized_keys",
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027).
+                verification="grep -qF -- '__CLE_PC__' ~/.ssh/authorized_keys",
             ),
             # ══ 7. Durcir sshd (sensible, requiert la clé) ═════════════════
             Etape(
@@ -805,6 +822,12 @@ def get_parcours() -> Parcours:
                 titre="Ne plus accepter que les clés SSH",
                 section="Sécuriser l'accès",
                 sensible=True,
+                consequence=(
+                    "Si la clé de ce PC était la seule à ouvrir le serveur et que vous le perdez, il faudra un écran et un clavier branchés sur le serveur pour rentrer."
+                ),
+                retour=(
+                    "Supprimer le fichier /etc/ssh/sshd_config.d/10-gestionnaire.conf puis recharger SSH (sudo systemctl reload ssh) rend le mot de passe utilisable."
+                ),
                 # Optionnelle (revue du 10/11/2026), mais « cochée par défaut » :
                 # « Enchaîner » la propose comme les autres (avec sa confirmation) ;
                 # « Passer » la laisse de côté. Le choix appartient à l'utilisateur,
@@ -988,6 +1011,12 @@ def get_parcours() -> Parcours:
                 titre="Activer le pare-feu réseau",
                 section="Protéger le serveur",
                 sensible=True,
+                consequence=(
+                    "Si SSH n'était pas autorisé, l'application perdrait sa connexion et il faudrait un écran et un clavier branchés sur le serveur."
+                ),
+                retour=(
+                    "La commande sudo ufw disable coupe le pare-feu."
+                ),
                 essentiel=(
                     "On active le [pare-feu](lexique:pare-feu) : il refuse toute connexion "
                     "entrante, sauf celles qu'on autorise. On autorise SSH **d'abord**, puis "
@@ -1061,6 +1090,13 @@ def get_parcours() -> Parcours:
                 ),
                 # LC_ALL=C : un serveur dont ufw est traduit répondrait « État : actif ».
                 check='sudo env LC_ALL=C ufw status | grep -q "Status: active"',
+                # LC_ALL=C comme le check : la leçon cite les mots anglais de ufw.
+                constat="sudo env LC_ALL=C ufw status verbose",
+                constat_lecture=(
+                    "**Avant**, le pare-feu était inactif : tout port ouvert par un programme était "
+                    "joignable. **Après**, il refuse par défaut ce qui entre (`deny (incoming)`), et "
+                    "chaque ligne `ALLOW IN` est une exception voulue, ici SSH."
+                ),
                 commandes=(
                     Commande(
                         _commande_ports_ssh(_SCRIPT_UFW_SSH),
@@ -1147,6 +1183,12 @@ def get_parcours() -> Parcours:
                     "automatiquement les comportements suspects."
                 ),
                 check="systemctl is-active --quiet fail2ban",
+                constat="systemctl status fail2ban --no-pager --lines=0",
+                constat_lecture=(
+                    "**Avant**, le service n'existait pas. **Après**, `Loaded` dit qu'il "
+                    "redémarrera avec le serveur (`enabled`) et `Active` qu'il tourne (`running`). "
+                    "Pour voir les adresses bloquées : `sudo fail2ban-client status sshd`."
+                ),
                 commandes=(
                     Commande(
                         "sudo apt-get install -y fail2ban python3-systemd", timeout=300,
@@ -1239,6 +1281,13 @@ def get_parcours() -> Parcours:
                 # installé — sans lui, le réglage ne fait rien.
                 check=_CHECK_MAJ_AUTO,
                 verification=_CHECK_MAJ_AUTO,
+                constat="apt-config dump | grep Periodic",
+                constat_lecture=(
+                    "Les réglages `APT::Periodic` disent à Ubuntu quoi faire chaque jour : "
+                    "`\"1\"` = une fois par jour. **Après**, il rafraîchit le catalogue "
+                    "(`Update-Package-Lists`) et installe les correctifs de sécurité "
+                    "(`Unattended-Upgrade`)."
+                ),
                 commandes=(
                     Commande(
                         "sudo apt-get install -y unattended-upgrades",
@@ -1305,6 +1354,12 @@ def get_parcours() -> Parcours:
                 check=(
                     f"test -f {_DROPIN_JOURNALD} && "
                     f"grep -q 'SystemMaxUse=' {_DROPIN_JOURNALD}"
+                ),
+                constat=f"cat {_DROPIN_JOURNALD}",
+                constat_lecture=(
+                    "**Avant**, ce fichier n'existait pas : journald gardait ses réglages par "
+                    "défaut. **Après**, il contient la limite `SystemMaxUse=500M`. La place "
+                    "réellement occupée se lit avec `journalctl --disk-usage`."
                 ),
                 commandes=(
                     Commande(
@@ -1473,6 +1528,12 @@ def get_parcours() -> Parcours:
                 titre="Fixer l'adresse réseau de l'initramfs",
                 section=_SECTION_DROPBEAR,
                 sensible=True,
+                consequence=(
+                    "Une adresse fausse empêcherait de déverrouiller le serveur à distance au prochain redémarrage : il faudrait alors taper la phrase secrète devant lui."
+                ),
+                retour=(
+                    "Rejouer l'étape depuis le réseau local ; l'ancien fichier est gardé en initramfs.conf.bak-gestionnaire."
+                ),
                 optionnelle=True,
                 condition=_CONDITION_RACINE_CHIFFREE,
                 essentiel=(
@@ -1772,9 +1833,8 @@ def get_parcours() -> Parcours:
                 section=_SECTION_DROPBEAR,
                 type="speciale",
                 action_id="poser_cle_dropbear",
-                # Écrit sur le serveur : fenêtre de confirmation avec l'aperçu
-                # des commandes (`core/apercu_speciales.py`, 31/12/2026).
-                sensible=True,
+                # Écrit sur le serveur, sans fenêtre (pas de risque d'accès) : l'aperçu
+                # des commandes se lit dans « Ce que l'appli va faire » (apercu_speciales).
                 optionnelle=True,
                 condition=_CONDITION_RACINE_CHIFFREE,
                 requiert=("cle_ssh",),
@@ -1835,13 +1895,15 @@ def get_parcours() -> Parcours:
                     "au prochain démarrage."
                 ),
                 check=_CHECK_DROPBEAR_CLE,
+                # Rejouée après l'action : l'étape ne réussit que si le serveur
+                # montre le résultat (02/01/2027).
+                verification=_CHECK_DROPBEAR_CLE,
             ),
-            # ══ 17. Reconstruire l'initramfs (commandes, sensible) ══════════
+            # ══ 17. Reconstruire l'initramfs (commandes, sans fenêtre) ══════
             Etape(
                 etape_id="dropbear_initramfs",
                 titre="Reconstruire l'initramfs",
                 section=_SECTION_DROPBEAR,
-                sensible=True,
                 optionnelle=True,
                 condition=_CONDITION_RACINE_CHIFFREE,
                 requiert=("dropbear_port", "dropbear_cle"),
@@ -1864,13 +1926,12 @@ def get_parcours() -> Parcours:
                     "La commande reconstruit l'image du noyau actuellement utilisé, "
                     "avec tous les réglages en place à cet instant.\n\n"
 
-                    "### Pourquoi cette étape est-elle marquée « sensible » ?\n\n"
-                    "Elle touche directement ce qui sert à démarrer le serveur. "
-                    "Le risque réel est faible — c'est une opération standard, "
-                    "qu'Ubuntu effectue lui-même après chaque mise à jour du "
-                    "noyau — mais l'application demande une confirmation "
-                    "explicite avant de la lancer, par principe pour tout ce qui "
-                    "touche au démarrage."
+                    "### Est-ce risqué ?\n\n"
+                    "Elle touche à ce qui sert à démarrer le serveur, mais le risque "
+                    "réel est faible : c'est une opération standard, qu'Ubuntu "
+                    "effectue lui-même après chaque mise à jour du noyau. Si elle "
+                    "échoue, l'ancienne image reste en place. Le vrai contrôle "
+                    "vient au redémarrage, avec l'étape « Faire l'essai »."
                 ),
                 aller_plus_loin=(
                     "### Pourquoi cette étape n'a-t-elle pas de coche verte "
@@ -2095,6 +2156,54 @@ FAKE_ETAT = [
     (r"cat > /etc/dropbear/initramfs/dropbear\.conf", "dropbear_port_ok"),
     (r'sed -i "/\^IP=/d"', "dropbear_ip_ok"),  # écriture de la ligne IP= (étape dropbear_reseau)
     (r"update-initramfs -u", "dropbear_initramfs_ok"),  # posé, mais AUCUN check ne le lit (voir plus bas)
+]
+
+# Lectures avant / après (`Etape.constat`) : (regex, marqueur, sortie sans, sortie avec).
+# Regex ancrées sur la commande exacte : elles passent AVANT les checks dans
+# `FakeParcoursSsh.run`, elles ne doivent donc jamais attraper un check ni une
+# commande (test_completude_fake le vérifie). Sorties courtes, calquées sur
+# Ubuntu 24.04 ; noms de paquets et heures seulement indicatifs.
+FAKE_CONSTATS = [
+    (r"^apt list --upgradable 2>/dev/null$", "maj_faites",
+     "Listing...\n"
+     "curl/noble-updates 8.5.0-2ubuntu10.6 amd64 [upgradable from: 8.5.0-2ubuntu10.5]\n"
+     "libssl3t64/noble-updates 3.0.13-0ubuntu3.5 amd64 [upgradable from: 3.0.13-0ubuntu3.4]\n"
+     "openssh-server/noble-updates 1:9.6p1-3ubuntu13.8 amd64 [upgradable from: 1:9.6p1-3ubuntu13.5]",
+     "Listing..."),
+    (r"^timedatectl$", "fuseau_ok",
+     "               Local time: Fri 2027-01-01 09:30:00 UTC\n"
+     "           Universal time: Fri 2027-01-01 09:30:00 UTC\n"
+     "                Time zone: Etc/UTC (UTC, +0000)\n"
+     "System clock synchronized: yes\n"
+     "              NTP service: active",
+     "               Local time: Fri 2027-01-01 10:30:00 CET\n"
+     "           Universal time: Fri 2027-01-01 09:30:00 UTC\n"
+     "                Time zone: Europe/Paris (CET, +0100)\n"
+     "System clock synchronized: yes\n"
+     "              NTP service: active"),
+    (r"ufw status verbose$", "ufw_actif",
+     "Status: inactive",
+     "Status: active\n"
+     "Logging: on (low)\n"
+     "Default: deny (incoming), allow (outgoing), deny (routed)\n"
+     "New profiles: skip\n\n"
+     "To                         Action      From\n"
+     "--                         ------      ----\n"
+     "22/tcp                     ALLOW IN    Anywhere\n"
+     "22/tcp (v6)                ALLOW IN    Anywhere (v6)"),
+    (r"^systemctl status fail2ban --no-pager --lines=0$", "fail2ban_ok",
+     "Unit fail2ban.service could not be found.",
+     "● fail2ban.service - Fail2Ban Service\n"
+     "     Loaded: loaded (/usr/lib/systemd/system/fail2ban.service; enabled; preset: enabled)\n"
+     "     Active: active (running) since Fri 2027-01-01 10:31:12 CET; 2s ago"),
+    (r"^apt-config dump \| grep Periodic$", "maj_auto_ok",
+     "",
+     "APT::Periodic \"\";\n"
+     "APT::Periodic::Update-Package-Lists \"1\";\n"
+     "APT::Periodic::Unattended-Upgrade \"1\";"),
+    (rf"^cat {re.escape(_DROPIN_JOURNALD)}$", "rotation_journal_ok",
+     f"cat: {_DROPIN_JOURNALD}: No such file or directory",
+     "[Journal]\nSystemMaxUse=500M"),
 ]
 
 FAKE_CHECKS = [

@@ -67,6 +67,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QStyle,
     QStackedWidget,
+    QToolButton,
     QToolTip,
     QTabWidget,
     QVBoxLayout,
@@ -386,6 +387,9 @@ class _DialogueAjuste(QDialog):
             repli.setChecked(self._view.lineWrapMode() != QPlainTextEdit.NoWrap)
             repli.toggled.connect(self._view.replier)
             ligne.addWidget(repli)
+            # Commande repliée : la case n'a de sens qu'une fois dépliée.
+            repli.setVisible(not self._view.isHidden())
+            self._case_repli = repli
 
     def _regler_entete(self, largeur: int) -> None:
         plafond = _HAUTEUR_ENTETE_MAX if self._view else _HAUTEUR_ENTETE_SEUL_MAX
@@ -396,8 +400,10 @@ class _DialogueAjuste(QDialog):
         self.ensurePolished()
         marges = 2 * _MARGE_DIALOGUE
         largeur = _LARGEUR_COMMANDE_MIN
-        if self._view:
-            largeur = max(largeur, self._view.largeur_utile() + marges)
+        # Zone repliée (`_replier_commande`) : elle ne dicte pas la taille.
+        vue = self._view if self._view is not None and not self._view.isHidden() else None
+        if vue:
+            largeur = max(largeur, vue.largeur_utile() + marges)
         # Une longue explication se lit mieux un peu plus large.
         if self._bloc_entete.layout().totalHeightForWidth(largeur - marges) > 120:
             largeur = max(largeur, 600)
@@ -408,13 +414,13 @@ class _DialogueAjuste(QDialog):
                                largeur_min=360, hauteur_min=0)
         utile = self.width() - marges
         self._regler_entete(utile)
-        if self._view:
-            self._view.calculer_hauteur(utile)
+        if vue:
+            vue.calculer_hauteur(utile)
         self._pile.invalidate()
         voulu = self._pile.sizeHint().height()
         adapter_dialogue_ecran(self, largeur, min(voulu, _HAUTEUR_COMMANDE_MAX),
                                largeur_min=360, hauteur_min=0)
-        if self._view and voulu > self.height():
+        if vue and voulu > self.height():
             nombre = self._view.blockCount()
             # Une seule ligne, mais immense : repliée, elle défile aussi.
             compte = f"{nombre} lignes, " if nombre > 1 else ""
@@ -437,7 +443,8 @@ class _CommandDialog(_DialogueAjuste):
     juste une ligne d'explication.
     """
 
-    def __init__(self, parent, titre: str, description: str, commande: str, danger: bool):
+    def __init__(self, parent, titre: str, description: str, commande: str, danger: bool,
+                 retour: str = "", commande_repliee: bool = False, libelle: str = ""):
         super().__init__(parent, titre)
         note = note_sans_commande(commande)
         principal, suite = separer_description(description)
@@ -451,7 +458,12 @@ class _CommandDialog(_DialogueAjuste):
         # La suite d'une action dangereuse reste en rouge, sans gras : elle porte
         # souvent l'avertissement (« ⚠ », « écraser définitivement »).
         couleur_suite = "danger" if danger else "text_primary"
-        for texte, couleur in ((suite, couleur_suite), (note, "text_secondary")):
+        # `retour` : comment revenir en arrière (étapes à risque des parcours).
+        if retour and not retour[1:2].isupper():
+            retour = retour[0].lower() + retour[1:]   # après « : », pas de majuscule
+        retour = f"Pour revenir en arrière : {retour}" if retour else ""
+        for texte, couleur in ((suite, couleur_suite), (retour, "text_primary"),
+                               (note, "text_secondary")):
             if texte:
                 label = QLabel(texte)
                 label.setStyleSheet(f"font-size:{FONT_PT}px; color:{COLORS[couleur]};")
@@ -461,6 +473,8 @@ class _CommandDialog(_DialogueAjuste):
         row = QHBoxLayout()
         if note is None:
             self._poser_texte("Commande exécutée sur le serveur", commande, replier=True)
+            if commande_repliee:
+                self._replier_commande(commande)
             self._poser_outils(row)
         else:
             self._pile.addStretch(1)
@@ -472,7 +486,7 @@ class _CommandDialog(_DialogueAjuste):
         row.addWidget(cancel)
 
         # « & » doublé : Qt en ferait sinon un raccourci clavier.
-        confirm = QPushButton(libelle_confirmation(titre).replace("&", "&&"))
+        confirm = QPushButton(libelle_confirmation(libelle or titre).replace("&", "&&"))
         apply_button_style_to_widget(confirm, "danger" if danger else "primary")
         confirm.clicked.connect(self.accept)
         row.addWidget(confirm)
@@ -484,6 +498,36 @@ class _CommandDialog(_DialogueAjuste):
         defaut.setDefault(True)
         defaut.setFocus()
         self._ajuster()
+
+    def _replier_commande(self, commande: str) -> None:
+        """Commande repliée sous un « ▸ Voir … » (étapes à risque des parcours,
+        02/01/2027) : la fenêtre dit d'abord le RISQUE ; la commande, déjà lue
+        dans « Ce que l'appli va faire », reste à un clic, jamais cachée.
+        Rattachée au layout avant d'être masquée (règle de parentage)."""
+        utiles = [l for l in commande.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        libelle = ("Voir la commande envoyée au serveur" if len(utiles) <= 1
+                   else f"Voir les {len(utiles)} commandes envoyées au serveur")
+        bouton = QToolButton()
+        bouton.setCheckable(True)
+        bouton.setAutoRaise(True)
+        bouton.setCursor(Qt.PointingHandCursor)
+        bouton.setStyleSheet(
+            f"QToolButton {{ color:{COLORS['primary']}; border:none; padding:0; }}"
+        )
+        self._pile.insertWidget(self._pile.indexOf(self._info), bouton, 0, Qt.AlignLeft)
+
+        def basculer(deplie: bool) -> None:
+            bouton.setText(("▾ " if deplie else "▸ ") + libelle)
+            self._info.setVisible(deplie)
+            self._view.setVisible(deplie)
+            case = getattr(self, "_case_repli", None)
+            if case is not None:
+                case.setVisible(deplie)
+            if self.isVisible():
+                self._ajuster()
+
+        bouton.toggled.connect(basculer)
+        basculer(False)
 
 
 # Commande à taper SUR le serveur (écran, console de l'hébergeur) pour lire
@@ -540,7 +584,8 @@ def demander_confiance_cle_hote(parent, hostname: str, empreinte: str,
 
 
 def confirm_action(parent, titre: str, description: str, commande: str,
-                   danger: bool = False) -> bool:
+                   danger: bool = False, retour: str = "",
+                   commande_repliee: bool = False, libelle: str = "") -> bool:
     """Confirme une action sensible en montrant la commande exacte.
 
     Args:
@@ -551,11 +596,17 @@ def confirm_action(parent, titre: str, description: str, commande: str,
             affichée dans une zone monospace défilable et copiable. Vide ou
             faite seulement de commentaires « # … » : action locale, pas de zone.
         danger: True pour une action destructive (accent + Annuler par défaut).
+        retour: comment revenir en arrière, une phrase (étapes à risque).
+        commande_repliee: commande repliée sous « ▸ Voir … », quand elle a déjà
+            été montrée avant le clic (parcours) : la fenêtre dit le risque.
+        libelle: texte du bouton qui valide, si ce n'est pas le titre.
 
     Returns:
         True si l'utilisateur confirme, False sinon.
     """
-    dialog = _CommandDialog(parent, titre, description, commande, danger)
+    dialog = _CommandDialog(parent, titre, description, commande, danger,
+                            retour=retour, commande_repliee=commande_repliee,
+                            libelle=libelle)
     return dialog.exec() == QDialog.Accepted
 
 
